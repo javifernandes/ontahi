@@ -86,7 +86,7 @@ the other exhausts the budget. Both reuse the original run and provider key and 
 the two attempts allowed by the persisted policy.
 
 A controlled Vercel executor test persists a one-shot timer, recreates the executor, and
-resumes the same Task from its saved state. Both executor instances use the same absolute
+resumes the same Task from its saved state. Timer waits require a Task Storage with conditional updates so overlapping executors cannot both claim a wake. Both executor instances use the same absolute
 Workflow sleep deadline. The test releases the original sleep late and verifies that the
 continuation runs once. The Local World process fixture uses the adapter's timer checkpoint
 transitions and the native Workflow sleep. It kills the first process after Local World

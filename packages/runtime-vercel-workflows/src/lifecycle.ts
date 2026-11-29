@@ -31,13 +31,23 @@ export const updateVercelTask = (
     }
   });
 
+// A timer can wake in overlapping Workflow executions. Its transition must be
+// conditional at the storage boundary, including when a host lacks the capability.
+const updateVercelTaskTimer = (...args: Parameters<typeof updateVercelTask>) =>
+  args[0].updateIfStatus
+    ? updateVercelTask(...args)
+    : Effect.fail({
+        reason: 'task_timer_unavailable',
+        message: 'Vercel Task timers require Task Storage with conditional updates.',
+      });
+
 export const parkVercelTaskTimer = (
   storage: LifecycleStorage,
   ref: TaskRunIdentity,
   state: TaskExecutionState,
   dueAtMs: number,
 ) =>
-  updateVercelTask(storage, ref, isActiveVercelTask, () => ({
+  updateVercelTaskTimer(storage, ref, isActiveVercelTask, () => ({
     status: 'waiting',
     checkpoint: { version: 1, state, timer: { dueAtMs } },
     updatedAt: new Date().toISOString(),
@@ -48,7 +58,7 @@ export const claimVercelTaskTimer = (
   ref: TaskRunIdentity,
   dueAtMs: number,
 ) =>
-  updateVercelTask(
+  updateVercelTaskTimer(
     storage,
     ref,
     source => source.status === 'waiting' && source.checkpoint?.timer?.dueAtMs === dueAtMs,

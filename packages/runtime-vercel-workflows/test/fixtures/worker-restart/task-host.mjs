@@ -39,6 +39,15 @@ export const storage = createTaskStorageAdapter({
   },
   update: async (_ref, patch) =>
     save(applyTaskRunSourcePatch(load(), patch, new Date().toISOString())),
+  updateIfStatus: async (_ref, status, patch, expected) => {
+    const current = load();
+    if (
+      current.status !== status ||
+      (expected && JSON.stringify(current.runtime) !== JSON.stringify(expected.runtime))
+    )
+      return undefined;
+    return save(applyTaskRunSourcePatch(current, patch, new Date().toISOString()));
+  },
   claim: async (_ref, kind, waitId, checkpoint) => {
     const current = load();
     if (current.status !== 'waiting' || current.checkpoint?.[kind]?.id !== waitId) return undefined;
