@@ -97,6 +97,7 @@ const eventWaitKeys = new Set([
   'correlation',
   'createdAt',
   'timeoutAt',
+  'onTimeout',
 ]);
 const eventResumeKeys = new Set([
   'kind',
@@ -484,7 +485,9 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
       (value.waitingOn.correlation === undefined ||
         (isRecord(value.waitingOn.correlation) && isJsonValue(value.waitingOn.correlation))) &&
       isTimestamp(value.waitingOn.createdAt) &&
-      isOptionalTimestamp(value.waitingOn.timeoutAt)
+      isOptionalTimestamp(value.waitingOn.timeoutAt) &&
+      (value.waitingOn.onTimeout === undefined ||
+        (value.waitingOn.onTimeout === 'continue' && value.waitingOn.timeoutAt !== undefined))
       ? {
           id: value.waitingOn.id,
           kind: 'event' as const,
@@ -494,6 +497,7 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
             ? {}
             : { correlation: value.waitingOn.correlation as Record<string, JsonValue> }),
           createdAt: value.waitingOn.createdAt,
+          ...(value.waitingOn.onTimeout === 'continue' ? { onTimeout: 'continue' as const } : {}),
           ...(value.waitingOn.timeoutAt === undefined
             ? {}
             : { timeoutAt: value.waitingOn.timeoutAt }),

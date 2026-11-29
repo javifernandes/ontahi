@@ -113,6 +113,7 @@ export type TaskExecutionTransition<TState extends TaskExecutionState, TResult> 
       readonly state: TState;
       readonly event: TaskEventWaitRequest;
     }
+  | { readonly kind: 'timer'; readonly state: TState; readonly dueAt: string }
   | { readonly kind: 'complete'; readonly result: TResult };
 
 export type TaskEventWaitRequest = {
@@ -120,6 +121,7 @@ export type TaskEventWaitRequest = {
   readonly declaration: AnyEventDeclaration;
   readonly correlation?: Readonly<Record<string, JsonValue>>;
   readonly timeoutMs?: number;
+  readonly onTimeout?: 'continue';
 };
 
 export type TaskExecutionStepContext = Omit<TaskContext, 'interact' | 'step'>;
@@ -346,5 +348,8 @@ export type InProcessTasksOptions = InProcessTaskExecutorOptions &
 export type InProcessTaskRuntimeOptions = InProcessTaskExecutorOptions &
   TaskRuntimeHostOptions & {
     storage: TaskStorage;
+    /** The external worker can atomically claim a persisted timer and resume its checkpoint. */
+    supportsDurableTimers?: boolean;
+    readTimerClock?: () => Promise<number>;
     withEventWaitTransaction?: <T>(ref: TaskRunIdentity, work: () => Promise<T>) => Promise<T>;
   };

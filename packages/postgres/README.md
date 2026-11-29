@@ -264,6 +264,28 @@ to 60 seconds. Choose a duration that gives the worker time to renew through exp
 and event-loop delays. If renewal stops, another worker can recover the last checkpoint after
 expiry. A request already sent to an external provider still needs idempotency or reconciliation.
 
+An explicit Task step can return `{ kind: 'timer', dueAt, state }` to persist a timed wait.
+Use a UTC ISO timestamp from `Date#toISOString()` and put the continuation step in `state`.
+The run enters `waiting` and releases the worker. At or after the deadline, a worker uses
+PostgreSQL time to claim the run and atomically replace the wait with the runnable checkpoint.
+Apply the latest Task schema to install the timer lookup index.
+
+For an Event wait with a fallback path, set `event: { declaration, timeoutMs, onTimeout: 'continue' }`.
+The same continuation receives `event` for a matching retained occurrence timestamped before
+the deadline. If the deadline wins, it receives no `event`. At the deadline the timer wins ties.
+A worker that polls after the deadline can still recover an earlier retained occurrence.
+Both outcomes resolve the same wait under the worker lease. Omitting `onTimeout` keeps the
+existing behavior of failing the Task on an Event timeout.
+
+For a provider-idempotent effect, checkpoint the value from `effect.prepareRetry(..., policy)`
+before calling `effect.runAttempt(retry)`. If the result has `kind: 'retry'`, return a
+`timer` transition using its `dueAt` and include its updated `retry` in the continuation
+state. PostgreSQL saves the next attempt, the provider key, the policy, and the deadline
+in the same checkpoint. The initial execution counts toward `maxAttempts`.
+Only allowlisted definitive failures are retried. An ambiguous write requires reconciliation.
+If a worker dies during a provider call, recovery may replay that logical attempt with
+the same provider key while the idempotency window is still valid.
+
 A trusted host can call `worker.cancel(ref)` for a queued, waiting, or running deferred run.
 Cancelling a running run revokes its lease and preserves the checkpoint as a potentially
 ambiguous external outcome. Matching admission requests return `reconciliation-required`.

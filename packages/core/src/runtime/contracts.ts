@@ -273,6 +273,7 @@ export type TaskPendingEventWait = {
   correlation?: Readonly<Record<string, JsonValue>>;
   createdAt: string;
   timeoutAt?: string;
+  onTimeout?: 'continue';
 };
 
 export type TaskWaitingOn =
@@ -306,6 +307,7 @@ export type TaskExecutionCheckpoint = {
   interaction?: TaskPendingInteraction;
   response?: TaskInteractionResponse;
   eventWait?: TaskPendingEventWait;
+  timer?: { dueAtMs: number };
   eventOccurrence?: import('./server/events/types.js').EventOccurrence;
   eventResume?: TaskEventResume;
 };

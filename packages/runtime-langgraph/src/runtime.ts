@@ -283,11 +283,23 @@ const createLangGraphTaskRuntime = (
       );
     }
     const executionState = cloneJson(transition.state) as TaskExecutionState;
+    if (transition.kind === 'timer') {
+      throw {
+        reason: 'task_timer_unavailable',
+        message: 'LangGraph does not support Task timers.',
+      } satisfies TaskFailure;
+    }
     if (transition.kind === 'interaction') {
       await prepareInteraction(ref, executionState, transition.interaction);
       return { executionState, done: false };
     }
     if (transition.kind === 'event') {
+      if (transition.event.onTimeout === 'continue') {
+        throw {
+          reason: 'task_timer_unavailable',
+          message: 'LangGraph does not support Event timeout continuation.',
+        } satisfies TaskFailure;
+      }
       eventDelivery();
       if (!storage.updateIfStatus) {
         throw {

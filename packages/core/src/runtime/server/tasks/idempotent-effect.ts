@@ -4,6 +4,11 @@ import { Effect } from 'effect';
 
 import type { DurableExternalEffectMetadata } from '../../../model/operation/definition.js';
 import {
+  assertValidDomainOperationExecution,
+  operationRetryDelayMs,
+  type OperationRetryPolicy,
+} from '../../../model/operation/execution-policy.js';
+import {
   cloneJson,
   isJsonValue,
   stringifyCanonicalJson,
@@ -19,6 +24,16 @@ type PreparedIdempotentTaskEffect<TInput extends JsonValue> = {
   inputDigest: string;
   retryUntil: number;
 };
+
+type IdempotentTaskEffectRetry<TInput extends JsonValue> = {
+  prepared: PreparedIdempotentTaskEffect<TInput>;
+  attempt: number;
+  policy: OperationRetryPolicy;
+};
+
+type IdempotentTaskEffectAttempt<TInput extends JsonValue, TResult> =
+  | { kind: 'success'; result: TResult }
+  | { kind: 'retry'; dueAt: string; retry: IdempotentTaskEffectRetry<TInput> };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -43,49 +58,112 @@ export const defineIdempotentTaskEffect = <TInput extends JsonValue, TResult>(de
     replay: 'provider-idempotency',
     retryWindowMs: definition.retryWindowMs,
   };
+  const prepare = (
+    run: TaskRunIdentity,
+    occurrence: string,
+    input: TInput,
+  ): PreparedIdempotentTaskEffect<TInput> => ({
+    effectId: definition.id,
+    providerKey: digest(JSON.stringify([run.taskId, run.runId, definition.id, occurrence])),
+    input: cloneJson(input),
+    inputDigest: digest(stringifyCanonicalJson(input)),
+    retryUntil: Date.now() + definition.retryWindowMs,
+  });
+  const run = (
+    prepared: PreparedIdempotentTaskEffect<TInput>,
+  ): Effect.Effect<TResult, TaskFailure> =>
+    Effect.suspend(() => {
+      if (
+        prepared.effectId !== definition.id ||
+        !/^[a-f0-9]{64}$/.test(prepared.providerKey) ||
+        !Number.isFinite(prepared.retryUntil) ||
+        !isJsonValue(prepared.input) ||
+        prepared.inputDigest !== digest(stringifyCanonicalJson(prepared.input))
+      ) {
+        return Effect.fail({
+          reason: 'task_effect_checkpoint_invalid',
+          message: 'Checkpoint does not match the declared effect.',
+        });
+      }
+      if (Date.now() >= prepared.retryUntil) {
+        return Effect.fail({
+          reason: 'task_effect_outcome_ambiguous',
+          message: 'Provider idempotency window expired. Reconcile the effect before retrying.',
+        });
+      }
+      const input = JSON.parse(stringifyCanonicalJson(prepared.input)) as TInput;
+      return definition.execute(input, prepared.providerKey).pipe(
+        Effect.mapError(failure =>
+          definition.isDefinitiveFailure?.(failure)
+            ? failure
+            : {
+                reason: 'task_effect_outcome_ambiguous',
+                message: `External write outcome could not be confirmed (${failure.reason}): ${failure.message}`,
+              },
+        ),
+      );
+    });
+
   return {
     metadata,
-    prepare: (
-      run: TaskRunIdentity,
+    prepare,
+    run,
+    /** Persist the prepared attempt in the Task checkpoint before calling runAttempt. */
+    prepareRetry: (
+      identity: TaskRunIdentity,
       occurrence: string,
       input: TInput,
-    ): PreparedIdempotentTaskEffect<TInput> => ({
-      effectId: definition.id,
-      providerKey: digest(JSON.stringify([run.taskId, run.runId, definition.id, occurrence])),
-      input: cloneJson(input),
-      inputDigest: digest(stringifyCanonicalJson(input)),
-      retryUntil: Date.now() + definition.retryWindowMs,
-    }),
-    run: (prepared: PreparedIdempotentTaskEffect<TInput>): Effect.Effect<TResult, TaskFailure> =>
+      policy: OperationRetryPolicy,
+    ): IdempotentTaskEffectRetry<TInput> => {
+      assertValidDomainOperationExecution(definition.id, { retry: policy });
+      return {
+        prepared: prepare(identity, occurrence, input),
+        attempt: 1,
+        policy: cloneJson(policy),
+      };
+    },
+    /** Runs one logical attempt. Persist a retry result together with its timer transition. */
+    runAttempt: (
+      retry: IdempotentTaskEffectRetry<TInput>,
+    ): Effect.Effect<IdempotentTaskEffectAttempt<TInput, TResult>, TaskFailure> =>
       Effect.suspend(() => {
-        if (
-          prepared.effectId !== definition.id ||
-          !/^[a-f0-9]{64}$/.test(prepared.providerKey) ||
-          !Number.isFinite(prepared.retryUntil) ||
-          !isJsonValue(prepared.input) ||
-          prepared.inputDigest !== digest(stringifyCanonicalJson(prepared.input))
-        ) {
+        const { prepared, attempt, policy } = retry;
+        if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > policy.maxAttempts) {
           return Effect.fail({
             reason: 'task_effect_checkpoint_invalid',
-            message: 'Checkpoint does not match the declared effect.',
+            message: 'Checkpoint contains an invalid effect attempt.',
           });
         }
-        if (Date.now() >= prepared.retryUntil) {
-          return Effect.fail({
-            reason: 'task_effect_outcome_ambiguous',
-            message: 'Provider idempotency window expired. Reconcile the effect before retrying.',
-          });
-        }
-        const input = JSON.parse(stringifyCanonicalJson(prepared.input)) as TInput;
-        return definition.execute(input, prepared.providerKey).pipe(
-          Effect.mapError(failure =>
-            definition.isDefinitiveFailure?.(failure)
-              ? failure
-              : {
-                  reason: 'task_effect_outcome_ambiguous',
-                  message: `External write outcome could not be confirmed (${failure.reason}): ${failure.message}`,
-                },
-          ),
+        return run(prepared).pipe(
+          Effect.map(result => ({ kind: 'success' as const, result })),
+          Effect.catchAll(failure => {
+            if (
+              failure.reason === 'task_effect_outcome_ambiguous' ||
+              failure.reason === 'task_effect_checkpoint_invalid' ||
+              !policy.when.includes(failure.reason)
+            )
+              return Effect.fail(failure);
+            if (attempt === policy.maxAttempts) {
+              return Effect.fail({
+                reason: 'task_effect_retry_exhausted',
+                message: `Effect exhausted ${attempt} attempts (${failure.reason}): ${failure.message}`,
+              });
+            }
+            const dueAt = new Date(
+              Date.now() + Math.ceil(operationRetryDelayMs(policy.backoff, attempt)),
+            );
+            if (!Number.isFinite(dueAt.getTime()) || dueAt.getTime() >= prepared.retryUntil) {
+              return Effect.fail({
+                reason: 'task_effect_retry_window_exhausted',
+                message: 'The next retry would fall outside the provider idempotency window.',
+              });
+            }
+            return Effect.succeed({
+              kind: 'retry' as const,
+              dueAt: dueAt.toISOString(),
+              retry: { ...retry, attempt: attempt + 1 },
+            });
+          }),
         );
       }),
   };

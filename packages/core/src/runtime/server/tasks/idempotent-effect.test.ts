@@ -64,3 +64,43 @@ it('rejects a retry window outside the provider contract', () => {
     }),
   ).toThrow(RangeError);
 });
+
+it('keeps an ambiguous write out of retries even when its reason is allowlisted', async () => {
+  const execute = vi.fn(() =>
+    Effect.fail({ reason: 'provider_timeout', message: 'Lost the provider response' }),
+  );
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    execute,
+  });
+  const retry = effect.prepareRetry(
+    { taskId: 'Customer.create', runId: 'ambiguous' },
+    'customer',
+    'Ada',
+    { maxAttempts: 3, when: ['provider_timeout', 'task_effect_outcome_ambiguous'] },
+  );
+  await expect(Effect.runPromise(Effect.flip(effect.runAttempt(retry)))).resolves.toMatchObject({
+    reason: 'task_effect_outcome_ambiguous',
+  });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('does not schedule an attempt whose backoff reaches the provider deadline', async () => {
+  const failure = { reason: 'unavailable', message: 'Rejected before writing' };
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: () => true,
+    execute: () => Effect.fail(failure),
+  });
+  const retry = effect.prepareRetry(
+    { taskId: 'Customer.create', runId: 'deadline' },
+    'customer',
+    'Ada',
+    { maxAttempts: 3, when: [failure.reason], backoff: { kind: 'fixed', delayMs: 60_000 } },
+  );
+  await expect(Effect.runPromise(Effect.flip(effect.runAttempt(retry)))).resolves.toMatchObject({
+    reason: 'task_effect_retry_window_exhausted',
+  });
+});

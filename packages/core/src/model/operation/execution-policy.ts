@@ -18,6 +18,16 @@ export type OperationRetryPolicy<TFailureReason extends string = string> = {
   backoff?: OperationRetryBackoff;
 };
 
+export const operationRetryDelayMs = (
+  backoff: OperationRetryBackoff | undefined,
+  failedAttempt: number,
+): number => {
+  if (!backoff) return 0;
+  if (backoff.kind === 'fixed') return backoff.delayMs;
+  const delay = backoff.initialMs * (backoff.multiplier ?? 2) ** (failedAttempt - 1);
+  return Math.min(delay, backoff.maxMs);
+};
+
 export type DomainOperationExecutionMetadata<TFailureReason extends string = string> = {
   atomicity?: 'required';
   retry?: OperationRetryPolicy<TFailureReason>;

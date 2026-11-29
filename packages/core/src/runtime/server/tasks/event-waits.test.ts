@@ -18,6 +18,7 @@ import { defineTask, defineTaskExecution, defineTaskExecutionStep } from './defi
 import {
   eventWaitMatchesOccurrence,
   materializeTaskEventWait,
+  pollTaskEventWait,
   taskEventWaitSubscriptionId,
 } from './event-waits.js';
 import { cancelTaskEventWait } from './facade.js';
@@ -211,6 +212,49 @@ describe('durable Task Event waits', () => {
       'task:TodoList.export:validation:event-wait:wait-1',
     );
   });
+
+  it.each(['early', 'at-deadline', 'absent'] as const)(
+    'persists one continuation with %s Event timing at the deadline',
+    async timing => {
+      const storage = createInMemoryTaskStorage();
+      const events = createDurableRuntime();
+      const ref = { taskId: 'TodoList.export', runId: 'event-or-timeout' };
+      const occurrence =
+        timing === 'absent'
+          ? undefined
+          : await events.accept(
+              ExportReady.emit({ requestId: 'test', url: 'https://example.com' }),
+            );
+      const eventTime = occurrence ? Date.parse(occurrence.occurredAt) : Date.now();
+      const due = eventTime + (timing === 'early' ? 1 : 0);
+      const state = { step: 'resume' };
+      const wait = materializeTaskEventWait(
+        ref,
+        { declaration: ExportReady, timeoutMs: 100, onTimeout: 'continue' },
+        new Map([[ExportReady.id, ExportReady]]),
+        due - 100,
+      );
+      await Effect.runPromise(storage.create({ ...ref }));
+      await Effect.runPromise(
+        storage.update(ref, {
+          status: 'waiting',
+          checkpoint: { version: 1, state, eventWait: wait },
+        }),
+      );
+      const waiting = await Effect.runPromise(storage.loadSource(ref));
+      await expect(
+        pollTaskEventWait(storage, waiting, events, async () => due),
+      ).resolves.toMatchObject({
+        status: 'running',
+      });
+      const resumed = await Effect.runPromise(storage.loadSource(ref));
+      expect(resumed.checkpoint?.state).toEqual(state);
+      expect(resumed.checkpoint?.eventWait).toBeUndefined();
+      expect(resumed.checkpoint?.eventOccurrence).toEqual(
+        timing === 'early' ? occurrence : undefined,
+      );
+    },
+  );
 
   it('matches exact declaration identity and correlation values', () => {
     const wait = {

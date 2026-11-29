@@ -382,7 +382,19 @@ export const createVercelWorkflowTaskExecutor = ({
       );
     }
     const nextState = cloneJson(transition.state) as TaskExecutionState;
+    if (transition.kind === 'timer') {
+      throw createTaskWorkflowFailure(
+        'task_timer_unavailable',
+        'Vercel Workflow does not support Task timers.',
+      );
+    }
     if (transition.kind === 'event') {
+      if (transition.event.onTimeout === 'continue') {
+        throw createTaskWorkflowFailure(
+          'task_timer_unavailable',
+          'Vercel Workflow does not support Event timeout continuation.',
+        );
+      }
       if (!events) {
         throw createTaskWorkflowFailure(
           'task_event_runtime_unavailable',
