@@ -4,8 +4,10 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { createInMemoryDataGraphStorage, field } from '../../data-graph/index.js';
+import { createInMemoryReplicatedCollectionStorage } from '../../model/replication/collection-observer.js';
 
 import {
+  createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
   readReplicatedEntityDependencies,
@@ -174,4 +176,67 @@ it('rejects omission of a stored optional non-nullable field', () => {
       completeScopes: new Map(),
     }),
   ).toThrow('Replicated Entity NoteReference cannot clear non-nullable field note.');
+});
+
+describe('createReplicatedEntitySourceRunner', () => {
+  it('bootstraps from the declaration and resumes through the same active Entity storage', async () => {
+    const modes: string[] = [];
+    const declared = entity({
+      name: 'Issue',
+      fields: { id: field.id(), title: field.string() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) =>
+            records.map(({ id }) => ({ id, title: 'Projected issue' })),
+          collection: (repository: string) => ({
+            collectionId: repository,
+            observer: {
+              observe: async (frontier: string | null, mode: string) => {
+                modes.push(mode);
+                return {
+                  changes:
+                    frontier && mode !== 'validation'
+                      ? []
+                      : [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
+                  targetFrontier: 'r1',
+                  fetched: frontier ? 0 : 1,
+                  completeness: 'complete' as const,
+                  diagnostics: [],
+                };
+              },
+            },
+          }),
+        },
+      },
+    });
+    const activeStorage = createInMemoryDataGraphStorage({ dataset: {} });
+    const first = createReplicatedEntitySourceRunner(declared, 'repo', { activeStorage });
+    await expect(first.run()).resolves.toMatchObject({
+      status: 'accepted',
+      metrics: { changed: 1 },
+    });
+    const snapshot = await first.current();
+    expect(snapshot).not.toBeNull();
+    const publication = prepareReplicatedEntityPublication(declared, {
+      observed: snapshot!.records.map(({ record }) => record),
+      current: [],
+      equals: isDeepStrictEqual,
+      scopeOf: () => 'all',
+      completeScopes: new Map(),
+    });
+    expect(publication.diff.puts).toEqual([{ id: 'issue', title: 'Projected issue' }]);
+    const resumed = createReplicatedEntitySourceRunner(declared, 'repo', { activeStorage });
+    await expect(resumed.run()).resolves.toMatchObject({
+      status: 'accepted',
+      metrics: { reused: 1 },
+    });
+    await expect(resumed.run('validation')).resolves.toMatchObject({ status: 'validated' });
+    expect(modes).toEqual(['bootstrap', 'incremental', 'validation']);
+    const isolated = createReplicatedEntitySourceRunner(declared, 'repo', {
+      activeStorage,
+      storage: createInMemoryReplicatedCollectionStorage(),
+    });
+    await expect(isolated.current()).resolves.toBeNull();
+    await expect(resumed.current()).resolves.toMatchObject({ frontier: 'r1' });
+  });
 });

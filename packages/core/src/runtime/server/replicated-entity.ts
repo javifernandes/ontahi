@@ -7,18 +7,75 @@ import {
   type EntityMutationCommand,
   type EntityMutationCommandExecutionRuntime,
 } from '../../data-graph/index.js';
+import {
+  createReplicatedCollectionAcceptanceRunner,
+  type CollectionObservationMode,
+  type ReplicatedCollectionAcceptanceRunnerOptions,
+  type ReplicatedCollectionObserver,
+} from '../../model/replication/collection-observer.js';
 import { diffEntityPublication } from '../../model/replication/entity-publication-diff.js';
+import type { JsonValue } from '../../value/json.js';
 
 import { getRequiredDataGraphRuntime, hasDataGraphTransactionScope } from './data-graph.js';
 
 type ReplicaRow = { readonly id: string };
 
+type ReplicatedEntitySource<TInput, TRow extends ReplicaRow> = {
+  readonly project: (records: TInput) => readonly TRow[];
+  readonly collection: (context: any) => {
+    collectionId: string;
+    observer: ReplicatedCollectionObserver<any, any>;
+  };
+};
+
+export type ReplicatedEntityCollectionSource<
+  TContext,
+  TRecord extends JsonValue,
+  TFrontier extends JsonValue,
+  TRow extends ReplicaRow,
+> = {
+  readonly project: (records: readonly TRecord[]) => readonly TRow[];
+  readonly collection: (context: TContext) => {
+    collectionId: string;
+    observer: ReplicatedCollectionObserver<TRecord, TFrontier>;
+  };
+};
+
 export type ReplicatedEntityDeclaration<TInput, TRow extends ReplicaRow> =
-  | { readonly source: (input: TInput) => readonly TRow[] }
+  | { readonly source: ((input: TInput) => readonly TRow[]) | ReplicatedEntitySource<TInput, TRow> }
   | {
       readonly from: () => readonly { readonly name: string }[];
       readonly derive: (input: TInput) => readonly TRow[];
     };
+
+/** Binds the declared observer to the active Entity storage for a source instance. */
+export const createReplicatedEntitySourceRunner = <
+  TContext,
+  TRecord extends JsonValue,
+  TFrontier extends JsonValue,
+  TRow extends ReplicaRow,
+>(
+  entity: {
+    readonly replicated: {
+      readonly source: ReplicatedEntityCollectionSource<TContext, TRecord, TFrontier, TRow>;
+    };
+  },
+  context: TContext,
+  options: Omit<ReplicatedCollectionAcceptanceRunnerOptions<TRecord, TFrontier>, 'collectionId'>,
+) => {
+  const { collectionId, observer } = entity.replicated.source.collection(context);
+  const runner = createReplicatedCollectionAcceptanceRunner(observer, { ...options, collectionId });
+  return {
+    ...runner,
+    run: async (mode?: CollectionObservationMode) => {
+      if (mode) return runner.run(mode);
+      const result = await runner.run('incremental');
+      return result.diagnostics.some(({ code }) => code === 'missing-accepted-frontier')
+        ? runner.run('bootstrap')
+        : result;
+    },
+  };
+};
 
 type DerivedReplicaDependencies = {
   readonly from: () => readonly { readonly name: string }[];
@@ -49,10 +106,13 @@ export const prepareReplicatedEntityPublication = <TInput, TRow extends ReplicaR
 ) => {
   const declaration = entity.replicated;
   if (!declaration) throw new Error(`Entity ${entity.name} has no replication declaration.`);
-  const candidate =
+  const project =
     'source' in declaration
-      ? declaration.source(input.observed)
-      : declaration.derive(input.observed);
+      ? typeof declaration.source === 'function'
+        ? declaration.source
+        : declaration.source.project
+      : declaration.derive;
+  const candidate = project(input.observed);
   const storedFields = Object.entries(entity.fields).filter(
     ([, field]) => !isDerivedFieldDefinition(field) && !field.generatedBy,
   );
