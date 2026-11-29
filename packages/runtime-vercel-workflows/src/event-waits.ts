@@ -18,8 +18,9 @@ import type { VercelWorkflowTaskEvents } from './contracts.js';
 type EventWaitStore = Pick<TaskStorage, 'loadSource' | 'update' | 'claimEvent' | 'cancelEvent'>;
 
 type EventWaitResult =
-  | { readonly kind: 'resumed'; readonly occurrence: EventOccurrence }
-  | { readonly kind: 'stopped' };
+  | { readonly kind: 'resumed'; readonly occurrence?: EventOccurrence }
+  | { readonly kind: 'stopped' }
+  | { readonly kind: 'waiting' };
 
 const EVENT_WAIT_POLL_INTERVAL_MS = 1_000;
 const EVENT_DELIVERY_OPERATION_ATTEMPTS = 3;
@@ -47,19 +48,21 @@ export const waitForVercelWorkflowEvent = async ({
   events,
   sleep,
   now = () => Date.now(),
+  pollOnce = false,
 }: {
   ref: TaskRunIdentity;
   state: TaskExecutionState;
-  request: TaskEventWaitRequest;
+  request?: TaskEventWaitRequest;
   store: EventWaitStore;
   events: VercelWorkflowTaskEvents;
   sleep(milliseconds: number): Promise<void>;
   now?: () => number;
+  pollOnce?: boolean;
 }): Promise<EventWaitResult> => {
   const declarations = new Map(
     events.declarations.map(declaration => [declaration.id, declaration]),
   );
-  const materializedWait = materializeTaskEventWait(ref, request, declarations);
+  const materializedWait = request && materializeTaskEventWait(ref, request, declarations, now());
   const initialSource = await runTaskEffect(store.loadSource(ref));
   if (
     initialSource.status !== 'queued' &&
@@ -72,9 +75,11 @@ export const waitForVercelWorkflowEvent = async ({
     initialSource.status === 'waiting' ? initialSource.checkpoint?.eventWait : undefined;
   if (
     pendingWait &&
+    materializedWait &&
     (pendingWait.eventId !== materializedWait.eventId ||
       pendingWait.eventVersion !== materializedWait.eventVersion ||
-      (request.id !== undefined && pendingWait.id !== request.id) ||
+      pendingWait.onTimeout !== materializedWait.onTimeout ||
+      (request?.id !== undefined && pendingWait.id !== request.id) ||
       JSON.stringify(pendingWait.correlation ?? {}) !==
         JSON.stringify(materializedWait.correlation ?? {}))
   ) {
@@ -85,6 +90,7 @@ export const waitForVercelWorkflowEvent = async ({
     } satisfies TaskFailure;
   }
   const wait = pendingWait ?? materializedWait;
+  if (!wait) return { kind: 'stopped' };
   let delivery;
   try {
     delivery = requireDurableEventDelivery(events.runtime);
@@ -134,7 +140,8 @@ export const waitForVercelWorkflowEvent = async ({
       await retry(() => delivery.cancel(subscriptionId));
       return { kind: 'stopped' };
     }
-    if (wait.timeoutAt && Date.parse(wait.timeoutAt) <= now()) {
+    const deadline = wait.timeoutAt === undefined ? undefined : Date.parse(wait.timeoutAt);
+    if (wait.onTimeout !== 'continue' && deadline !== undefined && deadline <= now()) {
       await runTaskEffect(
         store.cancelEvent(ref, wait.id, 'failed', {
           code: 'task_event_wait_timed_out',
@@ -149,22 +156,35 @@ export const waitForVercelWorkflowEvent = async ({
     try {
       claim = await delivery.claim(subscriptionId, { consumerId, leaseMs: 1_000 });
     } catch {
-      await sleep(EVENT_WAIT_POLL_INTERVAL_MS);
-      return poll();
+      return waitForNextPoll();
+    }
+    if (claim && !eventWaitMatchesOccurrence(wait, claim.delivery.occurrence)) {
+      await retry(() => delivery.release(claim));
+      return waitForNextPoll();
+    }
+    if (
+      wait.onTimeout === 'continue' &&
+      deadline !== undefined &&
+      (!claim || Date.parse(claim.delivery.occurrence.occurredAt) >= deadline)
+    ) {
+      if (deadline > now()) {
+        if (claim) await retry(() => delivery.release(claim));
+        return waitForNextPoll();
+      }
+      const snapshot = await runTaskEffect(
+        store.claimEvent(ref, wait.id, { version: 1, state: cloneJson(source.checkpoint.state) }),
+      );
+      if (!snapshot) return { kind: 'stopped' };
+      await retry(() => delivery.cancel(subscriptionId));
+      return { kind: 'resumed' };
     }
     if (!claim) {
-      await sleep(EVENT_WAIT_POLL_INTERVAL_MS);
-      return poll();
-    }
-    if (!eventWaitMatchesOccurrence(wait, claim.delivery.occurrence)) {
-      await retry(() => delivery.release(claim));
-      await sleep(EVENT_WAIT_POLL_INTERVAL_MS);
-      return poll();
+      return waitForNextPoll();
     }
 
     const checkpoint = {
       version: 1 as const,
-      state: cloneJson(state),
+      state: cloneJson(source.checkpoint.state),
       eventOccurrence: cloneJson(claim.delivery.occurrence),
       eventResume: createTaskEventResume(wait, claim),
     };
@@ -173,7 +193,7 @@ export const waitForVercelWorkflowEvent = async ({
       const latest = await runTaskEffect(store.loadSource(ref));
       if (latest.status === 'waiting') {
         await retry(() => delivery.release(claim));
-        return poll();
+        return waitForNextPoll();
       }
       await retry(() => delivery.acknowledge(claim));
       await retry(() => delivery.cancel(subscriptionId));
@@ -185,5 +205,10 @@ export const waitForVercelWorkflowEvent = async ({
     return { kind: 'resumed', occurrence: checkpoint.eventOccurrence };
   };
 
+  const waitForNextPoll = async (): Promise<EventWaitResult> => {
+    if (pollOnce) return { kind: 'waiting' };
+    await sleep(EVENT_WAIT_POLL_INTERVAL_MS);
+    return poll();
+  };
   return poll();
 };

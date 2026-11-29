@@ -85,6 +85,29 @@ The provider-idempotent retry cases restart the worker during backoff. One case 
 the other exhausts the budget. Both reuse the original run and provider key and make exactly
 the two attempts allowed by the persisted policy.
 
+A controlled Vercel executor test persists a one-shot timer, recreates the executor, and
+resumes the same Task from its saved state. Both executor instances use the same absolute
+Workflow sleep deadline. The test releases the original sleep late and verifies that the
+continuation runs once. The Local World process fixture uses the adapter's timer checkpoint
+transitions and the native Workflow sleep. It kills the first process after Local World
+records the pending wait, then verifies the same Workflow run and Task run complete from
+the saved checkpoint. The continuation log contains one execution in the replacement process.
+
+Vercel also supports `onTimeout: 'continue'` for a retained Event wait. The Task Storage
+claim selects one continuation. A matching retained Event visible to the delivery poll wins
+when its timestamp strictly precedes the deadline. Otherwise, an expired wait resumes with no
+Event. The Local World fixture uses native Workflow polling delays and a file-backed Event
+source to exercise both outcomes after killing the first worker. Both runs keep their Workflow
+and Ontahí identities, ignore subsequent Events, and record one continuation in the replacement
+process. The adapter uses a conditional Task Storage write to select the winner when Event
+delivery and Task Storage are separate services.
+
+The same Local World fixture composes Core's provider-idempotent retry with the native timer.
+It kills the worker after the checkpoint records the next logical attempt and the Workflow
+records the pending sleep. The replacement worker uses the same Workflow run, Task run, and
+provider key, and starts the second attempt at or after the stored deadline. One case succeeds
+and the other exhausts the two-attempt budget, with two provider calls in each case.
+
 ### LangGraph adapter baseline
 
 The shared cases run the real LangGraph executor with independent runtime instances sharing

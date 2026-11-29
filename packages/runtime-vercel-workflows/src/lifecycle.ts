@@ -1,4 +1,5 @@
 import type {
+  TaskExecutionState,
   TaskRunIdentity,
   TaskRunSource,
   TaskStorage,
@@ -29,3 +30,31 @@ export const updateVercelTask = (
       if (snapshot) return snapshot;
     }
   });
+
+export const parkVercelTaskTimer = (
+  storage: LifecycleStorage,
+  ref: TaskRunIdentity,
+  state: TaskExecutionState,
+  dueAtMs: number,
+) =>
+  updateVercelTask(storage, ref, isActiveVercelTask, () => ({
+    status: 'waiting',
+    checkpoint: { version: 1, state, timer: { dueAtMs } },
+    updatedAt: new Date().toISOString(),
+  }));
+
+export const claimVercelTaskTimer = (
+  storage: LifecycleStorage,
+  ref: TaskRunIdentity,
+  dueAtMs: number,
+) =>
+  updateVercelTask(
+    storage,
+    ref,
+    source => source.status === 'waiting' && source.checkpoint?.timer?.dueAtMs === dueAtMs,
+    source => ({
+      status: 'running',
+      checkpoint: { version: 1, state: source.checkpoint!.state },
+      updatedAt: new Date().toISOString(),
+    }),
+  );

@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,14 +12,48 @@ import { expect, it, vi } from 'vitest';
 const execute = promisify(execFile);
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 
-it.each(['persisted hook', 'external write in flight'] as const)(
+it.each([
+  'persisted hook',
+  'external write in flight',
+  'pending timer',
+  'event wins',
+  'deadline wins',
+  'retry succeeds after backoff',
+  'retry exhausts after backoff',
+] as const)(
   'recovers the same Workflow and Ontahí run after worker death at %s',
   async scenario => {
     const directory = await mkdtemp(join(tmpdir(), 'ontahi-vercel-restart-'));
     const provider = scenario === 'external write in flight' ? await createProvider() : undefined;
+    const retry =
+      scenario === 'retry succeeds after backoff'
+        ? 'success'
+        : scenario === 'retry exhausts after backoff'
+          ? 'exhausted'
+          : undefined;
+    const timer = scenario === 'pending timer' || retry !== undefined;
+    const retryCalls = async () =>
+      (await readFile(join(directory, 'retry-attempts.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map(
+          line =>
+            JSON.parse(line) as {
+              input: string;
+              providerKey: string;
+              pid: number;
+              calledAt: number;
+            },
+        );
+    const eventRace = scenario === 'event wins' || scenario === 'deadline wins';
     const env = {
       ...process.env,
       FIXTURE_PROVIDER_URL: provider?.origin,
+      FIXTURE_TIMER: timer ? '1' : '0',
+      FIXTURE_RETRY: retry ?? '',
+      FIXTURE_EVENT_RACE: eventRace ? '1' : '0',
+      ONTAHI_EVENT_WAITS_URL: new URL('../dist/event-waits.js', import.meta.url).href,
+      ONTAHI_LIFECYCLE_URL: new URL('../dist/lifecycle.js', import.meta.url).href,
       WORKFLOW_TARGET_WORLD: 'local',
       WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
       ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
@@ -57,14 +91,39 @@ it.each(['persisted hook', 'external write in flight'] as const)(
         runId: expect.any(String),
         workflowRunId: expect.any(String),
       });
-      await vi.waitFor(
+      const parked = await vi.waitFor(
         async () => {
-          expect(await request(first.origin, '/checkpoint', ref)).toMatchObject({
-            hookReady: true,
+          const pending = (await request(first.origin, '/checkpoint', ref)) as {
             checkpoint: {
-              state: { step: 'resume', token: 'saved-value', writtenByPid: first.child.pid },
+              eventWait?: { timeoutAt: string };
+              timer?: { dueAtMs: number };
+              state: { retry?: { prepared: { providerKey: string } } };
+            };
+          };
+          expect(pending).toMatchObject({
+            ...(timer || eventRace ? { timerPending: true } : { hookReady: true }),
+            checkpoint: {
+              state: {
+                step: 'resume',
+                token: 'saved-value',
+                writtenByPid: first.child.pid,
+                ...(retry
+                  ? {
+                      retry: {
+                        attempt: 2,
+                        policy: { maxAttempts: 2, backoff: { kind: 'fixed', delayMs: 8000 } },
+                        prepared: { providerKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
+                      },
+                    }
+                  : {}),
+              },
+              ...(timer ? { timer: { dueAtMs: expect.any(Number) } } : {}),
+              ...(eventRace
+                ? { eventWait: { onTimeout: 'continue', timeoutAt: expect.any(String) } }
+                : {}),
             },
           });
+          return pending;
         },
         { timeout: 15_000 },
       );
@@ -79,11 +138,34 @@ it.each(['persisted hook', 'external write in flight'] as const)(
           { timeout: 15_000 },
         );
       }
+      if (timer) {
+        expect(await request(first.origin, '/result', ref)).toMatchObject({
+          workflowRunId: ref.workflowRunId,
+          status: 'running',
+          task: { status: 'waiting', waitingOn: { kind: 'timer', dueAt: expect.any(String) } },
+        });
+      }
+      const providerKey = parked.checkpoint.state.retry?.prepared.providerKey;
+      const dueAtMs = parked.checkpoint.timer?.dueAtMs;
+      if (retry) {
+        expect(Date.now()).toBeLessThan(dueAtMs!);
+        expect(await retryCalls()).toEqual([
+          { input: 'Ada', providerKey, pid: first.child.pid, calledAt: expect.any(Number) },
+        ]);
+      }
       expect(first.child.kill('SIGKILL')).toBe(true);
       expect(await first.exited).toMatchObject({ signal: 'SIGKILL' });
       const second = await start();
       expect(second.child.pid).not.toBe(first.child.pid);
-      if (!provider) {
+      if (scenario === 'event wins') {
+        const occurrence = (await request(second.origin, '/event', {
+          occurrenceId: 'early-event',
+        })) as { occurredAt: string };
+        expect(Date.parse(occurrence.occurredAt)).toBeLessThan(
+          Date.parse(parked.checkpoint.eventWait!.timeoutAt),
+        );
+      }
+      if (!provider && !timer && !eventRace) {
         expect(await request(second.origin, '/checkpoint', ref)).toMatchObject({
           hookReady: true,
           checkpoint: { state: { writtenByPid: first.child.pid } },
@@ -95,19 +177,55 @@ it.each(['persisted hook', 'external write in flight'] as const)(
         token: 'saved-value',
         writtenByPid: first.child.pid,
         resumedByPid: second.child.pid,
-        ...(provider ? { customer: { id: 'customer-1', name: 'Ada' } } : {}),
+        ...(eventRace ? { winner: scenario === 'event wins' ? 'early-event' : 'timeout' } : {}),
+        ...(provider || retry === 'success' ? { customer: { id: 'customer-1', name: 'Ada' } } : {}),
       };
-      await vi.waitFor(
+      const result = await vi.waitFor(
         async () => {
-          expect(await request(second.origin, '/result', ref)).toMatchObject({
-            workflowRunId: ref.workflowRunId,
-            status: 'completed',
-            result: recovered,
-            task: { taskId: ref.taskId, runId: ref.runId, status: 'completed', result: recovered },
-          });
+          const snapshot = (await request(second.origin, '/result', ref)) as {
+            status: string;
+            failure?: string;
+            taskError?: unknown;
+          };
+          expect(['completed', 'failed', 'cancelled']).toContain(snapshot.status);
+          return snapshot;
         },
         { timeout: 20_000 },
       );
+      const expectedTask =
+        retry === 'exhausted'
+          ? { status: 'failed', error: { code: 'task_effect_retry_exhausted' } }
+          : { status: 'completed', result: recovered };
+      expect(
+        result,
+        JSON.stringify({ failure: result.failure, taskError: result.taskError }),
+      ).toMatchObject({
+        workflowRunId: ref.workflowRunId,
+        status: expectedTask.status,
+        ...(retry === 'exhausted' ? {} : { result: recovered }),
+        task: { taskId: ref.taskId, runId: ref.runId, ...expectedTask },
+      });
+      if (retry) {
+        const attempts = await retryCalls();
+        expect(attempts).toEqual([
+          { input: 'Ada', providerKey, pid: first.child.pid, calledAt: expect.any(Number) },
+          { input: 'Ada', providerKey, pid: second.child.pid, calledAt: expect.any(Number) },
+        ]);
+        expect(attempts[1]!.calledAt).toBeGreaterThanOrEqual(dueAtMs!);
+      }
+      if (eventRace) {
+        await request(second.origin, '/event', { occurrenceId: 'late-event' });
+        expect(await request(second.origin, '/result', ref)).toMatchObject({
+          workflowRunId: ref.workflowRunId,
+          status: 'completed',
+          result: recovered,
+          task: { taskId: ref.taskId, runId: ref.runId, status: 'completed', result: recovered },
+        });
+      }
+      if (timer || eventRace) {
+        const continuations = await readFile(join(directory, 'timer-continuations.log'), 'utf8');
+        expect(continuations.trim().split('\n')).toEqual([String(second.child.pid)]);
+      }
       if (provider) {
         expect(provider.writes()).toBe(1);
         expect(provider.committed.size).toBe(1);

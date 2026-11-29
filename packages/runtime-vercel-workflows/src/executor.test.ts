@@ -4,7 +4,11 @@ import {
   getRequiredDataGraphRuntime,
   type OperationRuntimeContext,
 } from '@ontahi/core/runtime/server';
-import type { TaskDefinition, TaskRunSource } from '@ontahi/core/runtime/server/tasks';
+import type {
+  TaskDefinition,
+  TaskExecutionState,
+  TaskRunSource,
+} from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -238,6 +242,78 @@ describe('vercel workflow task executor', () => {
     await expect(
       executor.runTask({ taskId: source.taskId, runId: source.runId }, vi.fn()),
     ).resolves.toEqual({ runtime: 'todo-runtime' });
+  });
+
+  it('resumes the same persisted timer after recreating the executor', async () => {
+    const ref = { taskId: 'fixture.timer', runId: 'timer-run' };
+    const dueAt = '2026-12-03T00:00:00.000Z';
+    let source: TaskRunSource = {
+      ...ref,
+      status: 'queued',
+      input: undefined,
+      trigger: { cause: 'system' },
+      updatedAt: '2026-06-03T00:00:00.000Z',
+    };
+    loadSource.mockImplementation(() => Effect.succeed(source));
+    update.mockImplementation((_identity, patch) => {
+      source = { ...source, ...patch };
+      return Effect.succeed(source);
+    });
+    const prepare = vi.fn(() =>
+      Effect.succeed({
+        kind: 'timer' as const,
+        dueAt,
+        state: { step: 'resume', marker: 'saved' },
+      }),
+    );
+    const resume = vi.fn(({ state }: { state: TaskExecutionState }) =>
+      Effect.succeed({ kind: 'complete' as const, result: Reflect.get(state, 'marker') }),
+    );
+    taskDefinitions.set(ref.taskId, {
+      id: ref.taskId,
+      execution: {
+        initial: () => ({ step: 'prepare' }),
+        steps: { prepare: { run: prepare }, resume: { run: resume } },
+      },
+      run: () => Effect.dieMessage('Explicit execution required'),
+    });
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    workflowSleep
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseSecond = resolve;
+          }),
+      );
+    const first = (await createExecutor()).runTask(ref, vi.fn());
+    await vi.waitFor(() => expect(workflowSleep).toHaveBeenCalledTimes(1));
+    expect(source).toMatchObject({
+      ...ref,
+      status: 'waiting',
+      checkpoint: {
+        state: { step: 'resume', marker: 'saved' },
+        timer: { dueAtMs: Date.parse(dueAt) },
+      },
+    });
+
+    const recovered = (await createExecutor()).runTask(ref, vi.fn());
+    await vi.waitFor(() => expect(workflowSleep).toHaveBeenCalledTimes(2));
+    expect(workflowSleep.mock.calls).toEqual([[new Date(dueAt)], [new Date(dueAt)]]);
+    expect(resume).not.toHaveBeenCalled();
+    releaseSecond();
+    await expect(recovered).resolves.toBe('saved');
+    releaseFirst();
+    await expect(first).resolves.toBeUndefined();
+    expect(source).toMatchObject({ ...ref, status: 'completed', result: 'saved' });
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(resume).toHaveBeenCalledOnce();
   });
 
   it('fails explicitly when a workflow task requests an unsupported interaction', async () => {
@@ -555,7 +631,7 @@ describe('vercel workflow task executor', () => {
     expect(createHook).toHaveBeenCalledTimes(2);
   });
 
-  it('claims a durable Event delivery and resumes the explicit execution with its occurrence', async () => {
+  it.each(['new', 'persisted'] as const)('resumes a %s Event wait', async mode => {
     const ref = { taskId: 'fixture.event-wait', runId: 'bookops-run-1' };
     let source: TaskRunSource = {
       ...ref,
@@ -564,6 +640,26 @@ describe('vercel workflow task executor', () => {
       trigger: { cause: 'user_request' },
       updatedAt: '2026-06-03T00:00:00.000Z',
     };
+    if (mode === 'persisted') {
+      source = {
+        ...source,
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            id: 'export-request-1',
+            kind: 'event',
+            eventId: ExportReady.id,
+            eventVersion: ExportReady.version,
+            correlation: { requestId: 'request-1' },
+            createdAt: '2026-06-03T00:00:00.000Z',
+            timeoutAt: '2026-06-03T00:02:00.000Z',
+            onTimeout: 'continue',
+          },
+        },
+      };
+    }
     loadSource.mockImplementation(() => Effect.succeed(source));
     update.mockImplementation((_identity, patch) => {
       source = { ...source, ...patch };
@@ -603,6 +699,13 @@ describe('vercel workflow task executor', () => {
       execution: {
         initial: () => ({ step: 'wait', requestId: 'request-1' }),
         steps: {
+          resume: {
+            run: ({ event }) =>
+              Effect.succeed({
+                kind: 'complete',
+                result: { url: (event?.payload as { url: string } | undefined)?.url },
+              } as const),
+          },
           wait: {
             run: ({ state, event }) =>
               event

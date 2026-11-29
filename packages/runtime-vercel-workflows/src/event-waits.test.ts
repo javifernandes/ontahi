@@ -188,7 +188,8 @@ describe('Vercel Workflow Event waits', () => {
   it('fails a timed-out wait and cancels its durable subscription', async () => {
     const harness = createHarness();
 
-    await expect(wait(harness, { now: () => Number.POSITIVE_INFINITY })).resolves.toEqual({
+    const now = vi.fn(() => Number.POSITIVE_INFINITY).mockReturnValueOnce(0);
+    await expect(wait(harness, { now })).resolves.toEqual({
       kind: 'stopped',
     });
     expect(harness.cancelEvent).toHaveBeenCalledWith(
@@ -199,6 +200,43 @@ describe('Vercel Workflow Event waits', () => {
     );
     expect(harness.claimDelivery).not.toHaveBeenCalled();
   });
+
+  it.each(['before', 'at', 'after'] as const)(
+    'resolves against a retained occurrence timestamped %s the deadline',
+    async timing => {
+      const createdAt = Date.parse('2026-06-03T00:00:00.000Z');
+      const dueAt = createdAt + 1000;
+      const offsets = { before: -1, at: 0, after: 1 };
+      const candidate = {
+        ...occurrence(),
+        occurredAt: new Date(dueAt + offsets[timing]).toISOString(),
+      };
+      const harness = createHarness({ claimOccurrence: candidate });
+      const now = vi.fn(() => dueAt + 1000).mockReturnValueOnce(createdAt);
+      const continuation = { step: 'resume' };
+      await expect(
+        waitForVercelWorkflowEvent({
+          ref: harness.ref,
+          state: continuation,
+          request: { declaration: Ready, id: 'wait-1', timeoutMs: 1000, onTimeout: 'continue' },
+          store: harness.store,
+          events: { runtime: harness.runtime, declarations: [Ready] },
+          sleep: () => Promise.resolve(),
+          now,
+        }),
+      ).resolves.toEqual(
+        timing === 'before' ? { kind: 'resumed', occurrence: candidate } : { kind: 'resumed' },
+      );
+      expect(harness.claimEvent).toHaveBeenCalledExactlyOnceWith(
+        harness.ref,
+        'wait-1',
+        timing === 'before'
+          ? expect.objectContaining({ state: continuation, eventOccurrence: candidate })
+          : { version: 1, state: continuation },
+      );
+      expect(harness.cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it('releases a mismatched delivery before accepting a matching one', async () => {
     const harness = createHarness();

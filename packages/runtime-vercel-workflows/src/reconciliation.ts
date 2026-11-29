@@ -243,7 +243,9 @@ export const reconcileTaskRunSource = (
 
     if (
       source.status === 'waiting' &&
-      (source.checkpoint?.interaction || source.checkpoint?.eventWait) &&
+      (source.checkpoint?.interaction ||
+        source.checkpoint?.eventWait ||
+        source.checkpoint?.timer) &&
       (runtime.status === 'queued' || runtime.status === 'running')
     ) {
       return source;
