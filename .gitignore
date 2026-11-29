@@ -2,6 +2,7 @@
 out
 coverage
 dist
+.turbo/
 node_modules
 .verification
 .artifacts

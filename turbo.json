@@ -1,0 +1,19 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [".npmrc", ".pnpmfile.cjs", ".oxfmtrc.json", "tsconfig*.json"],
+  "globalEnv": ["ONTAHI_BUILD_RUNTIME"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "@ontahi/codegen#build": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@ontahi/language#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", "src/generated/**"]
+    }
+  }
+}

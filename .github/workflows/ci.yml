@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build-cache-pilot:
+        description: Run the Turbo and Vercel build cache pilot
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,18 +43,85 @@ jobs:
         run: |
           code=true
 
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+          if [[ "$EVENT_NAME" == "pull_request" ]] &&
+            changed_paths=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" --); then
             code=false
 
             while IFS= read -r path; do
-              if [[ "$path" != *.md ]]; then
+              if [[ -n "$path" && "$path" != *.md ]]; then
                 code=true
                 break
               fi
-            done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+            done <<< "$changed_paths"
           fi
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm for test selection
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+
+      - name: Report affected tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/test-selection.mjs "$BASE_SHA" "$HEAD_SHA"
+
+  build-cache-pilot:
+    name: Turbo build cache pilot (Node ${{ matrix.node-version }})
+    if: github.event_name == 'workflow_dispatch' && inputs.build-cache-pilot
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['20.19.0', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build packages with Vercel Remote Cache
+        env:
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+        run: |
+          if [[ -z "$TURBO_TEAM" || -z "$TURBO_TOKEN" ]]; then
+            echo 'Vercel cache pilot requires the TURBO_TEAM variable and TURBO_TOKEN secret.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          export ONTAHI_BUILD_RUNTIME
+          ONTAHI_BUILD_RUNTIME=$(node -p '[process.version, process.platform, process.arch].join("-")')
+          # Run this dispatch twice for the same commit to measure remote reuse on a fresh runner.
+          pnpm exec turbo run build --filter='./packages/*' --cache=remote:rw --summarize
+
+          node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { readdirSync, readFileSync } from 'node:fs';
+          const [report] = readdirSync('.turbo/runs');
+          const { tasks, execution } = JSON.parse(readFileSync(`.turbo/runs/${report}`, 'utf8'));
+          const hits = tasks.filter(task => task.cache.remote && task.cache.status === 'HIT');
+          const seconds = (execution.endTime - execution.startTime) / 1000;
+          console.log(`Remote build cache: ${hits.length}/${tasks.length} hits in ${seconds}s.`);
+          JS
+
+      - name: Verify package outputs
+        run: pnpm verify:artifacts -- --skip-build
 
   quality:
     name: Quality and package artifacts
