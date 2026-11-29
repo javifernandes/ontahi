@@ -1,5 +1,13 @@
 # @ontahi/supabase
 
+## 1.0.0-alpha.28
+
+### Patch Changes
+
+- Updated dependencies [3f8b320]
+- Updated dependencies [1791748]
+  - @ontahi/core@1.0.0-alpha.28
+
 ## 1.0.0-alpha.27
 
 ### Patch Changes

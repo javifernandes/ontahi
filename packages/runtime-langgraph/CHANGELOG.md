@@ -1,5 +1,17 @@
 # @ontahi/runtime-langgraph
 
+## 1.0.0-alpha.28
+
+### Patch Changes
+
+- 1791748: Add a timer transition to explicit Tasks. PostgreSQL persists the deadline and resumes the same run from its saved checkpoint when due. PostgreSQL also supports continuing an Event wait on timeout, with one winner recorded under the worker lease. LangGraph and Vercel Workflow report these timer features as unsupported.
+
+  Compose durable timers with checkpointed retries for provider-idempotent Task effects. The retry preserves the provider key and attempt budget across worker restarts.
+
+- Updated dependencies [3f8b320]
+- Updated dependencies [1791748]
+  - @ontahi/core@1.0.0-alpha.28
+
 ## 1.0.0-alpha.27
 
 ### Patch Changes

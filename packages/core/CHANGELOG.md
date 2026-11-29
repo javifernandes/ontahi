@@ -1,5 +1,17 @@
 # @ontahi/core
 
+## 1.0.0-alpha.28
+
+### Minor Changes
+
+- 3f8b320: Bind a collection observer declared by `replicated.source` to the active Entity storage. A
+  replicated Entity source runner bootstraps or resumes the accepted collection and exposes its
+  snapshot for publication. Existing row projections and explicit replica storage overrides
+  remain supported.
+- 1791748: Add a timer transition to explicit Tasks. PostgreSQL persists the deadline and resumes the same run from its saved checkpoint when due. PostgreSQL also supports continuing an Event wait on timeout, with one winner recorded under the worker lease. LangGraph and Vercel Workflow report these timer features as unsupported.
+
+  Compose durable timers with checkpointed retries for provider-idempotent Task effects. The retry preserves the provider key and attempt budget across worker restarts.
+
 ## 1.0.0-alpha.27
 
 ### Minor Changes
