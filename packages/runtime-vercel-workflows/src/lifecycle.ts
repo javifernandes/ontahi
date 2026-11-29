@@ -42,7 +42,7 @@ const timerUnavailable = () =>
   });
 
 export const createVercelTaskTimer = (dueAtMs: number): VercelTaskTimer => ({
-  id: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2),
+  id: globalThis.crypto.randomUUID(),
   dueAtMs,
 });
 

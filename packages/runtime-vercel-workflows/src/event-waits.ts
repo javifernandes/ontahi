@@ -1,10 +1,15 @@
-import { requireDurableEventDelivery, type EventOccurrence } from '@ontahi/core/runtime/server';
+import {
+  requireDurableEventDelivery,
+  type EventDeliveryClaim,
+  type EventOccurrence,
+} from '@ontahi/core/runtime/server';
 import {
   createTaskEventResume,
   eventWaitMatchesOccurrence,
   materializeTaskEventWait,
   taskEventWaitSubscriptionId,
   type TaskEventWaitRequest,
+  type TaskExecutionCheckpoint,
   type TaskExecutionState,
   type TaskFailure,
   type TaskRunIdentity,
@@ -134,6 +139,23 @@ export const waitForVercelWorkflowEvent = async ({
     }
   }
 
+  const resolveDeadline = async (
+    deadline: number,
+    state: TaskExecutionCheckpoint['state'],
+    claim: EventDeliveryClaim | undefined,
+  ): Promise<EventWaitResult> => {
+    if (deadline > now()) {
+      if (claim) await retry(() => delivery.release(claim));
+      return waitForNextPoll();
+    }
+    const snapshot = await runTaskEffect(
+      store.claimEvent(ref, wait.id, { version: 1, state: cloneJson(state) }),
+    );
+    if (!snapshot) return { kind: 'stopped' };
+    await retry(() => delivery.cancel(subscriptionId));
+    return { kind: 'resumed' };
+  };
+
   const poll = async (): Promise<EventWaitResult> => {
     const source = await runTaskEffect(store.loadSource(ref));
     if (source.status !== 'waiting' || source.checkpoint?.eventWait?.id !== wait.id) {
@@ -167,16 +189,7 @@ export const waitForVercelWorkflowEvent = async ({
       deadline !== undefined &&
       (!claim || Date.parse(claim.delivery.occurrence.occurredAt) >= deadline)
     ) {
-      if (deadline > now()) {
-        if (claim) await retry(() => delivery.release(claim));
-        return waitForNextPoll();
-      }
-      const snapshot = await runTaskEffect(
-        store.claimEvent(ref, wait.id, { version: 1, state: cloneJson(source.checkpoint.state) }),
-      );
-      if (!snapshot) return { kind: 'stopped' };
-      await retry(() => delivery.cancel(subscriptionId));
-      return { kind: 'resumed' };
+      return resolveDeadline(deadline, source.checkpoint.state, claim);
     }
     if (!claim) {
       return waitForNextPoll();

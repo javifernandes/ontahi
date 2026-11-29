@@ -50,12 +50,15 @@ async function restoreTimer(ref: RunRef, timer: Timer) {
 export async function recoverEventRace(ref: RunRef) {
   'use workflow';
 
-  for (;;) {
-    const poll = await pollEvent(ref);
-    if (poll.kind === 'completed') return poll.result;
-    if (poll.kind === 'stopped') return undefined;
-    await sleep('1s');
-  }
+  return pollUntilEventSettles(ref);
+}
+
+async function pollUntilEventSettles(ref: RunRef): Promise<unknown> {
+  const poll = await pollEvent(ref);
+  if (poll.kind === 'completed') return poll.result;
+  if (poll.kind === 'stopped') return undefined;
+  await sleep('1s');
+  return pollUntilEventSettles(ref);
 }
 
 async function pollEvent(ref: RunRef) {
