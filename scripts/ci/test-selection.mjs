@@ -36,8 +36,13 @@ const select = (base, head) => {
       project => JSON.parse(readFileSync(`${project.path}/package.json`, 'utf8')).scripts?.test,
     )
     .map(project => project.name)
-    .sort();
-  return { mode: 'affected', mergeBase, changed: [...changed].sort(), tests };
+    .sort((a, b) => a.localeCompare(b, 'en'));
+  return {
+    mode: 'affected',
+    mergeBase,
+    changed: [...changed].sort((a, b) => a.localeCompare(b, 'en')),
+    tests,
+  };
 };
 
 let selection;
