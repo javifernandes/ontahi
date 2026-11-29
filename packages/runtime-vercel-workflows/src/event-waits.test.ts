@@ -238,6 +238,48 @@ describe('Vercel Workflow Event waits', () => {
     },
   );
 
+  it.each(['empty', 'future-delivery', 'lost-claim'] as const)(
+    'handles a deadline poll with %s',
+    async scenario => {
+      const startedAt = Date.parse('2026-06-03T00:00:00.000Z');
+      const harness = createHarness({ claimWinner: scenario !== 'lost-claim' });
+      if (scenario === 'empty') harness.claimDelivery.mockResolvedValueOnce(undefined as never);
+      const now = vi
+        .fn(() => startedAt + (scenario === 'lost-claim' ? 2000 : 500))
+        .mockReturnValueOnce(startedAt);
+      const sleep = vi.fn(() => Promise.resolve());
+      const result = await waitForVercelWorkflowEvent({
+        ref: harness.ref,
+        state: { step: 'resume' },
+        request: { declaration: Ready, id: 'wait-1', timeoutMs: 1000, onTimeout: 'continue' },
+        store: harness.store,
+        events: { runtime: harness.runtime, declarations: [Ready] },
+        sleep,
+        now,
+        pollOnce: true,
+      });
+      expect(result).toEqual({ kind: scenario === 'lost-claim' ? 'stopped' : 'waiting' });
+      expect(harness.claimEvent).toHaveBeenCalledTimes(scenario === 'lost-claim' ? 1 : 0);
+      expect(harness.release).toHaveBeenCalledTimes(scenario === 'future-delivery' ? 1 : 0);
+      expect(harness.cancel).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops recovery when the Task has no persisted Event wait', async () => {
+    const harness = createHarness();
+    await expect(
+      waitForVercelWorkflowEvent({
+        ref: harness.ref,
+        state: { step: 'resume' },
+        store: harness.store,
+        events: { runtime: harness.runtime, declarations: [Ready] },
+        sleep: () => Promise.resolve(),
+      }),
+    ).resolves.toEqual({ kind: 'stopped' });
+    expect(harness.register).not.toHaveBeenCalled();
+  });
+
   it('releases a mismatched delivery before accepting a matching one', async () => {
     const harness = createHarness();
     const mismatched = {

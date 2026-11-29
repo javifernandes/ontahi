@@ -79,22 +79,22 @@ const remoteCustomer = effect.reconcilable({
 
 const retryAttemptsPath = resolve('retry-attempts.jsonl');
 const unavailable = { reason: 'provider_unavailable', message: 'Rejected before writing.' };
-const retryCreateCustomer = defineIdempotentTaskEffect({
-  id: 'retry-create-customer',
-  retryWindowMs: 60_000,
-  isDefinitiveFailure: failure => failure.reason === unavailable.reason,
-  execute: (input, providerKey) =>
-    Effect.suspend(() => {
-      const isRetry = existsSync(retryAttemptsPath);
-      appendFileSync(
-        retryAttemptsPath,
-        `${JSON.stringify({ input, providerKey, pid: process.pid, calledAt: Date.now() })}\n`,
-      );
-      return isRetry && process.env.FIXTURE_RETRY === 'success'
-        ? Effect.succeed({ id: 'customer-1', name: input })
-        : Effect.fail(unavailable);
-    }),
-});
+const retryCreateCustomer = attempt =>
+  defineIdempotentTaskEffect({
+    id: 'retry-create-customer',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: failure => failure.reason === unavailable.reason,
+    execute: (input, providerKey) =>
+      Effect.suspend(() => {
+        appendFileSync(
+          retryAttemptsPath,
+          `${JSON.stringify({ input, providerKey, pid: process.pid, calledAt: Date.now() })}\n`,
+        );
+        return attempt > 1 && process.env.FIXTURE_RETRY === 'success'
+          ? Effect.succeed({ id: 'customer-1', name: input })
+          : Effect.fail(unavailable);
+      }),
+  });
 
 export const task = {
   id: 'Fixture.recover',
@@ -121,17 +121,19 @@ export const task = {
             },
           });
           if (retry) {
-            return retryCreateCustomer.runAttempt(retry).pipe(
-              Effect.map(attempt =>
-                attempt.kind === 'success'
-                  ? finish(attempt.result)
-                  : {
-                      kind: 'timer',
-                      dueAt: attempt.dueAt,
-                      state: { ...state, retry: attempt.retry },
-                    },
-              ),
-            );
+            return retryCreateCustomer(retry.attempt)
+              .runAttempt(retry)
+              .pipe(
+                Effect.map(attempt =>
+                  attempt.kind === 'success'
+                    ? finish(attempt.result)
+                    : {
+                        kind: 'timer',
+                        dueAt: attempt.dueAt,
+                        state: { ...state, retry: attempt.retry },
+                      },
+                ),
+              );
           }
           return prepared
             ? remoteCustomer.run(prepared).pipe(Effect.map(finish))
@@ -178,12 +180,13 @@ export const writeTimerCheckpoint = async ref => {
   const state = { step: 'resume', token: 'saved-value', writtenByPid: process.pid };
   let dueAtMs = Date.now() + 8_000;
   if (process.env.FIXTURE_RETRY) {
-    const prepared = retryCreateCustomer.prepareRetry(ref, 'customer-1', 'Ada', {
+    const retryEffect = retryCreateCustomer(1);
+    const prepared = retryEffect.prepareRetry(ref, 'customer-1', 'Ada', {
       maxAttempts: 2,
       when: [unavailable.reason],
       backoff: { kind: 'fixed', delayMs: 8000 },
     });
-    const attempt = await Effect.runPromise(retryCreateCustomer.runAttempt(prepared));
+    const attempt = await Effect.runPromise(retryEffect.runAttempt(prepared));
     if (attempt.kind !== 'retry') throw new Error('Expected a provider retry.');
     state.retry = attempt.retry;
     dueAtMs = Date.parse(attempt.dueAt);
