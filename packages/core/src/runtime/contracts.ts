@@ -278,7 +278,8 @@ export type TaskPendingEventWait = {
 
 export type TaskWaitingOn =
   | { kind: 'interaction'; interaction: TaskPendingInteraction }
-  | TaskPendingEventWait;
+  | TaskPendingEventWait
+  | { kind: 'timer'; dueAt: string };
 
 export type TaskChoiceInteractionResponse = {
   interactionId: string;

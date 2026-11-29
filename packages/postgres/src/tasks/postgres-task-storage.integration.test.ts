@@ -25,7 +25,7 @@ import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPostgresEventRuntime } from '../events/runtime.js';
+import { createPostgresEventRuntime, createTaskWorkerEventRuntime } from '../events/runtime.js';
 import { createPostgresEventSchemaSql } from '../events/schema.js';
 
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
@@ -322,21 +322,31 @@ describe('PostgreSQL Task Storage', () => {
       await vi.waitFor(async () => {
         await expect(Effect.runPromise(runtime.getSnapshot(ref))).resolves.toMatchObject({
           status: 'waiting',
+          waitingOn: { kind: 'timer', dueAt },
         });
       });
-      await expect(second.runOnce()).resolves.toBeUndefined();
-      const {
-        rows: [before],
-      } = await pool.query<{ before_deadline: boolean }>(
-        'SELECT clock_timestamp() < $1::timestamptz AS before_deadline',
-        [dueAt],
-      );
-      expect(before?.before_deadline).toBe(true);
-      expect(resume).not.toHaveBeenCalled();
     } finally {
       shutdown.abort();
       await polling;
     }
+    await expect(second.runOnce()).resolves.toBeUndefined();
+    const {
+      rows: [before],
+    } = await pool.query<{ before_deadline: boolean }>(
+      'SELECT clock_timestamp() < $1::timestamptz AS before_deadline',
+      [dueAt],
+    );
+    const journal = resolveTaskObservationTableName(taskTables);
+    const {
+      rows: [waitingEntry],
+    } = await pool.query<{ due_ms: string }>(
+      `SELECT snapshot -> 'checkpoint' -> 'timer' ->> 'dueAtMs' AS due_ms
+       FROM "${journal}" WHERE task_id = $1 AND run_id = $2 AND snapshot ->> 'status' = 'waiting'`,
+      [ref.taskId, ref.runId],
+    );
+    expect(waitingEntry?.due_ms).toBe(String(Date.parse(dueAt)));
+    expect(before?.before_deadline).toBe(true);
+    expect(resume).not.toHaveBeenCalled();
 
     await vi.waitFor(
       async () => {
@@ -901,6 +911,34 @@ describe('PostgreSQL Task Storage', () => {
       cancel: ref => createPostgresTaskWorker({ pool, tables: taskTables, tasks: [] }).cancel(ref),
     }),
   );
+
+  it('holds the Event writer lock after an empty claim until the Task transaction ends', async () => {
+    const client = await pool.connect();
+    const writerNamespace = `ontahi.events:${eventTables.occurrences}:${eventTables.subscriptions}:${eventTables.deliveries}`;
+    const canAccept = async () => {
+      const {
+        rows: [row],
+      } = await pool.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired',
+        [writerNamespace],
+      );
+      return row?.acquired;
+    };
+    try {
+      await client.query('BEGIN');
+      const delivery = createTaskWorkerEventRuntime(client, {
+        tables: eventTables,
+      }).durableDelivery!;
+      await delivery.register({ id: 'wait-lock', eventId: 'CustomerReady', eventVersion: 1 });
+      await expect(
+        delivery.claim('wait-lock', { consumerId: 'worker', leaseMs: 1000 }),
+      ).resolves.toBeUndefined();
+      await expect(canAccept()).resolves.toBe(false);
+    } finally {
+      await client.query('ROLLBACK').finally(() => client.release());
+    }
+    await expect(canAccept()).resolves.toBe(true);
+  });
 
   it.each(['event', 'deadline'] as const)(
     'resumes the same Event-or-timeout run once when the %s wins',

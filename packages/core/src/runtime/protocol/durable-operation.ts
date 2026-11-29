@@ -89,6 +89,7 @@ const choiceInteractionKeys = new Set(['id', 'kind', 'prompt', 'options', 'creat
 const inputInteractionKeys = new Set(['id', 'kind', 'prompt', 'input', 'createdAt']);
 const inputDescriptorKeys = new Set(['type', 'values', 'nullable']);
 const approvalInteractionKeys = new Set(['id', 'kind', 'prompt', 'proposal', 'createdAt']);
+const timerWaitKeys = new Set(['kind', 'dueAt']);
 const eventWaitKeys = new Set([
   'id',
   'kind',
@@ -476,6 +477,11 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
     if (value.waitingOn.kind === 'interaction') {
       const parsed = parseTaskPendingInteraction(value.waitingOn.interaction);
       return parsed ? ({ kind: 'interaction', interaction: parsed } as const) : undefined;
+    }
+    if (value.waitingOn.kind === 'timer') {
+      return hasOnlyKeys(value.waitingOn, timerWaitKeys) && isTimestamp(value.waitingOn.dueAt)
+        ? ({ kind: 'timer', dueAt: value.waitingOn.dueAt } as const)
+        : undefined;
     }
     return hasOnlyKeys(value.waitingOn, eventWaitKeys) &&
       value.waitingOn.kind === 'event' &&

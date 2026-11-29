@@ -119,7 +119,22 @@ export const defineIdempotentTaskEffect = <TInput extends JsonValue, TResult>(de
       return {
         prepared: prepare(identity, occurrence, input),
         attempt: 1,
-        policy: cloneJson(policy),
+        policy: {
+          maxAttempts: policy.maxAttempts,
+          when: [...policy.when],
+          ...(policy.backoff?.kind === 'fixed'
+            ? { backoff: { kind: 'fixed', delayMs: policy.backoff.delayMs } }
+            : policy.backoff && {
+                backoff: {
+                  kind: 'exponential',
+                  initialMs: policy.backoff.initialMs,
+                  maxMs: policy.backoff.maxMs,
+                  ...(policy.backoff.multiplier === undefined
+                    ? {}
+                    : { multiplier: policy.backoff.multiplier }),
+                },
+              }),
+        },
       };
     },
     /** Runs one logical attempt. Persist a retry result together with its timer transition. */

@@ -104,3 +104,27 @@ it('does not schedule an attempt whose backoff reaches the provider deadline', a
     reason: 'task_effect_retry_window_exhausted',
   });
 });
+
+it('persists optional policy fields and keeps zero exponential delays at high attempt counts', async () => {
+  const failure = { reason: 'unavailable', message: 'Rejected before writing' };
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: () => true,
+    execute: () => Effect.fail(failure),
+  });
+  const ref = { taskId: 'Customer.create', runId: 'zero-backoff' };
+  const policy = { maxAttempts: 1026, when: [failure.reason] };
+  expect(
+    effect.prepareRetry(ref, 'customer', 'Ada', { ...policy, backoff: undefined }).policy,
+  ).toEqual(policy);
+  const backoff = { kind: 'exponential' as const, initialMs: 0, maxMs: 100 };
+  const retry = effect.prepareRetry(ref, 'customer', 'Ada', {
+    ...policy,
+    backoff: { ...backoff, multiplier: undefined },
+  });
+  expect(retry.policy).toEqual({ ...policy, backoff });
+  await expect(
+    Effect.runPromise(effect.runAttempt({ ...retry, attempt: 1025 })),
+  ).resolves.toMatchObject({ kind: 'retry', retry: { attempt: 1026 } });
+});

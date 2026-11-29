@@ -24,6 +24,7 @@ export const operationRetryDelayMs = (
 ): number => {
   if (!backoff) return 0;
   if (backoff.kind === 'fixed') return backoff.delayMs;
+  if (backoff.initialMs === 0) return 0;
   const delay = backoff.initialMs * (backoff.multiplier ?? 2) ** (failedAttempt - 1);
   return Math.min(delay, backoff.maxMs);
 };

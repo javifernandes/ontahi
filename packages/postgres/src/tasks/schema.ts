@@ -109,7 +109,7 @@ export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): re
             'updated_at', NEW.updated_at, 'completed_at', NEW.completed_at,
             'checkpoint', COALESCE((
               SELECT jsonb_object_agg(key, value) FROM jsonb_each(NEW.checkpoint)
-              WHERE key IN ('interaction', 'eventWait', 'eventResume')
+              WHERE key IN ('interaction', 'eventWait', 'eventResume', 'timer')
             ), '{}'::jsonb)
           )
         );

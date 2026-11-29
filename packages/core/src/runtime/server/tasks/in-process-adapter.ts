@@ -602,7 +602,7 @@ export const createInProcessTaskRuntime = ({
             if (transition.kind === 'event') {
               if (
                 transition.event.onTimeout === 'continue' &&
-                (!supportsDurableTimers || !readTimerClock)
+                (!deferExplicitExecution || !supportsDurableTimers || !readTimerClock)
               ) {
                 return yield* Effect.fail({
                   reason: 'task_timer_unavailable',

@@ -256,6 +256,40 @@ describe('durable Task Event waits', () => {
     },
   );
 
+  it('rejects timeout continuation in an inline Task runtime', async () => {
+    const storage = createInMemoryTaskStorage();
+    const runtime = createInProcessTaskRuntime({
+      storage,
+      supportsDurableTimers: true,
+      readTimerClock: async () => Date.now(),
+      events: { runtime: createDurableRuntime(), declarations: [ExportReady] },
+    });
+    const task = defineTask<undefined, string>({
+      id: 'TodoList.inlineTimer',
+      execution: defineTaskExecution<undefined, { step: string }, string>({
+        initial: () => ({ step: 'wait' }),
+        steps: {
+          wait: {
+            run: ({ state }) =>
+              Effect.succeed({
+                kind: 'event',
+                state,
+                event: { declaration: ExportReady, timeoutMs: 100, onTimeout: 'continue' },
+              }),
+          },
+        },
+      }),
+      run: () => Effect.dieMessage('Explicit execution required'),
+    });
+    const ref = await Effect.runPromise(runtime.start(task, undefined));
+    await vi.waitFor(async () => {
+      await expect(Effect.runPromise(runtime.getSnapshot(ref))).resolves.toMatchObject({
+        status: 'failed',
+        error: { code: 'task_timer_unavailable' },
+      });
+    });
+  });
+
   it('matches exact declaration identity and correlation values', () => {
     const wait = {
       id: 'wait-1',

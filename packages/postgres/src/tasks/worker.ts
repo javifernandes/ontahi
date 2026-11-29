@@ -172,6 +172,8 @@ export const createPostgresTaskWorker = ({
                 );
                 return row!.current_time.getTime();
               },
+              // Event registration takes the same transaction-scoped writer lock as
+              // acceptance. Keep it through the wait decision and subscription cleanup.
               withEventWaitTransaction: async (eventRef, work) => {
                 inEventTransaction = true;
                 try {
