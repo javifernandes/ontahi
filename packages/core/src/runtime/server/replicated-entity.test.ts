@@ -4,8 +4,10 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { createInMemoryDataGraphStorage, field } from '../../data-graph/index.js';
+import { createInMemoryReplicatedCollectionStorage } from '../../model/replication/collection-observer.js';
 
 import {
+  createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
   readReplicatedEntityDependencies,
@@ -174,4 +176,54 @@ it('rejects omission of a stored optional non-nullable field', () => {
       completeScopes: new Map(),
     }),
   ).toThrow('Replicated Entity NoteReference cannot clear non-nullable field note.');
+});
+
+describe('createReplicatedEntitySourceRunner', () => {
+  it('bootstraps from the declaration and resumes through the same active Entity storage', async () => {
+    const modes: string[] = [];
+    const declared = entity({
+      name: 'Issue',
+      fields: { id: field.id() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) => records,
+          collection: (repository: string) => ({
+            collectionId: repository,
+            observer: {
+              observe: async (frontier: string | null, mode: string) => {
+                modes.push(mode);
+                return {
+                  changes: frontier
+                    ? []
+                    : [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
+                  targetFrontier: 'r1',
+                  fetched: frontier ? 0 : 1,
+                  completeness: 'complete' as const,
+                  diagnostics: [],
+                };
+              },
+            },
+          }),
+        },
+      },
+    });
+    const activeStorage = createInMemoryDataGraphStorage({ dataset: {} });
+    const first = createReplicatedEntitySourceRunner(declared, 'repo', { activeStorage });
+    await expect(first.run()).resolves.toMatchObject({
+      status: 'accepted',
+      metrics: { changed: 1 },
+    });
+    const resumed = createReplicatedEntitySourceRunner(declared, 'repo', { activeStorage });
+    await expect(resumed.run()).resolves.toMatchObject({
+      status: 'accepted',
+      metrics: { reused: 1 },
+    });
+    expect(modes).toEqual(['bootstrap', 'incremental']);
+    const isolated = createReplicatedEntitySourceRunner(declared, 'repo', {
+      activeStorage,
+      storage: createInMemoryReplicatedCollectionStorage(),
+    });
+    await expect(isolated.current()).resolves.toBeNull();
+    await expect(resumed.current()).resolves.toMatchObject({ frontier: 'r1' });
+  });
 });

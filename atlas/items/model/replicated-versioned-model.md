@@ -57,7 +57,7 @@ A relationship represented by an Entity can also declare the inputs to its deriv
 const PullRequest = entity({
   name: 'PullRequest',
   fields: pullRequestFields,
-  replicated: { source: mapAcceptedPullRequests },
+  replicated: { source: githubPullRequests({ repository }) },
 });
 
 const EvidenceBinding = entity({
@@ -83,6 +83,12 @@ can re-resolve a binding even when the accepted GitHub record and frontier stay 
 An omitted nullable field is published as `null`. Clearing a previously stored non-nullable
 field requires a representation the Entity's schema supports. Publication rejects that omission
 before it applies commands.
+
+A collection-backed source supplies its provider observer, a stable collection identity, and a
+row projection. The host calls `createReplicatedEntitySourceRunner` with the declaration, the
+source instance, and the active Entity storage. The runner bootstraps when a collection has no
+accepted baseline and resumes incrementally from the persisted frontier. An explicit storage
+override supports hosts without the capability.
 
 ## How the runners compose
 

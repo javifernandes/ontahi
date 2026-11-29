@@ -266,6 +266,12 @@ const PullRequest = entity({
 });
 ```
 
+For an external collection, `replicated.source` can instead describe a provider adapter with
+a collection ID, an Observer, and a row projection. Use `createReplicatedEntitySourceRunner`
+from `@ontahi/core/runtime/server` with the Entity declaration, the source instance, and the
+active Entity storage. It bootstraps a missing replica and resumes existing replicas from their
+accepted frontier. Use an explicit storage override for an adapter without replica persistence.
+
 For derived rows, use `replicated: { from: () => [PullRequest, Plan], derive }`. The declared
 dependencies select the observed revisions used to invalidate the checkpoint. Within a
 publication group, Ontahí orders writes with dependencies first and removals with dependents

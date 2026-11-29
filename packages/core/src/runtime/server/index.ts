@@ -599,8 +599,10 @@ export {
 } from './model/read/exposure.js';
 
 export {
+  createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
   readReplicatedEntityDependencies,
+  type ReplicatedEntityCollectionSource,
   type ReplicatedEntityDeclaration,
 } from './replicated-entity.js';

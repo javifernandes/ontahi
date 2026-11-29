@@ -248,3 +248,8 @@ adapter escape hatch, and an executable Materializer handoff. Durable provider a
 next Ontahi slice; PostgreSQL now supplies the contract through the same Data Graph storage and
 pool, with a host-applied internal snapshot table. Atlas can begin its first characterization-backed
 adoption seam; MySQL support remains later provider work rather than a prerequisite for that proof.
+
+The declarative Entity source connects the observer and row projection to the same declaration.
+Atlas resolves the repository at observation time, keeps the existing collection identity, and
+uses the active PostgreSQL Entity adapter for the accepted replica. The Plan rename fixture
+exercises GitHub observation, replica persistence, and derived publication together.
