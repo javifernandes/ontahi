@@ -183,19 +183,21 @@ describe('createReplicatedEntitySourceRunner', () => {
     const modes: string[] = [];
     const declared = entity({
       name: 'Issue',
-      fields: { id: field.id() },
+      fields: { id: field.id(), title: field.string() },
       replicated: {
         source: {
-          project: (records: readonly { id: string }[]) => records,
+          project: (records: readonly { id: string }[]) =>
+            records.map(({ id }) => ({ id, title: 'Projected issue' })),
           collection: (repository: string) => ({
             collectionId: repository,
             observer: {
               observe: async (frontier: string | null, mode: string) => {
                 modes.push(mode);
                 return {
-                  changes: frontier
-                    ? []
-                    : [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
+                  changes:
+                    frontier && mode !== 'validation'
+                      ? []
+                      : [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
                   targetFrontier: 'r1',
                   fetched: frontier ? 0 : 1,
                   completeness: 'complete' as const,
@@ -213,12 +215,23 @@ describe('createReplicatedEntitySourceRunner', () => {
       status: 'accepted',
       metrics: { changed: 1 },
     });
+    const snapshot = await first.current();
+    expect(snapshot).not.toBeNull();
+    const publication = prepareReplicatedEntityPublication(declared, {
+      observed: snapshot!.records.map(({ record }) => record),
+      current: [],
+      equals: isDeepStrictEqual,
+      scopeOf: () => 'all',
+      completeScopes: new Map(),
+    });
+    expect(publication.diff.puts).toEqual([{ id: 'issue', title: 'Projected issue' }]);
     const resumed = createReplicatedEntitySourceRunner(declared, 'repo', { activeStorage });
     await expect(resumed.run()).resolves.toMatchObject({
       status: 'accepted',
       metrics: { reused: 1 },
     });
-    expect(modes).toEqual(['bootstrap', 'incremental']);
+    await expect(resumed.run('validation')).resolves.toMatchObject({ status: 'validated' });
+    expect(modes).toEqual(['bootstrap', 'incremental', 'validation']);
     const isolated = createReplicatedEntitySourceRunner(declared, 'repo', {
       activeStorage,
       storage: createInMemoryReplicatedCollectionStorage(),
