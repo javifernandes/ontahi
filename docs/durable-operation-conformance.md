@@ -74,6 +74,17 @@ original Workflow run completed on attempt 2 with the persisted checkpoint. The 
 exercises the Workflow engine and its managed backend. The adapter and HTTP provider are exercised
 by the Local World tests above.
 
+The PostgreSQL integration suite also verifies a one-shot timer outside the shared adapter
+suite. The first worker commits the wait and shuts down. A second worker skips the run
+before its deadline and resumes the same run from the saved continuation once due.
+Two additional cases race workers after an Event wait's deadline. A retained occurrence
+timestamped before the deadline wins even when both workers poll late. If only a late
+occurrence exists, one worker resumes the same run without the Event. Further occurrences
+do not resume either run again.
+The provider-idempotent retry cases restart the worker during backoff. One case completes and
+the other exhausts the budget. Both reuse the original run and provider key and make exactly
+the two attempts allowed by the persisted policy.
+
 ### LangGraph adapter baseline
 
 The shared cases run the real LangGraph executor with independent runtime instances sharing

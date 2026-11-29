@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 import { evaluatePortableOperationCondition } from '../../../computation/expression/condition.js';
 import {
   assertValidDomainOperationExecution,
-  type OperationRetryBackoff,
+  operationRetryDelayMs,
   type OperationRetryPolicy,
 } from '../../../data-graph/operation-execution.js';
 import { isOpaqueContractConcern } from '../concerns/contract.js';
@@ -45,16 +45,6 @@ import type {
   SuccessResult,
 } from './types.js';
 
-const retryDelayMs = (
-  backoff: OperationRetryBackoff | undefined,
-  failedAttempt: number,
-): number => {
-  if (!backoff) return 0;
-  if (backoff.kind === 'fixed') return backoff.delayMs;
-  const delay = backoff.initialMs * (backoff.multiplier ?? 2) ** (failedAttempt - 1);
-  return Math.min(delay, backoff.maxMs);
-};
-
 const applyOperationRetry = <TValue, TError>(
   effect: Effect.Effect<TValue, TError>,
   policy: OperationRetryPolicy | undefined,
@@ -79,7 +69,7 @@ const applyOperationRetry = <TValue, TError>(
             markOperationRetryExhausted(context, policy.maxAttempts, error.reason);
             return Effect.fail(error);
           }
-          const delayMs = retryDelayMs(policy.backoff, ordinal);
+          const delayMs = operationRetryDelayMs(policy.backoff, ordinal);
           return (delayMs > 0 ? Effect.sleep(delayMs) : Effect.void).pipe(
             Effect.flatMap(() => attempt(ordinal + 1)),
           );

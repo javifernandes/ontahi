@@ -12,6 +12,7 @@ import {
 import {
   createInProcessTaskRuntime,
   createTaskEventResume,
+  defineIdempotentTaskEffect,
   durableOperationConformanceCases,
   verifyDurableOperationConformance,
   taskEventWaitSubscriptionId,
@@ -24,7 +25,7 @@ import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPostgresEventRuntime } from '../events/runtime.js';
+import { createPostgresEventRuntime, createTaskWorkerEventRuntime } from '../events/runtime.js';
 import { createPostgresEventSchemaSql } from '../events/schema.js';
 
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
@@ -277,6 +278,213 @@ describe('PostgreSQL Task Storage', () => {
     await expect(worker.run({ signal: controller.signal })).resolves.toBeUndefined();
     expect(runOnce).toHaveBeenCalledTimes(pollsAtShutdown);
   });
+
+  it('resumes a durable timer with a second worker after the first shuts down', async () => {
+    const {
+      rows: [clock],
+    } = await pool.query<{ due_at: Date }>(
+      "SELECT clock_timestamp() + interval '2 seconds' AS due_at",
+    );
+    const dueAt = clock!.due_at.toISOString();
+    const prepare = vi.fn(() =>
+      Effect.succeed({
+        kind: 'timer' as const,
+        dueAt,
+        state: { step: 'resume', marker: 'saved' },
+      }),
+    );
+    const resume = vi.fn(({ state }: { state: { marker?: string } }) =>
+      Effect.succeed({ kind: 'complete' as const, result: state.marker }),
+    );
+    const task = defineTask<undefined, string | undefined>({
+      id: 'Customer.timer',
+      execution: defineTaskExecution<
+        undefined,
+        { step: string; marker?: string },
+        string | undefined
+      >({
+        initial: () => ({ step: 'prepare' }),
+        steps: { prepare: { run: prepare }, resume: { run: resume } },
+      }),
+      run: () => Effect.dieMessage('Explicit execution required'),
+    });
+    const store = storage();
+    const runtime = createInProcessTaskRuntime({ storage: store, deferExplicitExecution: true });
+    const run = await Effect.runPromise(runtime.start(task, undefined));
+    const ref = { taskId: run.taskId, runId: run.runId };
+    const createWorker = () =>
+      createPostgresTaskWorker({ pool, tables: taskTables, tasks: [task] });
+    const first = createWorker();
+    const second = createWorker();
+    const shutdown = new AbortController();
+    const polling = first.run({ signal: shutdown.signal, pollIntervalMs: 10_000 });
+    try {
+      await vi.waitFor(async () => {
+        await expect(Effect.runPromise(runtime.getSnapshot(ref))).resolves.toMatchObject({
+          status: 'waiting',
+          waitingOn: { kind: 'timer', dueAt },
+        });
+      });
+    } finally {
+      shutdown.abort();
+      await polling;
+    }
+    await expect(second.runOnce()).resolves.toBeUndefined();
+    const {
+      rows: [before],
+    } = await pool.query<{ before_deadline: boolean }>(
+      'SELECT clock_timestamp() < $1::timestamptz AS before_deadline',
+      [dueAt],
+    );
+    const journal = resolveTaskObservationTableName(taskTables);
+    const {
+      rows: [waitingEntry],
+    } = await pool.query<{ due_ms: string }>(
+      `SELECT snapshot -> 'checkpoint' -> 'timer' ->> 'dueAtMs' AS due_ms
+       FROM "${journal}" WHERE task_id = $1 AND run_id = $2 AND snapshot ->> 'status' = 'waiting'`,
+      [ref.taskId, ref.runId],
+    );
+    expect(waitingEntry?.due_ms).toBe(String(Date.parse(dueAt)));
+    expect(before?.before_deadline).toBe(true);
+    expect(resume).not.toHaveBeenCalled();
+
+    await vi.waitFor(
+      async () => {
+        const {
+          rows: [clock],
+        } = await pool.query<{ due: boolean }>(
+          'SELECT clock_timestamp() >= $1::timestamptz AS due',
+          [dueAt],
+        );
+        expect(clock?.due).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    await expect(second.runOnce()).resolves.toEqual(ref);
+    await expect(second.runOnce()).resolves.toBeUndefined();
+    await expect(Effect.runPromise(runtime.getSnapshot(ref))).resolves.toMatchObject({
+      status: 'completed',
+      result: 'saved',
+    });
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
+  it.each(['recovers', 'exhausts'] as const)(
+    'keeps the retry key and attempt budget when a restarted worker %s',
+    async outcome => {
+      const unavailable = { reason: 'provider_unavailable', message: 'Rejected before writing' };
+      const execute = vi.fn(
+        (_input: string, _providerKey: string): Effect.Effect<string, typeof unavailable> =>
+          outcome === 'recovers' && execute.mock.calls.length === 2
+            ? Effect.succeed('customer-1')
+            : Effect.fail(unavailable),
+      );
+      const effect = defineIdempotentTaskEffect({
+        id: 'create-customer',
+        retryWindowMs: 60_000,
+        isDefinitiveFailure: failure => failure.reason === unavailable.reason,
+        execute,
+      });
+      type State = { step: string; retry?: ReturnType<typeof effect.prepareRetry> };
+      const prepare = vi.fn((ref: { taskId: string; runId: string }) =>
+        effect.prepareRetry(ref, 'customer-1', 'Ada', {
+          maxAttempts: 2,
+          when: [unavailable.reason],
+          backoff: { kind: 'fixed', delayMs: 2500 },
+        }),
+      );
+      const task = defineTask<undefined, string>({
+        id: 'Customer.retry',
+        execution: defineTaskExecution<undefined, State, string>({
+          initial: () => ({ step: 'prepare' }),
+          steps: {
+            prepare: {
+              run: ({ context }) =>
+                Effect.succeed({
+                  kind: 'continue',
+                  state: { step: 'create', retry: prepare(context) },
+                }),
+            },
+            create: {
+              run: ({ state }) =>
+                effect.runAttempt(state.retry!).pipe(
+                  Effect.map(attempt =>
+                    attempt.kind === 'success'
+                      ? { kind: 'complete', result: attempt.result }
+                      : {
+                          kind: 'timer',
+                          dueAt: attempt.dueAt,
+                          state: { ...state, retry: attempt.retry },
+                        },
+                  ),
+                ),
+            },
+          },
+        }),
+        run: () => Effect.dieMessage('Explicit execution required'),
+      });
+      const store = storage();
+      const runtime = createInProcessTaskRuntime({ storage: store, deferExplicitExecution: true });
+      const run = await Effect.runPromise(runtime.start(task, undefined));
+      const ref = { taskId: run.taskId, runId: run.runId };
+      const createWorker = () =>
+        createPostgresTaskWorker({ pool, tables: taskTables, tasks: [task] });
+      const first = createWorker();
+      const shutdown = new AbortController();
+      const polling = first.run({ signal: shutdown.signal, pollIntervalMs: 10_000 });
+      let dueAtMs = 0;
+      try {
+        await vi.waitFor(async () => {
+          const waiting = await Effect.runPromise(store.loadSource(ref));
+          expect(waiting.status).toBe('waiting');
+          expect(waiting.checkpoint?.state).toMatchObject({
+            step: 'create',
+            retry: {
+              attempt: 2,
+              policy: { maxAttempts: 2 },
+              prepared: { providerKey: execute.mock.calls[0]?.[1] },
+            },
+          });
+          dueAtMs = waiting.checkpoint!.timer!.dueAtMs;
+        });
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        shutdown.abort();
+        await polling;
+      }
+
+      const second = createWorker();
+      await expect(second.runOnce()).resolves.toBeUndefined();
+      expect(execute).toHaveBeenCalledTimes(1);
+      await vi.waitFor(
+        async () => {
+          const {
+            rows: [clock],
+          } = await pool.query<{ due: boolean }>(
+            'SELECT extract(epoch FROM clock_timestamp()) * 1000 >= $1::bigint AS due',
+            [dueAtMs],
+          );
+          expect(clock?.due).toBe(true);
+        },
+        { timeout: 6000 },
+      );
+      await expect(second.runOnce()).resolves.toEqual(ref);
+      await expect(second.runOnce()).resolves.toBeUndefined();
+      await expect(Effect.runPromise(runtime.getSnapshot(ref))).resolves.toMatchObject(
+        outcome === 'recovers'
+          ? { status: 'completed', result: 'customer-1' }
+          : { status: 'failed', error: { code: 'task_effect_retry_exhausted' } },
+      );
+      expect(prepare).toHaveBeenCalledOnce();
+      const key = execute.mock.calls[0]?.[1];
+      expect(key).toMatch(/^[a-f0-9]{64}$/);
+      expect(execute.mock.calls).toEqual([
+        ['Ada', key],
+        ['Ada', key],
+      ]);
+    },
+  );
 
   it.each(['completes', 'crashes'] as const)(
     'renews a long step and preserves the run when the original worker %s',
@@ -702,6 +910,126 @@ describe('PostgreSQL Task Storage', () => {
       },
       cancel: ref => createPostgresTaskWorker({ pool, tables: taskTables, tasks: [] }).cancel(ref),
     }),
+  );
+
+  it('holds the Event writer lock after an empty claim until the Task transaction ends', async () => {
+    const client = await pool.connect();
+    const writerNamespace = `ontahi.events:${eventTables.occurrences}:${eventTables.subscriptions}:${eventTables.deliveries}`;
+    const canAccept = async () => {
+      const {
+        rows: [row],
+      } = await pool.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired',
+        [writerNamespace],
+      );
+      return row?.acquired;
+    };
+    try {
+      await client.query('BEGIN');
+      const delivery = createTaskWorkerEventRuntime(client, {
+        tables: eventTables,
+      }).durableDelivery!;
+      await delivery.register({ id: 'wait-lock', eventId: 'CustomerReady', eventVersion: 1 });
+      await expect(
+        delivery.claim('wait-lock', { consumerId: 'worker', leaseMs: 1000 }),
+      ).resolves.toBeUndefined();
+      await expect(canAccept()).resolves.toBe(false);
+    } finally {
+      await client.query('ROLLBACK').finally(() => client.release());
+    }
+    await expect(canAccept()).resolves.toBe(true);
+  });
+
+  it.each(['event', 'deadline'] as const)(
+    'resumes the same Event-or-timeout run once when the %s wins',
+    async winner => {
+      const Ready = defineEvent({
+        id: 'CustomerRaceReady',
+        version: 1,
+        description: 'The customer is ready.',
+        payload: graphSchema.object({ customerId: graphSchema.string() }),
+      });
+      const resume = vi.fn((eventId: string | undefined) => eventId ?? 'timed-out');
+      const task = defineTask<undefined, string>({
+        id: 'Customer.eventOrTimeout',
+        execution: defineTaskExecution<undefined, { step: string }, string>({
+          initial: () => ({ step: 'wait' }),
+          steps: {
+            wait: {
+              run: () =>
+                Effect.succeed({
+                  kind: 'event',
+                  state: { step: 'resume' },
+                  event: { declaration: Ready, timeoutMs: 2000, onTimeout: 'continue' },
+                }),
+            },
+            resume: {
+              run: ({ event }) =>
+                Effect.succeed({ kind: 'complete', result: resume(event?.occurrenceId) }),
+            },
+          },
+        }),
+        run: () => Effect.dieMessage('Explicit execution required'),
+      });
+      const createWorker = () =>
+        createPostgresTaskWorker({
+          pool,
+          tables: taskTables,
+          tasks: [task],
+          events: { declarations: [Ready], tables: eventTables },
+        });
+      const api = createInProcessTaskRuntime({ storage: storage(), deferExplicitExecution: true });
+      const run = await Effect.runPromise(api.start(task, undefined));
+      const ref = { taskId: run.taskId, runId: run.runId };
+      const first = createWorker();
+      const second = createWorker();
+      expect(await first.runOnce()).toEqual(ref);
+      const pending = await Effect.runPromise(api.getSnapshot(ref));
+      expect(pending).toMatchObject({
+        status: 'waiting',
+        waitingOn: { kind: 'event', onTimeout: 'continue' },
+      });
+      const dueAt = pending.waitingOn?.kind === 'event' ? pending.waitingOn.timeoutAt! : '';
+      const events = createEventApplication({
+        runtime: createPostgresEventRuntime({ pool, tables: eventTables }),
+        declarations: [Ready],
+      }).api;
+      const ingest = () =>
+        events.ingest(Ready, {
+          payload: { customerId: 'customer-1' },
+          ingress: { provider: 'fixture', receivedAt: new Date().toISOString() },
+        });
+
+      expect(await second.runOnce()).toBeUndefined();
+      expect(resume).not.toHaveBeenCalled();
+      const early = winner === 'event' ? await ingest() : undefined;
+      if (early) expect(Date.parse(early.occurredAt)).toBeLessThan(Date.parse(dueAt));
+      // Both workers first see the ready candidates after the deadline.
+      await vi.waitFor(
+        async () => {
+          const {
+            rows: [clock],
+          } = await pool.query<{ due: boolean }>(
+            'SELECT clock_timestamp() >= $1::timestamptz AS due',
+            [dueAt],
+          );
+          expect(clock?.due).toBe(true);
+        },
+        { timeout: 5000 },
+      );
+      const late = await ingest();
+      expect(Date.parse(late.occurredAt)).toBeGreaterThanOrEqual(Date.parse(dueAt));
+      const outcomes = await Promise.all([first.runOnce(), second.runOnce()]);
+      expect(outcomes.filter(Boolean)).toEqual([ref]);
+      expect(resume).toHaveBeenCalledExactlyOnceWith(early?.occurrenceId);
+      await expect(Effect.runPromise(api.getSnapshot(ref))).resolves.toMatchObject({
+        status: 'completed',
+        result: early?.occurrenceId ?? 'timed-out',
+      });
+      await ingest();
+      expect(await second.runOnce()).toBeUndefined();
+      expect(resume).toHaveBeenCalledOnce();
+    },
   );
 
   it.each(['while waiting', 'after persisting the claim', 'after timeout cleanup fails'] as const)(

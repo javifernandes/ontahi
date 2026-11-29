@@ -135,6 +135,8 @@ export const createInProcessTaskRuntime = ({
   createExecutionContext,
   events,
   deferExplicitExecution = false,
+  supportsDurableTimers = false,
+  readTimerClock,
   withEventWaitTransaction = (_ref, work) => work(),
 }: InProcessTaskRuntimeOptions): TaskRuntime & {
   runCheckpoint(ref: TaskRunIdentity): Effect.Effect<boolean, TaskFailure>;
@@ -565,7 +567,48 @@ export const createInProcessTaskRuntime = ({
               continue;
             }
 
+            if (transition.kind === 'timer') {
+              if (!deferExplicitExecution || !supportsDurableTimers) {
+                return yield* Effect.fail({
+                  reason: 'task_timer_unavailable',
+                  message: 'This Task runtime does not support durable timers.',
+                });
+              }
+              const dueAt = new Date(transition.dueAt);
+              if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt) {
+                return yield* Effect.fail(
+                  invalidTaskDefinitionFailure(
+                    task.id,
+                    'A Task timer requires a UTC ISO instant.',
+                    {
+                      stepId: checkpoint.state.step,
+                    },
+                  ),
+                );
+              }
+              const executionMetadata = yield* Effect.sync(captureExecutionMetadata);
+              yield* update(ref, {
+                status: 'waiting',
+                checkpoint: {
+                  version: 1,
+                  state: cloneJson(transition.state),
+                  timer: { dueAtMs: dueAt.getTime() },
+                },
+                ...(executionMetadata ? { executionMetadata } : {}),
+              });
+              return;
+            }
+
             if (transition.kind === 'event') {
+              if (
+                transition.event.onTimeout === 'continue' &&
+                (!deferExplicitExecution || !supportsDurableTimers || !readTimerClock)
+              ) {
+                return yield* Effect.fail({
+                  reason: 'task_timer_unavailable',
+                  message: 'This Task runtime does not support Event timeout continuation.',
+                });
+              }
               if (deferExplicitExecution) {
                 yield* Effect.try({
                   try: () => requireTaskEventDelivery(events?.runtime),
@@ -575,8 +618,16 @@ export const createInProcessTaskRuntime = ({
                   }),
                 });
               }
-              const eventWait = yield* Effect.try({
-                try: () => materializeTaskEventWait(ref, transition.event, eventDeclarations),
+              const eventWait = yield* Effect.tryPromise({
+                try: async () =>
+                  materializeTaskEventWait(
+                    ref,
+                    transition.event,
+                    eventDeclarations,
+                    transition.event.onTimeout === 'continue'
+                      ? await readTimerClock?.()
+                      : undefined,
+                  ),
                 catch: toTaskFailure,
               });
               checkpoint = { version: 1, state: cloneJson(transition.state), eventWait };
@@ -649,7 +700,8 @@ export const createInProcessTaskRuntime = ({
     (source.status === 'queued' || source.status === 'running') &&
     source.checkpoint &&
     !source.checkpoint.interaction &&
-    !source.checkpoint.eventWait;
+    !source.checkpoint.eventWait &&
+    !source.checkpoint.timer;
 
   const recoverExplicitExecution = (source: TaskRunSource) => {
     const task = taskDefinitions.get(source.taskId);
@@ -682,7 +734,14 @@ export const createInProcessTaskRuntime = ({
             Effect.tryPromise({
               try: () =>
                 withEventWaitTransaction(ref, () =>
-                  pollTaskEventWait(storage, waiting, events?.runtime),
+                  pollTaskEventWait(
+                    storage,
+                    waiting,
+                    events?.runtime,
+                    waiting.checkpoint?.eventWait?.onTimeout === 'continue'
+                      ? readTimerClock
+                      : undefined,
+                  ),
                 ),
               catch: toTaskFailure,
             }),

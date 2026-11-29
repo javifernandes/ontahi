@@ -41,6 +41,10 @@ export const waitingTaskEventPredicate = `runtime ->> 'name' = '${deferredTaskRu
   AND status = 'waiting'
   AND checkpoint ? 'eventWait'`;
 
+export const waitingTaskTimerPredicate = `runtime ->> 'name' = '${deferredTaskRuntimeName}'
+  AND status = 'waiting'
+  AND checkpoint ? 'timer'`;
+
 export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): readonly string[] => {
   const runs = `"${resolvePostgresTaskTableName(tables)}"`;
   const observations = `"${resolveTaskObservationTableName(tables)}"`;
@@ -77,6 +81,8 @@ export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): re
       ON ${runs} (task_id, created_at, run_id) WHERE ${runnableTaskCheckpointPredicate}`,
     `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'event_wait_idx')}"
       ON ${runs} (task_id, created_at, run_id) WHERE ${waitingTaskEventPredicate}`,
+    `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'timer_wait_idx')}"
+      ON ${runs} (task_id, ((checkpoint -> 'timer' ->> 'dueAtMs')::bigint)) WHERE ${waitingTaskTimerPredicate}`,
     `CREATE TABLE IF NOT EXISTS ${observations} (
       task_id text NOT NULL,
       run_id text NOT NULL,
@@ -103,7 +109,7 @@ export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): re
             'updated_at', NEW.updated_at, 'completed_at', NEW.completed_at,
             'checkpoint', COALESCE((
               SELECT jsonb_object_agg(key, value) FROM jsonb_each(NEW.checkpoint)
-              WHERE key IN ('interaction', 'eventWait', 'eventResume')
+              WHERE key IN ('interaction', 'eventWait', 'eventResume', 'timer')
             ), '{}'::jsonb)
           )
         );

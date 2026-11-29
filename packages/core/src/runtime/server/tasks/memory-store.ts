@@ -29,7 +29,10 @@ export const projectTaskSnapshot = (source: TaskRunSource): TaskSnapshot => ({
   interaction: source.checkpoint?.interaction,
   waitingOn: source.checkpoint?.interaction
     ? { kind: 'interaction', interaction: source.checkpoint.interaction }
-    : source.checkpoint?.eventWait,
+    : (source.checkpoint?.eventWait ??
+      (source.status === 'waiting' && source.checkpoint?.timer
+        ? { kind: 'timer', dueAt: new Date(source.checkpoint.timer.dueAtMs).toISOString() }
+        : undefined)),
   resumedBy: source.checkpoint?.eventResume,
   error: source.error,
   result: source.result,

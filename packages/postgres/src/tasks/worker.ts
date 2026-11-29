@@ -21,6 +21,7 @@ import {
   resolvePostgresTaskTableName,
   runnableTaskCheckpointPredicate,
   waitingTaskEventPredicate,
+  waitingTaskTimerPredicate,
   type PostgresTaskTableNames,
 } from './schema.js';
 
@@ -66,6 +67,8 @@ export const createPostgresTaskWorker = ({
   }
   const renewalIntervalMs = Math.min(maxTimerDelayMs, Math.max(1, Math.floor(leaseMs / 3)));
   const eligible = `((${runnableTaskCheckpointPredicate})
+    OR (${waitingTaskTimerPredicate} AND (checkpoint -> 'timer' ->> 'dueAtMs')::bigint
+      <= floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint)
     ${events ? `OR (${waitingTaskEventPredicate})` : ''})`;
   const worker = {
     /** Trusted host cancellation for one deferred run. */
@@ -147,7 +150,10 @@ export const createPostgresTaskWorker = ({
                  FOR UPDATE SKIP LOCKED
                )
                UPDATE "${table}" AS runs SET worker_token = $3,
-                 worker_lease_until = clock_timestamp() + ($4::bigint * interval '1 millisecond')
+                 worker_lease_until = clock_timestamp() + ($4::bigint * interval '1 millisecond'),
+                 status = CASE WHEN status = 'waiting' AND checkpoint ? 'timer' THEN 'running' ELSE status END,
+                 checkpoint = CASE WHEN status = 'waiting' AND checkpoint ? 'timer' THEN checkpoint - 'timer' ELSE checkpoint END,
+                 updated_at = CASE WHEN status = 'waiting' AND checkpoint ? 'timer' THEN clock_timestamp() ELSE updated_at END
                FROM candidate WHERE runs.task_id = candidate.task_id AND runs.run_id = candidate.run_id`,
               [ref.taskId, ref.runId, token, leaseMs],
             );
@@ -157,6 +163,17 @@ export const createPostgresTaskWorker = ({
             const runtime = createInProcessTaskRuntime({
               storage,
               deferExplicitExecution: true,
+              supportsDurableTimers: true,
+              readTimerClock: async () => {
+                const {
+                  rows: [row],
+                } = await client.query<{ current_time: Date }>(
+                  'SELECT clock_timestamp() AS current_time',
+                );
+                return row!.current_time.getTime();
+              },
+              // Event registration takes the same transaction-scoped writer lock as
+              // acceptance. Keep it through the wait decision and subscription cleanup.
               withEventWaitTransaction: async (eventRef, work) => {
                 inEventTransaction = true;
                 try {

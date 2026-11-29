@@ -23,6 +23,7 @@ export const materializeTaskEventWait = (
   ref: TaskRunIdentity,
   request: TaskEventWaitRequest,
   registeredDeclarations: ReadonlyMap<string, unknown>,
+  nowMs = Date.now(),
 ): TaskPendingEventWait => {
   const registered = registeredDeclarations.get(request.declaration.id);
   if (registered !== request.declaration) {
@@ -35,8 +36,11 @@ export const materializeTaskEventWait = (
     } satisfies TaskFailure;
   }
   if (
-    request.timeoutMs !== undefined &&
-    (!Number.isFinite(request.timeoutMs) || request.timeoutMs <= 0)
+    (request.onTimeout === 'continue' && request.timeoutMs === undefined) ||
+    (request.timeoutMs !== undefined &&
+      (!Number.isFinite(request.timeoutMs) ||
+        request.timeoutMs <= 0 ||
+        !Number.isFinite(new Date(nowMs + request.timeoutMs).getTime())))
   ) {
     throw {
       reason: 'task_event_wait_invalid',
@@ -45,7 +49,7 @@ export const materializeTaskEventWait = (
     } satisfies TaskFailure;
   }
 
-  const createdAt = new Date();
+  const createdAt = new Date(nowMs);
 
   return {
     id: request.id ?? createWaitId(),
@@ -54,6 +58,7 @@ export const materializeTaskEventWait = (
     eventVersion: request.declaration.version,
     ...(request.correlation ? { correlation: cloneJson(request.correlation) } : {}),
     createdAt: createdAt.toISOString(),
+    ...(request.onTimeout === 'continue' ? { onTimeout: 'continue' as const } : {}),
     ...(request.timeoutMs === undefined
       ? {}
       : { timeoutAt: new Date(createdAt.getTime() + request.timeoutMs).toISOString() }),
@@ -140,13 +145,16 @@ export const pollTaskEventWait = async (
   storage: TaskStorage,
   source: TaskRunSource,
   runtime: EventRuntime | undefined,
+  readClock: () => Promise<number> = async () => Date.now(),
 ) => {
   const checkpoint = source.checkpoint;
   const wait = checkpoint?.eventWait;
   if (!wait) return undefined;
   const delivery = requireTaskEventDelivery(runtime);
   const subscriptionId = taskEventWaitSubscriptionId(source, wait.id);
-  if (wait.timeoutAt && Date.parse(wait.timeoutAt) <= Date.now()) {
+  const deadline = wait.timeoutAt === undefined ? undefined : Date.parse(wait.timeoutAt);
+  const expired = deadline !== undefined && deadline <= (await readClock());
+  if (expired && wait.onTimeout !== 'continue') {
     const snapshot = await runTaskEffect(
       storage.cancelEvent(source, wait.id, 'failed', {
         code: 'task_event_wait_timed_out',
@@ -167,6 +175,22 @@ export const pollTaskEventWait = async (
     consumerId: `task-runtime:${source.taskId}:${source.runId}`,
     leaseMs: 1_000,
   });
+  if (
+    wait.onTimeout === 'continue' &&
+    deadline !== undefined &&
+    (!claim || Date.parse(claim.delivery.occurrence.occurredAt) >= deadline)
+  ) {
+    if (deadline > (await readClock())) {
+      if (claim) await delivery.release(claim);
+      return undefined;
+    }
+    const snapshot = await runTaskEffect(
+      storage.claimEvent(source, wait.id, { version: 1, state: checkpoint.state }),
+    );
+    if (snapshot) await delivery.cancel(subscriptionId);
+    else if (claim) await delivery.release(claim);
+    return snapshot;
+  }
   if (!claim) return undefined;
   if (!eventWaitMatchesOccurrence(wait, claim.delivery.occurrence)) {
     await delivery.release(claim);

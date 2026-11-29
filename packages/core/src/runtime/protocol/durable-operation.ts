@@ -89,6 +89,7 @@ const choiceInteractionKeys = new Set(['id', 'kind', 'prompt', 'options', 'creat
 const inputInteractionKeys = new Set(['id', 'kind', 'prompt', 'input', 'createdAt']);
 const inputDescriptorKeys = new Set(['type', 'values', 'nullable']);
 const approvalInteractionKeys = new Set(['id', 'kind', 'prompt', 'proposal', 'createdAt']);
+const timerWaitKeys = new Set(['kind', 'dueAt']);
 const eventWaitKeys = new Set([
   'id',
   'kind',
@@ -97,6 +98,7 @@ const eventWaitKeys = new Set([
   'correlation',
   'createdAt',
   'timeoutAt',
+  'onTimeout',
 ]);
 const eventResumeKeys = new Set([
   'kind',
@@ -476,6 +478,11 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
       const parsed = parseTaskPendingInteraction(value.waitingOn.interaction);
       return parsed ? ({ kind: 'interaction', interaction: parsed } as const) : undefined;
     }
+    if (value.waitingOn.kind === 'timer') {
+      return hasOnlyKeys(value.waitingOn, timerWaitKeys) && isTimestamp(value.waitingOn.dueAt)
+        ? ({ kind: 'timer', dueAt: value.waitingOn.dueAt } as const)
+        : undefined;
+    }
     return hasOnlyKeys(value.waitingOn, eventWaitKeys) &&
       value.waitingOn.kind === 'event' &&
       isIdentitySegment(value.waitingOn.id) &&
@@ -484,7 +491,9 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
       (value.waitingOn.correlation === undefined ||
         (isRecord(value.waitingOn.correlation) && isJsonValue(value.waitingOn.correlation))) &&
       isTimestamp(value.waitingOn.createdAt) &&
-      isOptionalTimestamp(value.waitingOn.timeoutAt)
+      isOptionalTimestamp(value.waitingOn.timeoutAt) &&
+      (value.waitingOn.onTimeout === undefined ||
+        (value.waitingOn.onTimeout === 'continue' && value.waitingOn.timeoutAt !== undefined))
       ? {
           id: value.waitingOn.id,
           kind: 'event' as const,
@@ -494,6 +503,7 @@ const parseSnapshot = (value: unknown): SnapshotParseResult => {
             ? {}
             : { correlation: value.waitingOn.correlation as Record<string, JsonValue> }),
           createdAt: value.waitingOn.createdAt,
+          ...(value.waitingOn.onTimeout === 'continue' ? { onTimeout: 'continue' as const } : {}),
           ...(value.waitingOn.timeoutAt === undefined
             ? {}
             : { timeoutAt: value.waitingOn.timeoutAt }),

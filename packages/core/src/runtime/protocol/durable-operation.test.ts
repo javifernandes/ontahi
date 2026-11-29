@@ -312,6 +312,20 @@ describe('Runtime Protocol Durable Operation family', () => {
     });
   });
 
+  it('transports a timer waiting reason without an Interaction', () => {
+    const waitingOn = { kind: 'timer' as const, dueAt: '2026-10-14T00:05:00.000Z' };
+    const response = toDurableOperationSnapshotResponse({
+      ...run,
+      status: 'waiting',
+      updatedAt: '2026-10-14T00:00:00.000Z',
+      waitingOn,
+    });
+    expect(parseDurableOperationProtocolResponse(JSON.parse(JSON.stringify(response)))).toEqual({
+      success: true,
+      response,
+    });
+  });
+
   it('transports a serializable Event waiting reason without an Interaction', () => {
     const response = toDurableOperationSnapshotResponse({
       ...run,

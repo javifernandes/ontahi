@@ -64,3 +64,67 @@ it('rejects a retry window outside the provider contract', () => {
     }),
   ).toThrow(RangeError);
 });
+
+it('keeps an ambiguous write out of retries even when its reason is allowlisted', async () => {
+  const execute = vi.fn(() =>
+    Effect.fail({ reason: 'provider_timeout', message: 'Lost the provider response' }),
+  );
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    execute,
+  });
+  const retry = effect.prepareRetry(
+    { taskId: 'Customer.create', runId: 'ambiguous' },
+    'customer',
+    'Ada',
+    { maxAttempts: 3, when: ['provider_timeout', 'task_effect_outcome_ambiguous'] },
+  );
+  await expect(Effect.runPromise(Effect.flip(effect.runAttempt(retry)))).resolves.toMatchObject({
+    reason: 'task_effect_outcome_ambiguous',
+  });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('does not schedule an attempt whose backoff reaches the provider deadline', async () => {
+  const failure = { reason: 'unavailable', message: 'Rejected before writing' };
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: () => true,
+    execute: () => Effect.fail(failure),
+  });
+  const retry = effect.prepareRetry(
+    { taskId: 'Customer.create', runId: 'deadline' },
+    'customer',
+    'Ada',
+    { maxAttempts: 3, when: [failure.reason], backoff: { kind: 'fixed', delayMs: 60_000 } },
+  );
+  await expect(Effect.runPromise(Effect.flip(effect.runAttempt(retry)))).resolves.toMatchObject({
+    reason: 'task_effect_retry_window_exhausted',
+  });
+});
+
+it('persists optional policy fields and keeps zero exponential delays at high attempt counts', async () => {
+  const failure = { reason: 'unavailable', message: 'Rejected before writing' };
+  const effect = defineIdempotentTaskEffect<string, never>({
+    id: 'create',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: () => true,
+    execute: () => Effect.fail(failure),
+  });
+  const ref = { taskId: 'Customer.create', runId: 'zero-backoff' };
+  const policy = { maxAttempts: 1026, when: [failure.reason] };
+  expect(
+    effect.prepareRetry(ref, 'customer', 'Ada', { ...policy, backoff: undefined }).policy,
+  ).toEqual(policy);
+  const backoff = { kind: 'exponential' as const, initialMs: 0, maxMs: 100 };
+  const retry = effect.prepareRetry(ref, 'customer', 'Ada', {
+    ...policy,
+    backoff: { ...backoff, multiplier: undefined },
+  });
+  expect(retry.policy).toEqual({ ...policy, backoff });
+  await expect(
+    Effect.runPromise(effect.runAttempt({ ...retry, attempt: 1025 })),
+  ).resolves.toMatchObject({ kind: 'retry', retry: { attempt: 1026 } });
+});
