@@ -38,9 +38,11 @@ import { waitForVercelWorkflowEvent } from './event-waits.js';
 import { vercelInteractionHookToken, vercelInteractionId } from './interactions.js';
 import {
   claimVercelTaskTimer,
+  createVercelTaskTimer,
   isActiveVercelTask,
   parkVercelTaskTimer,
   updateVercelTask,
+  type VercelTaskTimer,
 } from './lifecycle.js';
 
 export type {
@@ -291,9 +293,13 @@ export const createVercelWorkflowTaskExecutor = ({
       updatedAt: now(),
     });
 
-  const resumeTimer = async (ref: TaskRunIdentity, dueAtMs: number) => {
-    await workflowSleep(new Date(dueAtMs));
-    return runTaskEffect(claimVercelTaskTimer(taskRunStore, ref, dueAtMs));
+  const resumeTimer = async (
+    ref: TaskRunIdentity,
+    timer: VercelTaskTimer,
+    state: TaskExecutionState,
+  ) => {
+    await workflowSleep(new Date(timer.dueAtMs));
+    return runTaskEffect(claimVercelTaskTimer(taskRunStore, ref, timer, state));
   };
 
   const completeExplicitTask = async (
@@ -433,11 +439,9 @@ export const createVercelWorkflowTaskExecutor = ({
           stepId: state.step,
         });
       }
-      const dueAtMs = dueAt.getTime();
-      const waiting = await runTaskEffect(
-        parkVercelTaskTimer(taskRunStore, ref, nextState, dueAtMs),
-      );
-      return waiting && (await resumeTimer(ref, dueAtMs))
+      const timer = createVercelTaskTimer(dueAt.getTime());
+      const waiting = await runTaskEffect(parkVercelTaskTimer(taskRunStore, ref, nextState, timer));
+      return waiting && (await resumeTimer(ref, timer, nextState))
         ? executeExplicitState(task, ref, input, context, nextState)
         : undefined;
     }
@@ -479,7 +483,14 @@ export const createVercelWorkflowTaskExecutor = ({
     const state = cloneJson(initialState) as TaskExecutionState;
     const timer = source.checkpoint?.timer;
     if (source.status === 'waiting' && timer) {
-      if (!(await resumeTimer(ref, timer.dueAtMs))) return undefined;
+      if (timer.id === undefined) {
+        throw createTaskWorkflowFailure(
+          'task_timer_unavailable',
+          'The persisted Vercel Task timer has no identity.',
+        );
+      }
+      if (!(await resumeTimer(ref, { id: timer.id, dueAtMs: timer.dueAtMs }, state)))
+        return undefined;
     }
     if (source.status === 'waiting' && source.checkpoint?.eventWait) {
       const result = await waitForEvent(ref, state);

@@ -50,7 +50,7 @@ export type VercelWorkflowTaskRuntimeOptions = {
 
 export type VercelWorkflowTaskExecutorStore = Pick<
   TaskStorage,
-  'loadSource' | 'update' | 'updateIfStatus' | 'claimEvent' | 'cancelEvent'
+  'loadSource' | 'update' | 'updateIfStatus' | 'claimEvent' | 'claimTimer' | 'cancelEvent'
 >;
 
 export type VercelWorkflowTaskEvents = {

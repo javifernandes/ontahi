@@ -55,6 +55,13 @@ export const storage = createTaskStorageAdapter({
       applyTaskRunSourcePatch(current, { status: 'running', checkpoint }, new Date().toISOString()),
     );
   },
+  claimTimer: async (_ref, timerId, checkpoint) => {
+    const current = load();
+    if (current.status !== 'waiting' || current.checkpoint?.timer?.id !== timerId) return undefined;
+    return save(
+      applyTaskRunSourcePatch(current, { status: 'running', checkpoint }, new Date().toISOString()),
+    );
+  },
   cancelEvent: unsupported,
   listRecent: unsupported,
   listRecentForActor: unsupported,
@@ -185,7 +192,9 @@ export const restoreCheckpoint = async ref => {
 };
 
 export const writeTimerCheckpoint = async ref => {
-  const { parkVercelTaskTimer } = await import(process.env.ONTAHI_LIFECYCLE_URL);
+  const { createVercelTaskTimer, parkVercelTaskTimer } = await import(
+    process.env.ONTAHI_LIFECYCLE_URL
+  );
   const state = { step: 'resume', token: 'saved-value', writtenByPid: process.pid };
   let dueAtMs = Date.now() + 8_000;
   if (process.env.FIXTURE_RETRY) {
@@ -200,17 +209,20 @@ export const writeTimerCheckpoint = async ref => {
     state.retry = attempt.retry;
     dueAtMs = Date.parse(attempt.dueAt);
   }
-  const waiting = await Effect.runPromise(parkVercelTaskTimer(storage, ref, state, dueAtMs));
+  const timer = createVercelTaskTimer(dueAtMs);
+  const waiting = await Effect.runPromise(parkVercelTaskTimer(storage, ref, state, timer));
   if (!waiting) throw new Error('Timer could not be parked.');
-  return dueAtMs;
+  return timer;
 };
 
-export const restoreTimerCheckpoint = async (ref, dueAtMs) => {
+export const restoreTimerCheckpoint = async (ref, timer) => {
   const { claimVercelTaskTimer } = await import(process.env.ONTAHI_LIFECYCLE_URL);
-  if (Date.now() < dueAtMs) throw new Error('Local World resumed before the timer deadline.');
-  const claimed = await Effect.runPromise(claimVercelTaskTimer(storage, ref, dueAtMs));
+  if (Date.now() < timer.dueAtMs) throw new Error('Local World resumed before the timer deadline.');
+  const source = await Effect.runPromise(storage.loadSource(ref));
+  const claimed = await Effect.runPromise(
+    claimVercelTaskTimer(storage, ref, timer, source.checkpoint.state),
+  );
   if (!claimed) {
-    const source = await Effect.runPromise(storage.loadSource(ref));
     throw new Error(
       `Timer could not be claimed from ${source.status}: ${JSON.stringify(source.error ?? source.checkpoint)}`,
     );

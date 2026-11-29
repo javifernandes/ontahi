@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createInMemoryTaskStorage } from './memory-store.js';
 import {
   applyTaskRunSourcePatch,
   createTaskStorageAdapter,
@@ -27,6 +28,28 @@ const source = (): TaskRunSource => ({
     },
   },
   updatedAt: '2026-10-15T00:00:00.000Z',
+});
+
+it('lets only one in-memory consumer claim a pending timer identity', async () => {
+  const store = createInMemoryTaskStorage();
+  const ref = { taskId: 'TodoList.timer', runId: 'run-1' };
+  const checkpoint = { version: 1 as const, state: { step: 'resume' } };
+  const timer = { id: 'current', dueAtMs: Date.now() };
+  await Effect.runPromise(store.create(ref));
+  await Effect.runPromise(
+    store.update(ref, {
+      status: 'waiting',
+      checkpoint: { ...checkpoint, timer },
+    }),
+  );
+  await expect(
+    Effect.runPromise(store.claimTimer!(ref, 'stale', checkpoint)),
+  ).resolves.toBeUndefined();
+  const outcomes = await Promise.all([
+    Effect.runPromise(store.claimTimer!(ref, timer.id, checkpoint)),
+    Effect.runPromise(store.claimTimer!(ref, timer.id, checkpoint)),
+  ]);
+  expect(outcomes.filter(Boolean)).toEqual([expect.objectContaining({ status: 'running' })]);
 });
 
 describe('Task Storage adapter facade', () => {

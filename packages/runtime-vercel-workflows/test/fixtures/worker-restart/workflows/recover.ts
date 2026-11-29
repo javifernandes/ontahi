@@ -1,5 +1,7 @@
 import { createHook, FatalError, sleep } from 'workflow';
 
+type Timer = { id: string; dueAtMs: number };
+
 type RunRef = { taskId: string; runId: string };
 
 export async function recover(ref: RunRef) {
@@ -14,24 +16,24 @@ export async function recover(ref: RunRef) {
 export async function recoverTimer(ref: RunRef) {
   'use workflow';
 
-  const dueAtMs = await parkTimer(ref);
-  await sleep(new Date(dueAtMs));
-  return restoreTimer(ref, dueAtMs);
+  const timer = await parkTimer(ref);
+  await sleep(new Date(timer.dueAtMs));
+  return restoreTimer(ref, timer);
 }
 
-async function parkTimer(ref: RunRef): Promise<number> {
+async function parkTimer(ref: RunRef): Promise<Timer> {
   'use step';
 
   const { writeTimerCheckpoint } = await import('../task-host.mjs');
   return writeTimerCheckpoint(ref);
 }
 
-async function restoreTimer(ref: RunRef, dueAtMs: number) {
+async function restoreTimer(ref: RunRef, timer: Timer) {
   'use step';
 
   const { restoreTimerCheckpoint } = await import('../task-host.mjs');
   try {
-    return await restoreTimerCheckpoint(ref, dueAtMs);
+    return await restoreTimerCheckpoint(ref, timer);
   } catch (error) {
     if (
       error &&

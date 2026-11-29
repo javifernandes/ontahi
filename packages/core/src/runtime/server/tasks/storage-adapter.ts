@@ -37,6 +37,11 @@ export type TaskStorageAdapterOperations = {
     waitId: string,
     checkpoint: TaskExecutionCheckpoint,
   ): Promise<TaskRunSource | undefined>;
+  claimTimer?(
+    ref: TaskRunIdentity,
+    timerId: string,
+    checkpoint: TaskExecutionCheckpoint,
+  ): Promise<TaskRunSource | undefined>;
   cancelEvent(
     ref: TaskRunIdentity,
     waitId: string,
@@ -73,7 +78,7 @@ export const createTaskStorageAdapter = (operations: TaskStorageAdapterOperation
   const snapshot = (source: TaskRunSource | undefined) =>
     source === undefined ? undefined : projectTaskSnapshot(source);
 
-  const { admit, updateIfStatus } = operations;
+  const { admit, claimTimer, updateIfStatus } = operations;
   return {
     ...(admit && {
       admit: (input, admission) =>
@@ -102,6 +107,12 @@ export const createTaskStorageAdapter = (operations: TaskStorageAdapterOperation
       attempt('Failed to claim task Event wait.', async () =>
         snapshot(await operations.claim(ref, 'eventWait', waitId, checkpoint)),
       ),
+    ...(claimTimer && {
+      claimTimer: (ref, timerId, checkpoint) =>
+        attempt('Failed to claim task timer.', async () =>
+          snapshot(await claimTimer.call(operations, ref, timerId, checkpoint)),
+        ),
+    }),
     cancelEvent: (ref, waitId, status, error) =>
       attempt('Failed to cancel task Event wait.', async () =>
         snapshot(await operations.cancelEvent(ref, waitId, status, error)),

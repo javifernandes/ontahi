@@ -199,7 +199,7 @@ const createStorage = (
 
   const claim = async (
     ref: TaskRunIdentity,
-    waitColumn: 'interaction' | 'eventWait',
+    waitColumn: 'interaction' | 'eventWait' | 'timer',
     waitId: string,
     checkpoint: TaskExecutionCheckpoint,
   ) => {
@@ -280,6 +280,7 @@ const createStorage = (
     update: async (ref, patch) => (await write(ref, patch))!,
     updateIfStatus: (ref, status, patch, expected) => write(ref, patch, status, expected),
     claim,
+    claimTimer: (ref, timerId, checkpoint) => claim(ref, 'timer', timerId, checkpoint),
     cancelEvent: async (ref, waitId, status, error) => {
       const result = await pool.query<PostgresTaskRow>(
         `UPDATE ${table}

@@ -279,6 +279,35 @@ describe('PostgreSQL Task Storage', () => {
     expect(runOnce).toHaveBeenCalledTimes(pollsAtShutdown);
   });
 
+  it('rejects a stale timer claim after a new timer is parked at the same deadline', async () => {
+    const store = storage();
+    const ref = { taskId: 'Customer.staleTimer', runId: 'run' };
+    const oldState = { version: 1 as const, state: { step: 'old' } };
+    const newState = { version: 1 as const, state: { step: 'new' } };
+    const dueAtMs = Date.now();
+    await Effect.runPromise(store.create(ref));
+    await Effect.runPromise(
+      store.update(ref, {
+        status: 'waiting',
+        checkpoint: { ...oldState, timer: { id: 'first', dueAtMs } },
+      }),
+    );
+    await expect(
+      Effect.runPromise(store.claimTimer!(ref, 'first', oldState)),
+    ).resolves.toMatchObject({ status: 'running' });
+    const pending = { ...newState, timer: { id: 'second', dueAtMs } };
+    await Effect.runPromise(store.update(ref, { status: 'waiting', checkpoint: pending }));
+    await expect(
+      Effect.runPromise(store.claimTimer!(ref, 'first', oldState)),
+    ).resolves.toBeUndefined();
+    await expect(Effect.runPromise(store.loadSource(ref))).resolves.toMatchObject({
+      checkpoint: pending,
+    });
+    await expect(
+      Effect.runPromise(store.claimTimer!(ref, 'second', newState)),
+    ).resolves.toMatchObject({ status: 'running' });
+  });
+
   it('resumes a durable timer with a second worker after the first shuts down', async () => {
     const {
       rows: [clock],

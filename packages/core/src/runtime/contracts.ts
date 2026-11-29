@@ -308,7 +308,7 @@ export type TaskExecutionCheckpoint = {
   interaction?: TaskPendingInteraction;
   response?: TaskInteractionResponse;
   eventWait?: TaskPendingEventWait;
-  timer?: { dueAtMs: number };
+  timer?: { dueAtMs: number; id?: string };
   eventOccurrence?: import('./server/events/types.js').EventOccurrence;
   eventResume?: TaskEventResume;
 };

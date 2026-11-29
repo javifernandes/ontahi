@@ -45,6 +45,9 @@ const createExecutor = async (
   updateIfStatus?: Parameters<
     typeof import('./executor.js').createVercelWorkflowTaskExecutor
   >[0]['taskRunStore']['updateIfStatus'],
+  claimTimer?: Parameters<
+    typeof import('./executor.js').createVercelWorkflowTaskExecutor
+  >[0]['taskRunStore']['claimTimer'],
 ) => {
   const { createVercelWorkflowTaskExecutor } = await import('./executor.js');
 
@@ -53,6 +56,7 @@ const createExecutor = async (
       loadSource,
       update,
       ...(updateIfStatus ? { updateIfStatus } : {}),
+      ...(claimTimer ? { claimTimer } : {}),
       claimEvent,
       cancelEvent,
     },
@@ -274,17 +278,22 @@ describe('vercel workflow task executor', () => {
         createExecutor(
           undefined,
           undefined,
+          (_identity, status, patch) =>
+            Effect.sync(() => {
+              if (source.status !== status) return undefined;
+              source = { ...source, ...patch };
+              return source;
+            }),
           mode === 'unsupported'
             ? undefined
-            : (_identity, status, patch) => {
+            : (_identity, timerId, checkpoint) => {
                 const compareAndSet = Effect.sync(() => {
-                  if (source.status !== status) return undefined;
-                  source = { ...source, ...patch };
+                  if (source.status !== 'waiting' || source.checkpoint?.timer?.id !== timerId)
+                    return undefined;
+                  source = { ...source, status: 'running', checkpoint };
                   return source;
                 });
-                if (mode !== 'recreated' || status !== 'waiting' || patch.status !== 'running') {
-                  return compareAndSet;
-                }
+                if (mode !== 'recreated') return compareAndSet;
                 return Effect.promise(() => {
                   wakeClaims++;
                   if (wakeClaims === 2) allowWakeClaims();

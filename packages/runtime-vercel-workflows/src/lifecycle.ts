@@ -31,40 +31,41 @@ export const updateVercelTask = (
     }
   });
 
-// A timer can wake in overlapping Workflow executions. Its transition must be
-// conditional at the storage boundary, including when a host lacks the capability.
-const updateVercelTaskTimer = (...args: Parameters<typeof updateVercelTask>) =>
-  args[0].updateIfStatus
-    ? updateVercelTask(...args)
-    : Effect.fail({
-        reason: 'task_timer_unavailable',
-        message: 'Vercel Task timers require Task Storage with conditional updates.',
-      });
+type TimerStorage = LifecycleStorage & Pick<TaskStorage, 'claimTimer'>;
+
+export type VercelTaskTimer = { id: string; dueAtMs: number };
+
+const timerUnavailable = () =>
+  Effect.fail({
+    reason: 'task_timer_unavailable',
+    message: 'Vercel Task timers require conditional updates and atomic timer claims.',
+  });
+
+export const createVercelTaskTimer = (dueAtMs: number): VercelTaskTimer => ({
+  id: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2),
+  dueAtMs,
+});
 
 export const parkVercelTaskTimer = (
-  storage: LifecycleStorage,
+  storage: TimerStorage,
   ref: TaskRunIdentity,
   state: TaskExecutionState,
-  dueAtMs: number,
+  timer: VercelTaskTimer,
 ) =>
-  updateVercelTaskTimer(storage, ref, isActiveVercelTask, () => ({
-    status: 'waiting',
-    checkpoint: { version: 1, state, timer: { dueAtMs } },
-    updatedAt: new Date().toISOString(),
-  }));
+  storage.updateIfStatus && storage.claimTimer
+    ? updateVercelTask(storage, ref, isActiveVercelTask, () => ({
+        status: 'waiting',
+        checkpoint: { version: 1, state, timer },
+        updatedAt: new Date().toISOString(),
+      }))
+    : timerUnavailable();
 
 export const claimVercelTaskTimer = (
-  storage: LifecycleStorage,
+  storage: TimerStorage,
   ref: TaskRunIdentity,
-  dueAtMs: number,
+  timer: VercelTaskTimer,
+  state: TaskExecutionState,
 ) =>
-  updateVercelTaskTimer(
-    storage,
-    ref,
-    source => source.status === 'waiting' && source.checkpoint?.timer?.dueAtMs === dueAtMs,
-    source => ({
-      status: 'running',
-      checkpoint: { version: 1, state: source.checkpoint!.state },
-      updatedAt: new Date().toISOString(),
-    }),
-  );
+  storage.claimTimer
+    ? storage.claimTimer(ref, timer.id, { version: 1, state })
+    : timerUnavailable();
