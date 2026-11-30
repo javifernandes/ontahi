@@ -212,6 +212,12 @@ export type TaskStorageEngine = {
     waitId: string,
     checkpoint: TaskExecutionCheckpoint,
   ): Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
+  /** Atomically consumes the exact pending timer and returns the run to running. */
+  claimTimer?(
+    ref: TaskRunIdentity,
+    timerId: string,
+    checkpoint: TaskExecutionCheckpoint,
+  ): Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
   cancelEvent(
     ref: TaskRunIdentity,
     waitId: string,

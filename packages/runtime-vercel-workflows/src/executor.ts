@@ -18,6 +18,7 @@ import {
   type TaskFailure,
   type TaskExecutionInteractionRequest,
   type TaskExecutionState,
+  type TaskEventWaitRequest,
   type TaskInteractionResponse,
   type TaskRunIdentity,
   type TaskRunSource,
@@ -35,7 +36,14 @@ import type {
 } from './contracts.js';
 import { waitForVercelWorkflowEvent } from './event-waits.js';
 import { vercelInteractionHookToken, vercelInteractionId } from './interactions.js';
-import { isActiveVercelTask, updateVercelTask } from './lifecycle.js';
+import {
+  claimVercelTaskTimer,
+  createVercelTaskTimer,
+  isActiveVercelTask,
+  parkVercelTaskTimer,
+  updateVercelTask,
+  type VercelTaskTimer,
+} from './lifecycle.js';
 
 export type {
   VercelTaskStepRunner,
@@ -285,6 +293,15 @@ export const createVercelWorkflowTaskExecutor = ({
       updatedAt: now(),
     });
 
+  const resumeTimer = async (
+    ref: TaskRunIdentity,
+    timer: VercelTaskTimer,
+    state: TaskExecutionState,
+  ) => {
+    await workflowSleep(new Date(timer.dueAtMs));
+    return runTaskEffect(claimVercelTaskTimer(taskRunStore, ref, timer, state));
+  };
+
   const completeExplicitTask = async (
     task: TaskDefinition<unknown, unknown>,
     ref: TaskRunIdentity,
@@ -346,6 +363,39 @@ export const createVercelWorkflowTaskExecutor = ({
     }
   };
 
+  const waitForEvent = (
+    ref: TaskRunIdentity,
+    state: TaskExecutionState,
+    request?: TaskEventWaitRequest,
+  ) => {
+    if (!events) {
+      throw createTaskWorkflowFailure(
+        'task_event_runtime_unavailable',
+        'A durable Event Runtime is required for Task Event waits.',
+        { eventId: request?.declaration.id },
+      );
+    }
+    return waitForVercelWorkflowEvent({
+      ref,
+      state,
+      request,
+      store: {
+        loadSource: waitRef => taskRunStore.loadSource(waitRef),
+        claimEvent: (waitRef, waitId, checkpoint) =>
+          taskRunStore.claimEvent(waitRef, waitId, checkpoint),
+        cancelEvent: (waitRef, waitId, status, error) =>
+          taskRunStore.cancelEvent(waitRef, waitId, status, error),
+        update: (waitRef, patch) =>
+          Effect.tryPromise({
+            try: () => updateTaskRun(waitRef, patch),
+            catch: toTaskFailure,
+          }),
+      },
+      events,
+      sleep: workflowSleep,
+    });
+  };
+
   const executeExplicitState = async (
     task: TaskDefinition<unknown, unknown>,
     ref: TaskRunIdentity,
@@ -383,47 +433,23 @@ export const createVercelWorkflowTaskExecutor = ({
     }
     const nextState = cloneJson(transition.state) as TaskExecutionState;
     if (transition.kind === 'timer') {
-      throw createTaskWorkflowFailure(
-        'task_timer_unavailable',
-        'Vercel Workflow does not support Task timers.',
-      );
+      const dueAt = new Date(transition.dueAt);
+      if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt) {
+        throw invalidTaskDefinitionFailure(task.id, 'A Task timer requires a UTC ISO instant.', {
+          stepId: state.step,
+        });
+      }
+      const timer = createVercelTaskTimer(dueAt.getTime());
+      const waiting = await runTaskEffect(parkVercelTaskTimer(taskRunStore, ref, nextState, timer));
+      return waiting && (await resumeTimer(ref, timer, nextState))
+        ? executeExplicitState(task, ref, input, context, nextState)
+        : undefined;
     }
     if (transition.kind === 'event') {
-      if (transition.event.onTimeout === 'continue') {
-        throw createTaskWorkflowFailure(
-          'task_timer_unavailable',
-          'Vercel Workflow does not support Event timeout continuation.',
-        );
-      }
-      if (!events) {
-        throw createTaskWorkflowFailure(
-          'task_event_runtime_unavailable',
-          'A durable Event Runtime is required for Task Event waits.',
-          { eventId: transition.event.declaration.id },
-        );
-      }
-      const result = await waitForVercelWorkflowEvent({
-        ref,
-        state: nextState,
-        request: transition.event,
-        store: {
-          loadSource: waitRef => taskRunStore.loadSource(waitRef),
-          claimEvent: (waitRef, waitId, checkpoint) =>
-            taskRunStore.claimEvent(waitRef, waitId, checkpoint),
-          cancelEvent: (waitRef, waitId, status, error) =>
-            taskRunStore.cancelEvent(waitRef, waitId, status, error),
-          update: (waitRef, patch) =>
-            Effect.tryPromise({
-              try: () => updateTaskRun(waitRef, patch),
-              catch: toTaskFailure,
-            }),
-        },
-        events,
-        sleep: workflowSleep,
-      });
-      return result.kind === 'stopped'
-        ? undefined
-        : executeExplicitState(task, ref, input, context, nextState, undefined, result.occurrence);
+      const result = await waitForEvent(ref, nextState, transition.event);
+      return result.kind === 'resumed'
+        ? executeExplicitState(task, ref, input, context, nextState, undefined, result.occurrence)
+        : undefined;
     }
     if (transition.kind === 'continue') {
       await persistExecutionState(ref, nextState);
@@ -454,12 +480,30 @@ export const createVercelWorkflowTaskExecutor = ({
         {},
       );
     }
+    const state = cloneJson(initialState) as TaskExecutionState;
+    const timer = source.checkpoint?.timer;
+    if (source.status === 'waiting' && timer) {
+      if (timer.id === undefined) {
+        throw createTaskWorkflowFailure(
+          'task_timer_unavailable',
+          'The persisted Vercel Task timer has no identity.',
+        );
+      }
+      if (!(await resumeTimer(ref, { id: timer.id, dueAtMs: timer.dueAtMs }, state)))
+        return undefined;
+    }
+    if (source.status === 'waiting' && source.checkpoint?.eventWait) {
+      const result = await waitForEvent(ref, state);
+      return result.kind === 'resumed'
+        ? executeExplicitState(task, ref, parsedInput, context, state, undefined, result.occurrence)
+        : undefined;
+    }
     return executeExplicitState(
       task,
       ref,
       parsedInput,
       context,
-      cloneJson(initialState) as TaskExecutionState,
+      state,
       source.checkpoint?.response,
       source.checkpoint?.eventOccurrence,
     );

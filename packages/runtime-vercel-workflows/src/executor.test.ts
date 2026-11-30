@@ -4,7 +4,11 @@ import {
   getRequiredDataGraphRuntime,
   type OperationRuntimeContext,
 } from '@ontahi/core/runtime/server';
-import type { TaskDefinition, TaskRunSource } from '@ontahi/core/runtime/server/tasks';
+import type {
+  TaskDefinition,
+  TaskExecutionState,
+  TaskRunSource,
+} from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,6 +42,12 @@ const ExportReady = defineEvent({
 const createExecutor = async (
   createExecutionContext?: (source: TaskRunSource) => OperationRuntimeContext | undefined,
   events?: Parameters<typeof import('./executor.js').createVercelWorkflowTaskExecutor>[0]['events'],
+  updateIfStatus?: Parameters<
+    typeof import('./executor.js').createVercelWorkflowTaskExecutor
+  >[0]['taskRunStore']['updateIfStatus'],
+  claimTimer?: Parameters<
+    typeof import('./executor.js').createVercelWorkflowTaskExecutor
+  >[0]['taskRunStore']['claimTimer'],
 ) => {
   const { createVercelWorkflowTaskExecutor } = await import('./executor.js');
 
@@ -45,6 +55,8 @@ const createExecutor = async (
     taskRunStore: {
       loadSource,
       update,
+      ...(updateIfStatus ? { updateIfStatus } : {}),
+      ...(claimTimer ? { claimTimer } : {}),
       claimEvent,
       cancelEvent,
     },
@@ -239,6 +251,130 @@ describe('vercel workflow task executor', () => {
       executor.runTask({ taskId: source.taskId, runId: source.runId }, vi.fn()),
     ).resolves.toEqual({ runtime: 'todo-runtime' });
   });
+
+  it.each(['live', 'recreated', 'invalid', 'unsupported'] as const)(
+    'handles a %s timer',
+    async mode => {
+      const ref = { taskId: 'fixture.timer', runId: 'timer-run' };
+      const dueAt = '2026-12-03T00:00:00.000Z';
+      let source: TaskRunSource = {
+        ...ref,
+        status: 'queued',
+        input: undefined,
+        trigger: { cause: 'system' },
+        updatedAt: '2026-06-03T00:00:00.000Z',
+      };
+      loadSource.mockImplementation(() => Effect.succeed(source));
+      update.mockImplementation((_identity, patch) => {
+        source = { ...source, ...patch };
+        return Effect.succeed(source);
+      });
+      let wakeClaims = 0;
+      let allowWakeClaims!: () => void;
+      const bothTryingToClaim = new Promise<void>(resolve => {
+        allowWakeClaims = resolve;
+      });
+      const makeExecutor = () =>
+        createExecutor(
+          undefined,
+          undefined,
+          (_identity, status, patch) =>
+            Effect.sync(() => {
+              if (source.status !== status) return undefined;
+              source = { ...source, ...patch };
+              return source;
+            }),
+          mode === 'unsupported'
+            ? undefined
+            : (_identity, timerId, checkpoint) => {
+                const compareAndSet = Effect.sync(() => {
+                  if (source.status !== 'waiting' || source.checkpoint?.timer?.id !== timerId)
+                    return undefined;
+                  source = { ...source, status: 'running', checkpoint };
+                  return source;
+                });
+                if (mode !== 'recreated') return compareAndSet;
+                return Effect.promise(() => {
+                  wakeClaims++;
+                  if (wakeClaims === 2) allowWakeClaims();
+                  return bothTryingToClaim;
+                }).pipe(Effect.zipRight(compareAndSet));
+              },
+        );
+      const prepare = vi.fn(() =>
+        Effect.succeed({
+          kind: 'timer' as const,
+          dueAt: mode === 'invalid' ? 'tomorrow' : dueAt,
+          state: { step: 'resume', marker: 'saved' },
+        }),
+      );
+      const resume = vi.fn(({ state }: { state: TaskExecutionState }) =>
+        Effect.succeed({ kind: 'complete' as const, result: Reflect.get(state, 'marker') }),
+      );
+      taskDefinitions.set(ref.taskId, {
+        id: ref.taskId,
+        execution: {
+          initial: () => ({ step: 'prepare' }),
+          steps: { prepare: { run: prepare }, resume: { run: resume } },
+        },
+        run: () => Effect.dieMessage('Explicit execution required'),
+      });
+      if (mode === 'invalid' || mode === 'unsupported') {
+        const executor = await makeExecutor();
+        await expect(executor.runTask(ref, vi.fn())).rejects.toMatchObject({
+          reason: mode === 'invalid' ? 'task_definition_invalid' : 'task_timer_unavailable',
+        });
+        expect(workflowSleep).not.toHaveBeenCalled();
+        expect(resume).not.toHaveBeenCalled();
+        return;
+      }
+      let releaseFirst!: () => void;
+      let releaseSecond!: () => void;
+      workflowSleep.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseFirst = resolve;
+          }),
+      );
+      if (mode === 'recreated')
+        workflowSleep.mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              releaseSecond = resolve;
+            }),
+        );
+      const first = (await makeExecutor()).runTask(ref, vi.fn());
+      await vi.waitFor(() => expect(workflowSleep).toHaveBeenCalledTimes(1));
+      expect(source).toMatchObject({
+        ...ref,
+        status: 'waiting',
+        checkpoint: {
+          state: { step: 'resume', marker: 'saved' },
+          timer: { dueAtMs: Date.parse(dueAt) },
+        },
+      });
+
+      if (mode === 'recreated') {
+        const recovered = (await makeExecutor()).runTask(ref, vi.fn());
+        await vi.waitFor(() => expect(workflowSleep).toHaveBeenCalledTimes(2));
+        expect(workflowSleep.mock.calls).toEqual([[new Date(dueAt)], [new Date(dueAt)]]);
+        expect(resume).not.toHaveBeenCalled();
+        releaseFirst();
+        releaseSecond();
+        const outcomes = await Promise.all([first, recovered]);
+        expect(wakeClaims).toBe(2);
+        expect(outcomes.filter(value => value !== undefined)).toEqual(['saved']);
+      } else {
+        expect(workflowSleep).toHaveBeenCalledExactlyOnceWith(new Date(dueAt));
+        expect(resume).not.toHaveBeenCalled();
+        releaseFirst();
+        await expect(first).resolves.toBe('saved');
+      }
+      expect(source).toMatchObject({ ...ref, status: 'completed', result: 'saved' });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledOnce();
+    },
+  );
 
   it('fails explicitly when a workflow task requests an unsupported interaction', async () => {
     loadSource.mockReturnValue(
@@ -555,7 +691,7 @@ describe('vercel workflow task executor', () => {
     expect(createHook).toHaveBeenCalledTimes(2);
   });
 
-  it('claims a durable Event delivery and resumes the explicit execution with its occurrence', async () => {
+  it.each(['new', 'persisted'] as const)('resumes a %s Event wait', async mode => {
     const ref = { taskId: 'fixture.event-wait', runId: 'bookops-run-1' };
     let source: TaskRunSource = {
       ...ref,
@@ -564,6 +700,26 @@ describe('vercel workflow task executor', () => {
       trigger: { cause: 'user_request' },
       updatedAt: '2026-06-03T00:00:00.000Z',
     };
+    if (mode === 'persisted') {
+      source = {
+        ...source,
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            id: 'export-request-1',
+            kind: 'event',
+            eventId: ExportReady.id,
+            eventVersion: ExportReady.version,
+            correlation: { requestId: 'request-1' },
+            createdAt: '2026-06-03T00:00:00.000Z',
+            timeoutAt: '2026-06-03T00:02:00.000Z',
+            onTimeout: 'continue',
+          },
+        },
+      };
+    }
     loadSource.mockImplementation(() => Effect.succeed(source));
     update.mockImplementation((_identity, patch) => {
       source = { ...source, ...patch };
@@ -603,6 +759,13 @@ describe('vercel workflow task executor', () => {
       execution: {
         initial: () => ({ step: 'wait', requestId: 'request-1' }),
         steps: {
+          resume: {
+            run: ({ event }) =>
+              Effect.succeed({
+                kind: 'complete',
+                result: { url: (event?.payload as { url: string } | undefined)?.url },
+              } as const),
+          },
           wait: {
             run: ({ state, event }) =>
               event

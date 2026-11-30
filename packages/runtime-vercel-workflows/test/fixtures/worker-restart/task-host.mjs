@@ -1,11 +1,14 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
   applyTaskRunSourcePatch,
   createTaskStorageAdapter,
+  defineIdempotentTaskEffect,
   effect,
 } from '@ontahi/core/runtime/server/tasks';
+import { defineEvent } from '@ontahi/core/runtime/server';
+import { graphSchema } from '@ontahi/core';
 import { Effect } from 'effect';
 
 const path = resolve('task-run.json');
@@ -36,7 +39,29 @@ export const storage = createTaskStorageAdapter({
   },
   update: async (_ref, patch) =>
     save(applyTaskRunSourcePatch(load(), patch, new Date().toISOString())),
-  claim: unsupported,
+  updateIfStatus: async (_ref, status, patch, expected) => {
+    const current = load();
+    if (
+      current.status !== status ||
+      (expected && JSON.stringify(current.runtime) !== JSON.stringify(expected.runtime))
+    )
+      return undefined;
+    return save(applyTaskRunSourcePatch(current, patch, new Date().toISOString()));
+  },
+  claim: async (_ref, kind, waitId, checkpoint) => {
+    const current = load();
+    if (current.status !== 'waiting' || current.checkpoint?.[kind]?.id !== waitId) return undefined;
+    return save(
+      applyTaskRunSourcePatch(current, { status: 'running', checkpoint }, new Date().toISOString()),
+    );
+  },
+  claimTimer: async (_ref, timerId, checkpoint) => {
+    const current = load();
+    if (current.status !== 'waiting' || current.checkpoint?.timer?.id !== timerId) return undefined;
+    return save(
+      applyTaskRunSourcePatch(current, { status: 'running', checkpoint }, new Date().toISOString()),
+    );
+  },
   cancelEvent: unsupported,
   listRecent: unsupported,
   listRecentForActor: unsupported,
@@ -68,6 +93,25 @@ const remoteCustomer = effect.reconcilable({
     }),
 });
 
+const retryAttemptsPath = resolve('retry-attempts.jsonl');
+const unavailable = { reason: 'provider_unavailable', message: 'Rejected before writing.' };
+const retryCreateCustomer = attempt =>
+  defineIdempotentTaskEffect({
+    id: 'retry-create-customer',
+    retryWindowMs: 60_000,
+    isDefinitiveFailure: failure => failure.reason === unavailable.reason,
+    execute: (input, providerKey) =>
+      Effect.suspend(() => {
+        appendFileSync(
+          retryAttemptsPath,
+          `${JSON.stringify({ input, providerKey, pid: process.pid, calledAt: Date.now() })}\n`,
+        );
+        return attempt > 1 && process.env.FIXTURE_RETRY === 'success'
+          ? Effect.succeed({ id: 'customer-1', name: input })
+          : Effect.fail(unavailable);
+      }),
+  });
+
 export const task = {
   id: 'Fixture.recover',
   execution: {
@@ -76,16 +120,37 @@ export const task = {
     },
     steps: {
       resume: {
-        run: ({ state }) => {
-          const { effect: prepared, ...checkpoint } = state;
+        run: ({ state, event }) => {
+          if (process.env.FIXTURE_TIMER === '1' || process.env.FIXTURE_EVENT_RACE === '1') {
+            appendFileSync(resolve('timer-continuations.log'), `${process.pid}\n`);
+          }
+          const { effect: prepared, retry, ...checkpoint } = state;
           const finish = customer => ({
             kind: 'complete',
             result: {
               ...checkpoint,
               resumedByPid: process.pid,
+              ...(process.env.FIXTURE_EVENT_RACE === '1'
+                ? { winner: event?.occurrenceId ?? 'timeout' }
+                : {}),
               ...(customer ? { customer } : {}),
             },
           });
+          if (retry) {
+            return retryCreateCustomer(retry.attempt)
+              .runAttempt(retry)
+              .pipe(
+                Effect.map(attempt =>
+                  attempt.kind === 'success'
+                    ? finish(attempt.result)
+                    : {
+                        kind: 'timer',
+                        dueAt: attempt.dueAt,
+                        state: { ...state, retry: attempt.retry },
+                      },
+                ),
+              );
+          }
           return prepared
             ? remoteCustomer.run(prepared).pipe(Effect.map(finish))
             : Effect.succeed(finish());
@@ -124,4 +189,125 @@ export const restoreCheckpoint = async ref => {
     getTaskDefinition: id => (id === task.id ? task : undefined),
   });
   return executor.runTask(ref, () => Promise.reject(new Error('Unexpected generated step')));
+};
+
+export const writeTimerCheckpoint = async ref => {
+  const { createVercelTaskTimer, parkVercelTaskTimer } = await import(
+    process.env.ONTAHI_LIFECYCLE_URL
+  );
+  const state = { step: 'resume', token: 'saved-value', writtenByPid: process.pid };
+  let dueAtMs = Date.now() + 8_000;
+  if (process.env.FIXTURE_RETRY) {
+    const retryEffect = retryCreateCustomer(1);
+    const prepared = retryEffect.prepareRetry(ref, 'customer-1', 'Ada', {
+      maxAttempts: 2,
+      when: [unavailable.reason],
+      backoff: { kind: 'fixed', delayMs: 8000 },
+    });
+    const attempt = await Effect.runPromise(retryEffect.runAttempt(prepared));
+    if (attempt.kind !== 'retry') throw new Error('Expected a provider retry.');
+    state.retry = attempt.retry;
+    dueAtMs = Date.parse(attempt.dueAt);
+  }
+  const timer = createVercelTaskTimer(dueAtMs);
+  const waiting = await Effect.runPromise(parkVercelTaskTimer(storage, ref, state, timer));
+  if (!waiting) throw new Error('Timer could not be parked.');
+  return timer;
+};
+
+export const restoreTimerCheckpoint = async (ref, timer) => {
+  const { claimVercelTaskTimer } = await import(process.env.ONTAHI_LIFECYCLE_URL);
+  if (Date.now() < timer.dueAtMs) throw new Error('Local World resumed before the timer deadline.');
+  const source = await Effect.runPromise(storage.loadSource(ref));
+  const claimed = await Effect.runPromise(
+    claimVercelTaskTimer(storage, ref, timer, source.checkpoint.state),
+  );
+  if (!claimed) {
+    throw new Error(
+      `Timer could not be claimed from ${source.status}: ${JSON.stringify(source.error ?? source.checkpoint)}`,
+    );
+  }
+  return restoreCheckpoint(ref);
+};
+
+const ready = defineEvent({
+  id: 'FixtureReady',
+  version: 1,
+  description: 'A retained Event for the deadline fixture.',
+  payload: graphSchema.object({}),
+});
+const occurrencesFile = resolve('event-race-occurrences.jsonl');
+
+export const acceptRaceEvent = occurrenceId => {
+  const occurrence = {
+    kind: 'event-occurrence',
+    occurrenceId,
+    eventId: ready.id,
+    eventVersion: ready.version,
+    occurredAt: new Date().toISOString(),
+    payload: {},
+  };
+  appendFileSync(occurrencesFile, `${JSON.stringify(occurrence)}\n`);
+  return occurrence;
+};
+
+const eventRuntime = {
+  capabilities: {
+    retention: true,
+    durableAcceptance: true,
+    durableDelivery: true,
+    acknowledgement: true,
+  },
+  durableDelivery: {
+    register: async () => {},
+    claim: async (subscriptionId, { consumerId }) => {
+      if (!existsSync(occurrencesFile)) return undefined;
+      const [entry] = readFileSync(occurrencesFile, 'utf8').split('\n');
+      const occurrence = JSON.parse(entry);
+      return {
+        claimId: occurrence.occurrenceId,
+        consumerId,
+        leaseExpiresAt: new Date(Date.now() + 1000).toISOString(),
+        delivery: {
+          kind: 'event-delivery',
+          deliveryId: occurrence.occurrenceId,
+          subscriptionId,
+          attempt: 1,
+          occurrence,
+        },
+      };
+    },
+    release: async () => {},
+    acknowledge: async () => {},
+    cancel: async () => {},
+  },
+};
+
+export const pollRaceEvent = async ref => {
+  const { waitForVercelWorkflowEvent } = await import(process.env.ONTAHI_EVENT_WAITS_URL);
+  const source = await Effect.runPromise(storage.loadSource(ref));
+  if (source.status === 'completed') return { kind: 'completed', result: source.result };
+  if (source.status === 'running' && source.checkpoint && !source.checkpoint.eventWait) {
+    return { kind: 'completed', result: await restoreCheckpoint(ref) };
+  }
+  const state = source.checkpoint?.state ?? {
+    step: 'resume',
+    token: 'saved-value',
+    writtenByPid: process.pid,
+  };
+  const result = await waitForVercelWorkflowEvent({
+    ref,
+    state,
+    ...(source.checkpoint?.eventWait
+      ? {}
+      : { request: { id: 'ready', declaration: ready, timeoutMs: 8000, onTimeout: 'continue' } }),
+    store: storage,
+    events: { runtime: eventRuntime, declarations: [ready] },
+    sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+    pollOnce: true,
+  });
+  if (result.kind === 'resumed') {
+    return { kind: 'completed', result: await restoreCheckpoint(ref) };
+  }
+  return result;
 };

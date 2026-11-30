@@ -209,6 +209,23 @@ export const createInMemoryTaskStorage = (): TaskStorage => {
         runs.set(key, next);
         return projectTaskSnapshot(next);
       }),
+    claimTimer: (ref, timerId, checkpoint) =>
+      Effect.gen(function* () {
+        const key = keyOf(ref);
+        const current = runs.get(key);
+        if (!current) return yield* Effect.fail(missingTaskRunFailure(ref));
+        if (current.status !== 'waiting' || current.checkpoint?.timer?.id !== timerId) {
+          return undefined;
+        }
+        const next = {
+          ...current,
+          status: 'running',
+          checkpoint,
+          updatedAt: now(),
+        } satisfies TaskRunSource;
+        runs.set(key, next);
+        return projectTaskSnapshot(next);
+      }),
     cancelEvent: (ref, waitId, status, error) =>
       Effect.gen(function* () {
         const key = keyOf(ref);

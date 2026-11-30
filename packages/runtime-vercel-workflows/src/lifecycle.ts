@@ -1,4 +1,5 @@
 import type {
+  TaskExecutionState,
   TaskRunIdentity,
   TaskRunSource,
   TaskStorage,
@@ -29,3 +30,42 @@ export const updateVercelTask = (
       if (snapshot) return snapshot;
     }
   });
+
+type TimerStorage = LifecycleStorage & Pick<TaskStorage, 'claimTimer'>;
+
+export type VercelTaskTimer = { id: string; dueAtMs: number };
+
+const timerUnavailable = () =>
+  Effect.fail({
+    reason: 'task_timer_unavailable',
+    message: 'Vercel Task timers require conditional updates and atomic timer claims.',
+  });
+
+export const createVercelTaskTimer = (dueAtMs: number): VercelTaskTimer => ({
+  id: globalThis.crypto.randomUUID(),
+  dueAtMs,
+});
+
+export const parkVercelTaskTimer = (
+  storage: TimerStorage,
+  ref: TaskRunIdentity,
+  state: TaskExecutionState,
+  timer: VercelTaskTimer,
+) =>
+  storage.updateIfStatus && storage.claimTimer
+    ? updateVercelTask(storage, ref, isActiveVercelTask, () => ({
+        status: 'waiting',
+        checkpoint: { version: 1, state, timer },
+        updatedAt: new Date().toISOString(),
+      }))
+    : timerUnavailable();
+
+export const claimVercelTaskTimer = (
+  storage: TimerStorage,
+  ref: TaskRunIdentity,
+  timer: VercelTaskTimer,
+  state: TaskExecutionState,
+) =>
+  storage.claimTimer
+    ? storage.claimTimer(ref, timer.id, { version: 1, state })
+    : timerUnavailable();

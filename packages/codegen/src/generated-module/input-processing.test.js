@@ -132,22 +132,30 @@ describe('Operation wire inputs with server processing', () => {
           });
           expect(generated.parsed).toMatchObject({ success: true, data: { count: '41' } });
           expect(generated.negative.success).toBe(true);
-          const server = await importGeneratedModule({
-            directory,
-            source: `${transformedSchema}
-          import { safeParseGraphSchema } from '@ontahi/core';
-          export const parsed = safeParseGraphSchema(Input, { count: '41' });
-          export const negative = safeParseGraphSchema(Input, { count: '-3' });
-        `,
-          });
-          expect(server.parsed).toMatchObject({ success: true, data: { count: 42 } });
-          expect(server.negative.success).toBe(false);
-          expect(server.calls).toBe(2);
         },
       );
     },
     30_000,
   );
+
+  it('executes input normalization and refinement on the server', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'ontahi-server-input-processing-'));
+    try {
+      const server = await importGeneratedModule({
+        directory,
+        source: `${transformedSchema}
+          import { safeParseGraphSchema } from '@ontahi/core';
+          export const parsed = safeParseGraphSchema(Input, { count: '41' });
+          export const negative = safeParseGraphSchema(Input, { count: '-3' });
+        `,
+      });
+      expect(server.parsed).toMatchObject({ success: true, data: { count: 42 } });
+      expect(server.negative.success).toBe(false);
+      expect(server.calls).toBe(2);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('does not require server-only input/output Values to be browser-portable', async () => {
     await withGraph(
