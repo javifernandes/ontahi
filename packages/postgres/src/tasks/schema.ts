@@ -45,6 +45,10 @@ export const waitingTaskTimerPredicate = `runtime ->> 'name' = '${deferredTaskRu
   AND status = 'waiting'
   AND checkpoint ? 'timer'`;
 
+export const discoverableTaskTimerPredicate = `((status = 'waiting' AND (
+    checkpoint ? 'timer' OR checkpoint -> 'eventWait' ->> 'onTimeout' = 'continue'
+  )) OR (status = 'running' AND checkpoint @> '{"timerResume":true}'::jsonb))`;
+
 export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): readonly string[] => {
   const runs = `"${resolvePostgresTaskTableName(tables)}"`;
   const observations = `"${resolveTaskObservationTableName(tables)}"`;
@@ -83,6 +87,8 @@ export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): re
       ON ${runs} (task_id, created_at, run_id) WHERE ${waitingTaskEventPredicate}`,
     `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'timer_wait_idx')}"
       ON ${runs} (task_id, ((checkpoint -> 'timer' ->> 'dueAtMs')::bigint)) WHERE ${waitingTaskTimerPredicate}`,
+    `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'timer_wait_discovery_idx')}"
+      ON ${runs} ((runtime ->> 'name'), task_id, updated_at, run_id) WHERE ${discoverableTaskTimerPredicate}`,
     `CREATE TABLE IF NOT EXISTS ${observations} (
       task_id text NOT NULL,
       run_id text NOT NULL,

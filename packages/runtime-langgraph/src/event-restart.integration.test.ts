@@ -11,13 +11,16 @@ import { createPostgresEventRuntime, createPostgresEventSchemaSql } from '@ontah
 import { createPostgresTaskSchemaSql } from '@ontahi/postgres/tasks';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Pool } from 'pg';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 type WorkerCheckpoint = {
   pid: number;
   runId: string;
   status: string;
   waitingOn?: string;
+  dueAt?: string;
+  errorCode?: string;
+  retry?: { attempt: number; policy: { maxAttempts: number }; prepared: { providerKey: string } };
   result?: string;
   providerThread: string;
 };
@@ -26,6 +29,9 @@ const startWorker = (
   connectionString: string,
   options: {
     mode: 'wait' | 'resume';
+    timer: boolean;
+    eventDeadline: boolean;
+    retry?: 'success' | 'exhausted';
     sqlitePath: string;
     tables: {
       tasks: { runs: string };
@@ -63,103 +69,210 @@ const startWorker = (
   return { worker, result, exited };
 };
 
-it('resumes a retained Event once after killing the LangGraph worker', async () => {
-  const external = process.env.ONTAHI_POSTGRES_TEST_URL;
-  const container = external
-    ? undefined
-    : await new PostgreSqlContainer('postgres:17-alpine').start();
-  const connectionString = external ?? container!.getConnectionUri();
-  const pool = new Pool({ connectionString });
-  const directory = await mkdtemp(join(tmpdir(), 'ontahi-langgraph-event-'));
-  const prefix = `lg_event_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const tables = {
-    tasks: { runs: `${prefix}_runs` },
-    events: {
-      occurrences: `${prefix}_occurrences`,
-      subscriptions: `${prefix}_subscriptions`,
-      deliveries: `${prefix}_deliveries`,
-    },
-    audit: `${prefix}_audit`,
-  };
-  const ref = { taskId: 'LangGraph.restart-event', runId: 'original-run' };
-  const sqlitePath = join(directory, 'checkpoints.sqlite');
-  const workers: ReturnType<typeof startWorker>[] = [];
-  try {
-    for (const sql of [
-      ...createPostgresTaskSchemaSql(tables.tasks),
-      ...createPostgresEventSchemaSql(tables.events),
-    ]) {
-      await pool.query(sql);
-    }
-    await pool.query(
-      `CREATE TABLE "${tables.audit}" (run_id text NOT NULL, occurrence_id text NOT NULL)`,
-    );
-
-    const first = startWorker(connectionString, { mode: 'wait', sqlitePath, tables, ref });
-    workers.push(first);
-    const waiting = await first.result;
-    expect(waiting).toMatchObject({
-      pid: first.worker.pid,
-      runId: ref.runId,
-      status: 'waiting',
-      waitingOn: 'event',
-    });
-    expect(first.worker.kill('SIGKILL')).toBe(true);
-    await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
-
-    const ready = defineEvent({
-      id: 'LangGraphIntegrationReady',
-      version: 1,
-      description: 'Callback for the LangGraph restart integration test.',
-      payload: graphSchema.object({ ref: graphSchema.string() }),
-    });
-    const { api } = createEventApplication({
-      runtime: createPostgresEventRuntime({ pool, tables: tables.events }),
-      declarations: [ready],
-    });
-    const publish = (runId: string) =>
-      api.ingest(ready, {
-        payload: { ref: runId },
-        correlation: { ref: runId },
-        ingress: {
-          provider: 'integration',
-          deliveryId: runId,
-          receivedAt: new Date().toISOString(),
-        },
-      });
-    const unrelated = await publish('unrelated-run');
-    const matching = await publish(ref.runId);
-    const duplicate = await publish(ref.runId);
-    expect(duplicate.occurrenceId).not.toBe(matching.occurrenceId);
-
-    const second = startWorker(connectionString, { mode: 'resume', sqlitePath, tables, ref });
-    workers.push(second);
-    const completed = await second.result;
-    expect(completed).toMatchObject({
-      pid: second.worker.pid,
-      runId: ref.runId,
-      status: 'completed',
-      providerThread: waiting.providerThread,
-    });
-    expect([matching.occurrenceId, duplicate.occurrenceId]).toContain(completed.result);
-    expect(second.worker.pid).not.toBe(first.worker.pid);
-    await expect(second.exited).resolves.toMatchObject({ code: 0 });
-    const audit = await pool.query(`SELECT run_id, occurrence_id FROM "${tables.audit}"`);
-    expect(audit.rows).toHaveLength(1);
-    expect(audit.rows[0]).toMatchObject({ run_id: ref.runId, occurrence_id: completed.result });
-    expect(audit.rows[0].occurrence_id).not.toBe(unrelated.occurrenceId);
-  } finally {
-    for (const { worker, exited } of workers) {
-      if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
-      await exited;
-    }
+it.each([
+  'event',
+  'timer',
+  'event wins',
+  'deadline wins',
+  'retry succeeds',
+  'retry exhausts',
+] as const)(
+  'recovers the same LangGraph run after worker death (%s)',
+  async kind => {
+    const retry =
+      kind === 'retry succeeds' ? 'success' : kind === 'retry exhausts' ? 'exhausted' : undefined;
+    const timer = kind === 'timer' || retry !== undefined;
+    const eventDeadline = kind === 'event wins' || kind === 'deadline wins';
+    const external = process.env.ONTAHI_POSTGRES_TEST_URL;
+    const container = external
+      ? undefined
+      : await new PostgreSqlContainer('postgres:17-alpine').start();
+    const connectionString = external ?? container!.getConnectionUri();
+    const pool = new Pool({ connectionString });
+    const directory = await mkdtemp(join(tmpdir(), 'ontahi-langgraph-event-'));
+    const prefix = `lg_event_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const tables = {
+      tasks: { runs: `${prefix}_runs` },
+      events: {
+        occurrences: `${prefix}_occurrences`,
+        subscriptions: `${prefix}_subscriptions`,
+        deliveries: `${prefix}_deliveries`,
+      },
+      audit: `${prefix}_audit`,
+    };
+    const ref = { taskId: 'LangGraph.restart-event', runId: 'original-run' };
+    const sqlitePath = join(directory, 'checkpoints.sqlite');
+    const workers: ReturnType<typeof startWorker>[] = [];
     try {
-      const names = [tables.audit, tables.tasks.runs, ...Object.values(tables.events)];
-      await pool.query(`DROP TABLE IF EXISTS ${names.map(name => `"${name}"`).join(', ')} CASCADE`);
+      for (const sql of [
+        ...createPostgresTaskSchemaSql(tables.tasks),
+        ...createPostgresEventSchemaSql(tables.events),
+      ]) {
+        await pool.query(sql);
+      }
+      await pool.query(
+        `CREATE TABLE "${tables.audit}" (run_id text NOT NULL, occurrence_id text NOT NULL, executed_at timestamptz DEFAULT clock_timestamp())`,
+      );
+
+      const first = startWorker(connectionString, {
+        mode: 'wait',
+        timer,
+        eventDeadline,
+        retry,
+        sqlitePath,
+        tables,
+        ref,
+      });
+      workers.push(first);
+      const waiting = await first.result;
+      expect(waiting).toMatchObject({
+        pid: first.worker.pid,
+        runId: ref.runId,
+        status: 'waiting',
+        waitingOn: timer ? 'timer' : 'event',
+      });
+      if (timer || eventDeadline) {
+        expect(waiting.dueAt).toEqual(expect.any(String));
+        const {
+          rows: [clock],
+        } = await pool.query<{ before_deadline: boolean }>(
+          'SELECT clock_timestamp() < $1::timestamptz AS before_deadline',
+          [waiting.dueAt],
+        );
+        expect(clock?.before_deadline).toBe(true);
+      }
+      if (retry) {
+        expect(waiting.retry).toMatchObject({
+          attempt: 2,
+          policy: { maxAttempts: 2 },
+          prepared: { providerKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        });
+        const firstAttempt = await pool.query(`SELECT occurrence_id FROM "${tables.audit}"`);
+        expect(firstAttempt.rows).toEqual([{ occurrence_id: waiting.retry!.prepared.providerKey }]);
+      }
+      expect(first.worker.kill('SIGKILL')).toBe(true);
+      await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
+
+      const publishEvents = async () => {
+        const {
+          rows: [clock],
+        } = await pool.query<{ current_time: Date }>('SELECT clock_timestamp() AS current_time');
+        const ready = defineEvent({
+          id: 'LangGraphIntegrationReady',
+          version: 1,
+          description: 'Callback for the LangGraph restart integration test.',
+          payload: graphSchema.object({ ref: graphSchema.string() }),
+        });
+        const { api } = createEventApplication({
+          runtime: createPostgresEventRuntime({
+            pool,
+            tables: tables.events,
+            now: () => clock!.current_time,
+          }),
+          declarations: [ready],
+        });
+        const publish = (runId: string) =>
+          api.ingest(ready, {
+            payload: { ref: runId },
+            correlation: { ref: runId },
+            ingress: {
+              provider: 'integration',
+              deliveryId: runId,
+              receivedAt: new Date().toISOString(),
+            },
+          });
+        const unrelated = await publish('unrelated-run');
+        const matching = await publish(ref.runId);
+        const duplicate = await publish(ref.runId);
+        expect(duplicate.occurrenceId).not.toBe(matching.occurrenceId);
+        return { matching, duplicate, unrelated };
+      };
+      const events = kind === 'event' || kind === 'event wins' ? await publishEvents() : undefined;
+      if (eventDeadline) {
+        const dueAt = Date.parse(waiting.dueAt!);
+        if (events) expect(Date.parse(events.matching.occurredAt)).toBeLessThan(dueAt);
+        await vi.waitFor(
+          async () => {
+            const {
+              rows: [clock],
+            } = await pool.query<{ due: boolean }>(
+              'SELECT clock_timestamp() >= $1::timestamptz AS due',
+              [waiting.dueAt],
+            );
+            expect(clock?.due).toBe(true);
+          },
+          { timeout: 8000 },
+        );
+        const late = await publishEvents();
+        expect(Date.parse(late.matching.occurredAt)).toBeGreaterThanOrEqual(dueAt);
+      }
+      const second = startWorker(connectionString, {
+        mode: 'resume',
+        timer,
+        eventDeadline,
+        retry,
+        sqlitePath,
+        tables,
+        ref,
+      });
+      workers.push(second);
+      const completed = await second.result;
+      expect(completed).toMatchObject({
+        pid: second.worker.pid,
+        runId: ref.runId,
+        status: retry === 'exhausted' ? 'failed' : 'completed',
+        providerThread: waiting.providerThread,
+      });
+      if (retry === 'exhausted') {
+        expect(completed.errorCode).toBe('task_effect_retry_exhausted');
+      } else if (retry) {
+        expect(completed.result).toBe('customer-1');
+      } else if (events) {
+        expect([events.matching.occurrenceId, events.duplicate.occurrenceId]).toContain(
+          completed.result,
+        );
+      } else {
+        expect(completed.result).toBe(timer ? 'saved-timer-state' : 'timed-out');
+      }
+      expect(second.worker.pid).not.toBe(first.worker.pid);
+      await expect(second.exited).resolves.toMatchObject({ code: 0 });
+      const audit = await pool.query(
+        `SELECT run_id, occurrence_id, executed_at FROM "${tables.audit}"`,
+      );
+      if (retry) {
+        expect(audit.rows).toHaveLength(2);
+        expect(audit.rows.map(row => row.occurrence_id)).toEqual([
+          waiting.retry!.prepared.providerKey,
+          waiting.retry!.prepared.providerKey,
+        ]);
+        const lastAttempt = Math.max(...audit.rows.map(row => row.executed_at.getTime()));
+        expect(lastAttempt).toBeGreaterThanOrEqual(Date.parse(waiting.dueAt!));
+      } else {
+        expect(audit.rows).toHaveLength(1);
+        expect(audit.rows[0]).toMatchObject({ run_id: ref.runId, occurrence_id: completed.result });
+        expect(audit.rows[0].occurrence_id).not.toBe(events?.unrelated.occurrenceId);
+        if (eventDeadline) {
+          expect(audit.rows[0].executed_at.getTime()).toBeGreaterThanOrEqual(
+            Date.parse(waiting.dueAt!),
+          );
+        }
+      }
     } finally {
-      await pool.end();
-      await container?.stop();
-      await rm(directory, { recursive: true, force: true });
+      for (const { worker, exited } of workers) {
+        if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
+        await exited;
+      }
+      try {
+        const names = [tables.audit, tables.tasks.runs, ...Object.values(tables.events)];
+        await pool.query(
+          `DROP TABLE IF EXISTS ${names.map(name => `"${name}"`).join(', ')} CASCADE`,
+        );
+      } finally {
+        await pool.end();
+        await container?.stop();
+        await rm(directory, { recursive: true, force: true });
+      }
     }
-  }
-}, 120_000);
+  },
+  120_000,
+);

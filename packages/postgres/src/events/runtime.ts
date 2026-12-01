@@ -68,7 +68,7 @@ const deliveryFromRow = (row: Record<string, unknown>): EventDelivery => ({
   occurrence: occurrenceFromRow(row),
 });
 
-const inTransaction = async <T>(
+export const inTransaction = async <T>(
   pool: Pick<Pool, 'connect'>,
   work: (client: EventConnection) => Promise<T>,
 ) => {

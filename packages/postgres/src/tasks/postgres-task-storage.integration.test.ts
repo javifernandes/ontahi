@@ -28,6 +28,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createPostgresEventRuntime, createTaskWorkerEventRuntime } from '../events/runtime.js';
 import { createPostgresEventSchemaSql } from '../events/schema.js';
 
+import { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
 import { createPostgresTaskSchemaSql, resolveTaskObservationTableName } from './schema.js';
 import { createPostgresTaskWorker } from './worker.js';
@@ -306,6 +307,45 @@ describe('PostgreSQL Task Storage', () => {
     await expect(
       Effect.runPromise(store.claimTimer!(ref, 'second', newState)),
     ).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('discovers only due timer identities and recoverable continuations for registered Tasks', async () => {
+    const store = storage();
+    const taskId = 'Customer.timer-discovery';
+    const due = { taskId, runId: 'due' };
+    const future = { taskId, runId: 'future' };
+    const recovering = { taskId, runId: 'recovering' };
+    const foreign = { taskId, runId: 'foreign' };
+    const checkpoint = { version: 1 as const, state: { step: 'resume' } };
+    for (const ref of [due, future, recovering, foreign]) {
+      await Effect.runPromise(
+        store.create({
+          ...ref,
+          runtime: { name: ref === foreign ? 'vercel-workflow' : 'langgraph' },
+        }),
+      );
+      await Effect.runPromise(
+        store.update(ref, {
+          status: 'waiting',
+          checkpoint: {
+            ...checkpoint,
+            timer: { id: ref.runId, dueAtMs: ref === future ? 8_000_000_000_000 : 0 },
+          },
+        }),
+      );
+    }
+    await Effect.runPromise(
+      store.claimTimer!(recovering, 'recovering', {
+        ...checkpoint,
+        timerResume: true,
+      }),
+    );
+    await expect(
+      Effect.runPromise(store.listRunnableTimers!('langgraph', ['other'])),
+    ).resolves.toEqual([]);
+    const candidates = await Effect.runPromise(store.listRunnableTimers!('langgraph', [taskId]));
+    expect(candidates).toHaveLength(2);
+    expect(candidates).toEqual(expect.arrayContaining([{ ...due, timerId: 'due' }, recovering]));
   });
 
   it('resumes a durable timer with a second worker after the first shuts down', async () => {
@@ -967,6 +1007,86 @@ describe('PostgreSQL Task Storage', () => {
       await client.query('ROLLBACK').finally(() => client.release());
     }
     await expect(canAccept()).resolves.toBe(true);
+  });
+
+  it('waits for concurrent Event acceptance before resolving an elapsed deadline', async () => {
+    const store = storage();
+    const ref = { taskId: 'Customer.deadline-race', runId: 'run' };
+    await Effect.runPromise(
+      store.create({
+        ...ref,
+        runtime: {
+          name: 'langgraph',
+          executionLease: { token: 'owner', expiresAt: '2099-01-01T00:00:00.000Z' },
+        },
+      }),
+    );
+    await Effect.runPromise(
+      store.update(ref, {
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            id: 'ready',
+            kind: 'event',
+            eventId: 'CustomerReady',
+            eventVersion: 1,
+            createdAt: '2020-01-01T00:00:00.000Z',
+            timeoutAt: '2020-01-01T00:01:00.000Z',
+            onTimeout: 'continue',
+          },
+        },
+      }),
+    );
+    const source = await Effect.runPromise(store.loadSource(ref));
+    const poll = createPostgresTaskEventDeadlinePoller({
+      pool,
+      tables: taskTables,
+      events: eventTables,
+    });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const accepted = await createTaskWorkerEventRuntime(client, {
+        tables: eventTables,
+        now: () => new Date('2020-01-01T00:00:30.000Z'),
+      }).accept({ kind: 'event-emission', eventId: 'CustomerReady', eventVersion: 1, payload: {} });
+      const result = Effect.runPromise(poll(source));
+      try {
+        await vi.waitFor(
+          async () => {
+            const {
+              rows: [row],
+            } = await pool.query<{ blocked: boolean }>(
+              `
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'advisory'
+              AND $1 = ANY(pg_blocking_pids(pid))) AS blocked
+          `,
+              [
+                (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!
+                  .pid,
+              ],
+            );
+            expect(row?.blocked).toBe(true);
+          },
+          { timeout: 5000 },
+        );
+        await client.query('COMMIT');
+        await expect(result).resolves.toMatchObject({ status: 'running' });
+        await expect(Effect.runPromise(store.loadSource(ref))).resolves.toMatchObject({
+          checkpoint: {
+            timerResume: true,
+            eventOccurrence: { occurrenceId: accepted.occurrenceId },
+          },
+        });
+      } finally {
+        await client.query('ROLLBACK');
+        await result.catch(() => undefined);
+      }
+    } finally {
+      client.release();
+    }
   });
 
   it.each(['event', 'deadline'] as const)(
