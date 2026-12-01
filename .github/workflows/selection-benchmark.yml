@@ -1,0 +1,71 @@
+name: Test selection benchmark
+on:
+  push:
+    branches: [codex/test-selection-benchmark-374]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark (${{ matrix.node }}, ${{ matrix.scope }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20.19.0', '24']
+        scope: [selected, full]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ontahi
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d ontahi" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BASE: f5b8c95fc8d7edd7cfdd6c5a595ca48be46828c5
+      TARGET: faa2c3430959122f8d19e7f05142b1d329b4ea4c
+      ONTAHI_POSTGRES_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/ontahi
+      NODE_TARGET: ${{ matrix.node }}
+      SCOPE: ${{ matrix.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TARGET }}
+          fetch-depth: 0
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          version: 10.33.0
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @ontahi/runtime-langgraph rebuild better-sqlite3
+      - run: pnpm build:packages
+      - name: Run timed tests
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          package_script=test
+          if [[ "$NODE_TARGET" == 24 ]]; then
+            package_script=test:coverage
+          fi
+          if [[ "$SCOPE" == selected ]]; then
+            selection=$(node scripts/ci/test-selection.mjs "$BASE" "$TARGET")
+            echo "$selection"
+            jq -e '.mode == "affected" and .tests == ["@ontahi/example-todo-express", "@ontahi/runtime-vercel-workflows"]' <<< "$selection"
+          fi
+          start=$SECONDS
+          if [[ "$SCOPE" == selected ]]; then
+            pnpm --filter @ontahi/runtime-vercel-workflows run "$package_script"
+            pnpm --filter @ontahi/example-todo-express run test
+          else
+            pnpm run "$package_script:packages"
+            pnpm test:examples
+          fi
+          echo "TEST_SECONDS=$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
