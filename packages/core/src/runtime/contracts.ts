@@ -309,6 +309,8 @@ export type TaskExecutionCheckpoint = {
   response?: TaskInteractionResponse;
   eventWait?: TaskPendingEventWait;
   timer?: { dueAtMs: number; id?: string };
+  /** The timer was claimed, but its continuation has not yet checkpointed progress. */
+  timerResume?: true;
   eventOccurrence?: import('./server/events/types.js').EventOccurrence;
   eventResume?: TaskEventResume;
 };

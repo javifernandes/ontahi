@@ -212,6 +212,12 @@ export type TaskStorageEngine = {
     waitId: string,
     checkpoint: TaskExecutionCheckpoint,
   ): Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
+  readTimerClock?(): Effect.Effect<number, TaskFailure>;
+  /** Lists due timer waits and recoverable timer continuations for the registered Tasks. */
+  listRunnableTimers?(
+    runtimeName: string,
+    taskIds: readonly string[],
+  ): Effect.Effect<(TaskRunIdentity & { timerId?: string })[], TaskFailure>;
   /** Atomically consumes the exact pending timer and returns the run to running. */
   claimTimer?(
     ref: TaskRunIdentity,

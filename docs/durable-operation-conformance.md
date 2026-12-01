@@ -110,6 +110,22 @@ and the other exhausts the two-attempt budget, with two provider calls in each c
 
 ### LangGraph adapter baseline
 
+One-shot Task timers can be driven by a host worker calling `runTimersOnce()` with registered
+Task definitions and PostgreSQL Task Storage. PostgreSQL supplies due eligibility. The worker
+atomically claims the discovered timer identity and recovers from the persisted continuation
+under the LangGraph execution lease. The process proof kills the original worker, reopens the
+SQLite checkpointer, and completes the same run without reading or observing its runtime snapshot.
+
+The same polling entry point drives opt-in Event deadlines. In two additional restart cases
+the replacement worker polls after the deadline. A retained matching Event timestamped before
+the deadline resumes the saved continuation with the Event. When only a late occurrence is
+available, the same run resumes without an Event. Each continuation records one execution.
+
+The retry cases kill the worker after the backoff checkpoint commits. The replacement polls
+the timer and runs the second attempt with the original provider key and persisted budget.
+One case succeeds and the other exhausts the budget. The provider audit records exactly two
+calls in each case.
+
 The shared cases run the real LangGraph executor with independent runtime instances sharing
 one in-memory Task Storage and one LangGraph `MemorySaver`. The observation case exercises
 the projection shared by those instances. The existing SQLite test independently reopens

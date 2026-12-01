@@ -73,3 +73,22 @@ wait. Its retained occurrence stays available to other subscribers.
 For wiring and capability details, see the
 [Durable Operations guide](../../docs/developers/02-core-concepts/09-durable-operations.md) and
 [conformance matrix](../../docs/durable-operation-conformance.md).
+
+### Drive durable timers in a worker
+
+Use PostgreSQL Task Storage and apply the current Task schema. Create a LangGraph runtime with a
+persistent checkpointer, register the explicit Tasks, and call `runtime.runTimersOnce()`
+periodically from the worker host. A Task step parks a timer by returning
+`{ kind: 'timer', dueAt, state }` with a UTC ISO deadline and the continuation state.
+Each poll discovers due waits and unfinished timer continuations for those Tasks.
+The LangGraph execution lease coordinates the continuation across workers.
+
+A retained Event wait can opt into `onTimeout: 'continue'` with a `timeoutMs`. The same
+worker poll discovers these waits before their deadlines. A matching retained Event visible
+to the poll wins if its timestamp precedes the deadline, even if the worker polls late.
+The deadline wins ties and resumes the saved state without an Event. PostgreSQL supplies
+the deadline clock, and a LangGraph lease coordinates polling across workers.
+
+Provider-idempotent effects can return a retry outcome from `runAttempt`. Park that outcome
+as a timer and put its updated retry state in the continuation. The checkpoint keeps
+the original provider key and attempt budget across worker restarts.

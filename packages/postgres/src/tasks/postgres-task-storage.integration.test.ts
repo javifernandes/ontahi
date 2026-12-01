@@ -308,6 +308,45 @@ describe('PostgreSQL Task Storage', () => {
     ).resolves.toMatchObject({ status: 'running' });
   });
 
+  it('discovers only due timer identities and recoverable continuations for registered Tasks', async () => {
+    const store = storage();
+    const taskId = 'Customer.timer-discovery';
+    const due = { taskId, runId: 'due' };
+    const future = { taskId, runId: 'future' };
+    const recovering = { taskId, runId: 'recovering' };
+    const foreign = { taskId, runId: 'foreign' };
+    const checkpoint = { version: 1 as const, state: { step: 'resume' } };
+    for (const ref of [due, future, recovering, foreign]) {
+      await Effect.runPromise(
+        store.create({
+          ...ref,
+          runtime: { name: ref === foreign ? 'vercel-workflow' : 'langgraph' },
+        }),
+      );
+      await Effect.runPromise(
+        store.update(ref, {
+          status: 'waiting',
+          checkpoint: {
+            ...checkpoint,
+            timer: { id: ref.runId, dueAtMs: ref === future ? 8_000_000_000_000 : 0 },
+          },
+        }),
+      );
+    }
+    await Effect.runPromise(
+      store.claimTimer!(recovering, 'recovering', {
+        ...checkpoint,
+        timerResume: true,
+      }),
+    );
+    await expect(
+      Effect.runPromise(store.listRunnableTimers!('langgraph', ['other'])),
+    ).resolves.toEqual([]);
+    const candidates = await Effect.runPromise(store.listRunnableTimers!('langgraph', [taskId]));
+    expect(candidates).toHaveLength(2);
+    expect(candidates).toEqual(expect.arrayContaining([{ ...due, timerId: 'due' }, recovering]));
+  });
+
   it('resumes a durable timer with a second worker after the first shuts down', async () => {
     const {
       rows: [clock],

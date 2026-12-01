@@ -19,6 +19,7 @@ import { Effect, Stream } from 'effect';
 import type { Pool } from 'pg';
 
 import {
+  discoverableTaskTimerPredicate,
   resolvePostgresTaskTableName,
   resolveTaskObservationTableName,
   taskAdmissionIndexPredicate,
@@ -329,7 +330,48 @@ const createStorage = (
       return result.rows.map(fromRow);
     },
   });
-  return { ...storage, observeSnapshots };
+  const listRunnableTimers: NonNullable<typeof storage.listRunnableTimers> = (
+    runtimeName,
+    taskIds,
+  ) =>
+    Effect.tryPromise({
+      try: async () => {
+        const result = await pool.query<{
+          task_id: string;
+          run_id: string;
+          timer_id: string | null;
+        }>(
+          `SELECT task_id, run_id, checkpoint -> 'timer' ->> 'id' AS timer_id FROM ${table}
+           WHERE runtime ->> 'name' = $1 AND task_id = ANY($2::text[])
+             AND COALESCE((runtime -> 'executionLease' ->> 'expiresAt')::timestamptz <= statement_timestamp(), true)
+             AND ${discoverableTaskTimerPredicate}
+             AND (status = 'running' OR checkpoint -> 'eventWait' ->> 'onTimeout' = 'continue'
+                  OR (checkpoint -> 'timer' ->> 'dueAtMs')::bigint
+                  <= floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint)
+           ORDER BY updated_at, task_id, run_id`,
+          [runtimeName, taskIds],
+        );
+        return result.rows.map(row => ({
+          taskId: row.task_id,
+          runId: row.run_id,
+          ...(row.timer_id === null ? {} : { timerId: row.timer_id }),
+        }));
+      },
+      catch: toTaskFailure,
+    });
+
+  const readTimerClock = () =>
+    Effect.tryPromise({
+      try: async () => {
+        const {
+          rows: [clock],
+        } = await pool.query<{ current_time: Date }>('SELECT clock_timestamp() AS current_time');
+        return clock!.current_time.getTime();
+      },
+      catch: toTaskFailure,
+    });
+
+  return { ...storage, observeSnapshots, listRunnableTimers, readTimerClock };
 };
 
 export const createPostgresTaskStorage = (options: PostgresTaskStorageOptions) =>

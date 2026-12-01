@@ -22,11 +22,17 @@ export const createExecutionLease = (
   duration: number,
   threadIdOf: (ref: TaskRunIdentity) => string,
 ) => {
-  const claim = (ref: TaskRunIdentity) =>
+  const claim = (ref: TaskRunIdentity, eventWaitId?: string) =>
     Effect.gen(function* () {
       for (let attempt = 0; attempt < 8; attempt++) {
         const source = yield* storage.loadSource(ref);
-        if (source.status !== 'running' || !source.checkpoint || source.checkpoint.interaction) {
+        const expectedStatus = eventWaitId === undefined ? 'running' : 'waiting';
+        if (
+          source.status !== expectedStatus ||
+          !source.checkpoint ||
+          source.checkpoint.interaction ||
+          (eventWaitId !== undefined && source.checkpoint.eventWait?.id !== eventWaitId)
+        ) {
           return undefined;
         }
         if (!storage.updateIfStatus) return source;
@@ -40,7 +46,7 @@ export const createExecutionLease = (
         };
         const claimed = yield* storage.updateIfStatus(
           ref,
-          'running',
+          expectedStatus,
           { runtime, updatedAt: source.updatedAt },
           { runtime: source.runtime, leaseState: 'available' },
         );

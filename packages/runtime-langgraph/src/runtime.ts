@@ -156,7 +156,7 @@ const createLangGraphTaskRuntime = (
     createRunId: createConfiguredRunId = createRunId,
     onBackgroundError,
   }: LangGraphTaskExecutorOptions,
-): TaskRuntime => {
+): TaskRuntime & { runTimersOnce(): Effect.Effect<number, TaskFailure> } => {
   if (!Number.isSafeInteger(executionLeaseMs) || executionLeaseMs <= 0) {
     throw new RangeError('LangGraph execution lease must be a positive integer in milliseconds.');
   }
@@ -284,20 +284,43 @@ const createLangGraphTaskRuntime = (
     }
     const executionState = cloneJson(transition.state) as TaskExecutionState;
     if (transition.kind === 'timer') {
-      throw {
-        reason: 'task_timer_unavailable',
-        message: 'LangGraph does not support Task timers.',
-      } satisfies TaskFailure;
+      if (!storage.updateIfStatus || !storage.claimTimer || !storage.listRunnableTimers) {
+        throw {
+          reason: 'task_timer_unavailable',
+          message: 'LangGraph timers require Task Storage with timer discovery and atomic claims.',
+        } satisfies TaskFailure;
+      }
+      const dueAt = new Date(transition.dueAt);
+      if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt) {
+        throw invalidTaskDefinitionFailure(task.id, 'A Task timer requires a UTC ISO instant.', {
+          stepId: executionState.step,
+        });
+      }
+      await runTaskEffect(
+        updateOwned(ref, {
+          status: 'waiting',
+          checkpoint: {
+            version: 1,
+            state: executionState,
+            timer: { id: globalThis.crypto.randomUUID(), dueAtMs: dueAt.getTime() },
+          },
+        }),
+      );
+      return { done: true, eventOccurrence: null };
     }
     if (transition.kind === 'interaction') {
       await prepareInteraction(ref, executionState, transition.interaction);
       return { executionState, done: false };
     }
     if (transition.kind === 'event') {
-      if (transition.event.onTimeout === 'continue') {
+      if (
+        transition.event.onTimeout === 'continue' &&
+        (!storage.listRunnableTimers || !storage.readTimerClock || !storage.claimTimer)
+      ) {
         throw {
           reason: 'task_timer_unavailable',
-          message: 'LangGraph does not support Event timeout continuation.',
+          message:
+            'LangGraph Event deadlines require Task Storage with timer discovery and a clock.',
         } satisfies TaskFailure;
       }
       eventDelivery();
@@ -307,7 +330,14 @@ const createLangGraphTaskRuntime = (
           message: 'LangGraph Event waits require Task Storage with conditional writes.',
         } satisfies TaskFailure;
       }
-      const eventWait = materializeTaskEventWait(ref, transition.event, eventDeclarations);
+      const timerClock =
+        transition.event.onTimeout === 'continue' ? storage.readTimerClock?.() : undefined;
+      const eventWait = materializeTaskEventWait(
+        ref,
+        transition.event,
+        eventDeclarations,
+        timerClock ? await runTaskEffect(timerClock) : undefined,
+      );
       await runTaskEffect(
         updateOwned(ref, {
           status: 'waiting',
@@ -468,7 +498,8 @@ const createLangGraphTaskRuntime = (
 
   const invocationFor = async (graph: LangGraphRunnable, source: TaskRunSource, fresh: boolean) => {
     const config = graphConfig(source);
-    if (fresh || source.checkpoint?.eventOccurrence) return rebuildProviderThread(graph, source);
+    if (fresh || source.checkpoint?.eventOccurrence || source.checkpoint?.timerResume)
+      return rebuildProviderThread(graph, source);
 
     const graphState = await graph.getState(config);
     const providerMatches = providerStateMatches(graphState, source);
@@ -602,10 +633,83 @@ const createLangGraphTaskRuntime = (
     return launch(source, task, host.createExecutionContext?.(source));
   };
 
+  const pollDeadlineEvent = (source: TaskRunSource, waitId: string) =>
+    Effect.gen(function* () {
+      const { events } = host;
+      const { readTimerClock } = storage;
+      if (!events || !readTimerClock) return;
+      const claimed = yield* lease.claim(source, waitId);
+      if (!claimed) return;
+      const snapshot = yield* Effect.tryPromise({
+        try: () =>
+          pollTaskEventWait(
+            {
+              ...storage,
+              claimEvent: (ref, id, checkpoint) =>
+                storage.claimEvent(ref, id, { ...checkpoint, timerResume: true }),
+            },
+            claimed,
+            events.runtime,
+            () => runTaskEffect(readTimerClock.call(storage)),
+          ),
+        catch: toTaskFailure,
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            if (!claimed.runtime?.executionLease) return;
+            const { executionLease: _released, ...runtime } = claimed.runtime;
+            yield* lease
+              .update(claimed, claimed.runtime, { runtime }, true)
+              .pipe(Effect.catchAll(error => Effect.sync(() => onBackgroundError?.(error))));
+          }),
+        ),
+      );
+      if (snapshot) yield* projection.publish(snapshot);
+    });
+
+  const runTimersOnce = () =>
+    Effect.gen(function* () {
+      if (!storage.listRunnableTimers || !storage.claimTimer || !storage.updateIfStatus) {
+        return yield* Effect.fail({
+          reason: 'task_timer_unavailable',
+          message: 'LangGraph timers require Task Storage with timer discovery and atomic claims.',
+        } satisfies TaskFailure);
+      }
+      let launched = 0;
+      const candidates = yield* storage.listRunnableTimers('langgraph', [...tasks.keys()]);
+      for (const { taskId, runId, timerId } of candidates) {
+        const ref = { taskId, runId };
+        let source = yield* storage.loadSource(ref);
+        if (source.runtime?.name !== 'langgraph') continue;
+        if (source.status === 'waiting' && timerId && source.checkpoint?.timer?.id === timerId) {
+          const claimed = yield* storage.claimTimer(ref, source.checkpoint.timer.id, {
+            version: 1,
+            state: source.checkpoint.state,
+            timerResume: true,
+          });
+          if (!claimed) continue;
+          yield* projection.publish(claimed);
+          source = yield* storage.loadSource(ref);
+        }
+        const eventWait = source.checkpoint?.eventWait;
+        if (source.status === 'waiting' && eventWait?.onTimeout === 'continue') {
+          yield* pollDeadlineEvent(source, eventWait.id);
+          source = yield* storage.loadSource(ref);
+        }
+        if (source.checkpoint?.timerResume && recover(source)) launched++;
+      }
+      return launched;
+    });
+
   const refresh = (ref: TaskRunIdentity) =>
     Effect.gen(function* () {
       let source = yield* storage.loadSource(ref);
-      if (source.status === 'waiting' && source.checkpoint?.eventWait && host.events) {
+      if (
+        source.status === 'waiting' &&
+        source.checkpoint?.eventWait &&
+        source.checkpoint.eventWait.onTimeout !== 'continue' &&
+        host.events
+      ) {
         const waiting = source;
         const snapshot = yield* Effect.tryPromise({
           try: () => pollTaskEventWait(storage, waiting, host.events?.runtime),
@@ -628,7 +732,8 @@ const createLangGraphTaskRuntime = (
     return snapshot ? publish(snapshot) : runTaskEffect(storage.getSnapshot(source));
   };
 
-  const runtime: TaskRuntime = {
+  const runtime = {
+    runTimersOnce,
     supportsAtomicAdmission: storage.admit !== undefined,
     ...(storage.updateIfStatus && {
       cancel: (ref: TaskRunIdentity) =>
@@ -878,16 +983,16 @@ const createLangGraphTaskRuntime = (
           );
         }),
       ),
-  };
+  } satisfies TaskRuntime & { runTimersOnce: typeof runTimersOnce };
 
   return runtime;
 };
 
-export const createLangGraphTaskExecutor = (
-  options: LangGraphTaskExecutorOptions = {},
-): TaskExecutor => ({
-  createRuntime: (storage, host = {}) => createLangGraphTaskRuntime(storage, host, options),
-});
+export const createLangGraphTaskExecutor = (options: LangGraphTaskExecutorOptions = {}) =>
+  ({
+    createRuntime: (storage: TaskStorage, host: TaskRuntimeHostOptions = {}) =>
+      createLangGraphTaskRuntime(storage, host, options),
+  }) satisfies TaskExecutor;
 
 export const langGraphTasks = ({
   storage = createInMemoryTaskStorage(),
