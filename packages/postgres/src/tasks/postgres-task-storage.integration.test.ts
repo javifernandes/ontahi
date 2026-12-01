@@ -28,9 +28,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createPostgresEventRuntime, createTaskWorkerEventRuntime } from '../events/runtime.js';
 import { createPostgresEventSchemaSql } from '../events/schema.js';
 
+import { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
 import { createPostgresTaskSchemaSql, resolveTaskObservationTableName } from './schema.js';
-import { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
 import { createPostgresTaskWorker } from './worker.js';
 
 const taskTables = { runs: 'ontahi_task_storage_test_runs' } as const;
