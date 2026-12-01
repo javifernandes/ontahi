@@ -92,6 +92,9 @@ export type LangGraphTaskExecutorOptions = InProcessTaskExecutorOptions & {
   checkpointer?: BaseCheckpointSaver;
   /** Time a worker can go without renewing its lease before another worker may recover the run. */
   executionLeaseMs?: number;
+  pollEventDeadline?: (
+    source: TaskRunSource,
+  ) => Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
 };
 
 export type LangGraphTasksOptions = LangGraphTaskExecutorOptions &
@@ -152,6 +155,7 @@ const createLangGraphTaskRuntime = (
   {
     checkpointer = new MemorySaver(),
     executionLeaseMs = 60_000,
+    pollEventDeadline,
     sleep = milliseconds => new Promise<void>(resolve => setTimeout(resolve, milliseconds)),
     createRunId: createConfiguredRunId = createRunId,
     onBackgroundError,
@@ -315,12 +319,15 @@ const createLangGraphTaskRuntime = (
     if (transition.kind === 'event') {
       if (
         transition.event.onTimeout === 'continue' &&
-        (!storage.listRunnableTimers || !storage.readTimerClock || !storage.claimTimer)
+        (!storage.listRunnableTimers ||
+          !storage.readTimerClock ||
+          !storage.claimTimer ||
+          !pollEventDeadline)
       ) {
         throw {
           reason: 'task_timer_unavailable',
           message:
-            'LangGraph Event deadlines require Task Storage with timer discovery and a clock.',
+            'LangGraph Event deadlines require Task Storage with timer discovery, a clock, and an atomic Event deadline poller.',
         } satisfies TaskFailure;
       }
       eventDelivery();
@@ -635,25 +642,10 @@ const createLangGraphTaskRuntime = (
 
   const pollDeadlineEvent = (source: TaskRunSource, waitId: string) =>
     Effect.gen(function* () {
-      const { events } = host;
-      const { readTimerClock } = storage;
-      if (!events || !readTimerClock) return;
+      if (!pollEventDeadline) return;
       const claimed = yield* lease.claim(source, waitId);
       if (!claimed) return;
-      const snapshot = yield* Effect.tryPromise({
-        try: () =>
-          pollTaskEventWait(
-            {
-              ...storage,
-              claimEvent: (ref, id, checkpoint) =>
-                storage.claimEvent(ref, id, { ...checkpoint, timerResume: true }),
-            },
-            claimed,
-            events.runtime,
-            () => runTaskEffect(readTimerClock.call(storage)),
-          ),
-        catch: toTaskFailure,
-      }).pipe(
+      const snapshot = yield* pollEventDeadline(claimed).pipe(
         Effect.ensuring(
           Effect.gen(function* () {
             if (!claimed.runtime?.executionLease) return;

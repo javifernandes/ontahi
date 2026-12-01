@@ -83,7 +83,9 @@ periodically from the worker host. A Task step parks a timer by returning
 Each poll discovers due waits and unfinished timer continuations for those Tasks.
 The LangGraph execution lease coordinates the continuation across workers.
 
-A retained Event wait can opt into `onTimeout: 'continue'` with a `timeoutMs`. The same
+For Event deadlines, pass `createPostgresTaskEventDeadlinePoller({ pool, tables, events })`
+as the executor's `pollEventDeadline` option. Use the same Task and Event tables as the
+configured storage and Event runtime. A retained Event wait can opt into `onTimeout: 'continue'` with a `timeoutMs`. The same
 worker poll discovers these waits before their deadlines. A matching retained Event visible
 to the poll wins if its timestamp precedes the deadline, even if the worker polls late.
 The deadline wins ties and resumes the saved state without an Event. PostgreSQL supplies

@@ -30,6 +30,7 @@ import { createPostgresEventSchemaSql } from '../events/schema.js';
 
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
 import { createPostgresTaskSchemaSql, resolveTaskObservationTableName } from './schema.js';
+import { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
 import { createPostgresTaskWorker } from './worker.js';
 
 const taskTables = { runs: 'ontahi_task_storage_test_runs' } as const;
@@ -1006,6 +1007,86 @@ describe('PostgreSQL Task Storage', () => {
       await client.query('ROLLBACK').finally(() => client.release());
     }
     await expect(canAccept()).resolves.toBe(true);
+  });
+
+  it('waits for concurrent Event acceptance before resolving an elapsed deadline', async () => {
+    const store = storage();
+    const ref = { taskId: 'Customer.deadline-race', runId: 'run' };
+    await Effect.runPromise(
+      store.create({
+        ...ref,
+        runtime: {
+          name: 'langgraph',
+          executionLease: { token: 'owner', expiresAt: '2099-01-01T00:00:00.000Z' },
+        },
+      }),
+    );
+    await Effect.runPromise(
+      store.update(ref, {
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            id: 'ready',
+            kind: 'event',
+            eventId: 'CustomerReady',
+            eventVersion: 1,
+            createdAt: '2020-01-01T00:00:00.000Z',
+            timeoutAt: '2020-01-01T00:01:00.000Z',
+            onTimeout: 'continue',
+          },
+        },
+      }),
+    );
+    const source = await Effect.runPromise(store.loadSource(ref));
+    const poll = createPostgresTaskEventDeadlinePoller({
+      pool,
+      tables: taskTables,
+      events: eventTables,
+    });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const accepted = await createTaskWorkerEventRuntime(client, {
+        tables: eventTables,
+        now: () => new Date('2020-01-01T00:00:30.000Z'),
+      }).accept({ kind: 'event-emission', eventId: 'CustomerReady', eventVersion: 1, payload: {} });
+      const result = Effect.runPromise(poll(source));
+      try {
+        await vi.waitFor(
+          async () => {
+            const {
+              rows: [row],
+            } = await pool.query<{ blocked: boolean }>(
+              `
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'advisory'
+              AND $1 = ANY(pg_blocking_pids(pid))) AS blocked
+          `,
+              [
+                (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!
+                  .pid,
+              ],
+            );
+            expect(row?.blocked).toBe(true);
+          },
+          { timeout: 5000 },
+        );
+        await client.query('COMMIT');
+        await expect(result).resolves.toMatchObject({ status: 'running' });
+        await expect(Effect.runPromise(store.loadSource(ref))).resolves.toMatchObject({
+          checkpoint: {
+            timerResume: true,
+            eventOccurrence: { occurrenceId: accepted.occurrenceId },
+          },
+        });
+      } finally {
+        await client.query('ROLLBACK');
+        await result.catch(() => undefined);
+      }
+    } finally {
+      client.release();
+    }
   });
 
   it.each(['event', 'deadline'] as const)(

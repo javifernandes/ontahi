@@ -9,7 +9,10 @@ import {
   defineTaskExecution,
 } from '@ontahi/core/runtime/server/tasks';
 import { createPostgresEventRuntime } from '@ontahi/postgres/events';
-import { createPostgresTaskStorage } from '@ontahi/postgres/tasks';
+import {
+  createPostgresTaskEventDeadlinePoller,
+  createPostgresTaskStorage,
+} from '@ontahi/postgres/tasks';
 import { Effect } from 'effect';
 import { Pool } from 'pg';
 
@@ -133,7 +136,14 @@ const task = defineTask({
   }),
   run: () => Effect.dieMessage('Explicit execution required'),
 });
-const runtime = createLangGraphTaskExecutor({ checkpointer: saver }).createRuntime(storage, {
+const runtime = createLangGraphTaskExecutor({
+  checkpointer: saver,
+  pollEventDeadline: createPostgresTaskEventDeadlinePoller({
+    pool,
+    tables: tables.tasks,
+    events: tables.events,
+  }),
+}).createRuntime(storage, {
   events: { runtime: events, declarations: [ready] },
 });
 runtime.register(task);

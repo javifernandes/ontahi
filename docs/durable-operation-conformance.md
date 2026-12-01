@@ -119,7 +119,7 @@ SQLite checkpointer, and completes the same run without reading or observing its
 The same polling entry point drives opt-in Event deadlines. In two additional restart cases
 the replacement worker polls after the deadline. A retained matching Event timestamped before
 the deadline resumes the saved continuation with the Event. When only a late occurrence is
-available, the same run resumes without an Event. Each continuation records one execution.
+available, the same run resumes without an Event. Each continuation records one execution. The PostgreSQL deadline poller shares the Event writer lock with ingestion until the Task transition commits.
 
 The retry cases kill the worker after the backoff checkpoint commits. The replacement polls
 the timer and runs the second attempt with the original provider key and persisted budget.
