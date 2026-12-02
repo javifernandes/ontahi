@@ -266,19 +266,61 @@ const PullRequest = entity({
 });
 ```
 
-For an external collection, `replicated.source` can instead describe a provider adapter with
-a collection ID, an Observer, and a row projection. Use `createReplicatedEntitySourceRunner`
-from `@ontahi/core/runtime/server` with the Entity declaration, the source instance, and the
-active Entity storage. It bootstraps a missing replica and resumes existing replicas from their
-accepted frontier. Use an explicit storage override for an adapter without replica persistence.
+### Connect an external collection
 
-For derived rows, use `replicated: { from: () => [PullRequest, Plan], derive }`. The declared
-dependencies select the observed revisions used to invalidate the checkpoint. Within a
-publication group, Ontahí orders writes with dependencies first and removals with dependents
-first.
+Atlas declares its GitHub source and its derived evidence relationship like this (abridged):
 
-The application observes its sources, provides the accepted input and deletion coverage, and
-opens a guarded Data Graph transaction. Inside it, `prepareReplicatedEntityPublication` from
+```ts
+const PullRequest = entity({
+  name: 'PullRequest',
+  fields: pullRequestFields,
+  replicated: { source: githubPullRequests({ repository }) },
+});
+
+const EvidenceBinding = entity({
+  name: 'EvidenceBinding',
+  fields: evidenceBindingFields,
+  replicated: {
+    from: () => [PullRequest, Plan],
+    derive: deriveEvidenceBindings,
+  },
+});
+```
+
+Here `githubPullRequests` is an application adapter. Its `collection(context)` returns a stable
+collection ID and an observer. The observer implements `observe(acceptedFrontier, mode)` and
+reports puts and removals, the target frontier, completeness, fetched count, and diagnostics.
+The adapter also defines `project(records)` to map accepted records to Entity rows. Atlas owns
+GitHub pagination, cursor semantics, and normalization.
+
+Call the source runner from the application's job, webhook, or watcher:
+
+```ts
+import { createReplicatedEntitySourceRunner } from '@ontahi/core/runtime/server';
+
+const runner = createReplicatedEntitySourceRunner(PullRequest, context, { activeStorage });
+const result = await runner.run();
+
+if (result.status === 'accepted' && result.snapshot) {
+  const records = result.snapshot.records.map(({ record }) => record);
+  // Use records as observed input when preparing publication.
+}
+```
+
+The runner bootstraps a missing replica and resumes from the accepted frontier on later calls.
+Pass `'validation'` to check for divergence without changing accepted state or `'repair'` to
+request a complete replacement. Acceptance stores the frontier and internal records together
+through the active Entity storage. An explicit `storage` override supports custom replica storage.
+
+### Reconcile and publish Entity rows
+
+The application decides when to reconcile and supplies the inputs to `derive`. Use the
+dependencies in `replicated.from` to compare their observed revisions with the materialization
+checkpoint. A Plan rename can invalidate Evidence Bindings even when the GitHub frontier stays
+the same. Within a publication group, Ontahí orders writes with dependencies first and removals
+with dependents first.
+
+The application provides the accepted input and deletion coverage and opens a guarded Data Graph transaction. Inside it, `prepareReplicatedEntityPublication` from
 `@ontahi/core/runtime/server` compares the declared rows with the current rows.
 `orderReplicatedEntityPublications` orders the prepared batches before the application runs them.
 Publication uses ordinary Entity Mutation Commands. Reactions run after the transaction commits,
