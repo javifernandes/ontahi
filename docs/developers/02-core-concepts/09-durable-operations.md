@@ -142,9 +142,9 @@ identity:
 
 The response is a versioned `snapshot` containing queued, running, waiting, completed, failed, or
 cancelled state plus progress, a pending Interaction, result, or error when present. `waiting`
-means execution has checkpointed either an Interaction or an Event wait. Inspect
-`snapshot.waitingOn` to distinguish them. An authorized Interaction response or a matching
-retained Event must claim that checkpoint before the run returns to `running`. Progress, Interaction, and result are snapshot states, not commands.
+means execution has checkpointed an Interaction, Event wait, or timer. Inspect
+`snapshot.waitingOn` to see what the run is waiting for. An authorized response, matching
+retained Event, or eligible deadline can claim the checkpoint and let the run continue.
 Repeating `inspect` is the portable polling primitive.
 
 The React boundary is one Runtime Transport observer. `useDurableOperation` consumes its
@@ -238,30 +238,60 @@ shows how to project a domain Operation into a worker Task definition.
 
 ### LangGraph
 
-Use persistent Task Storage and provide a LangGraph checkpointer. This configuration pairs the
-same PostgreSQL Tasks and Events with the SQLite saver used by the restart test.
+Use persistent Task Storage and a LangGraph checkpointer. The restart tests pair PostgreSQL
+Tasks and Events with a file-backed SQLite saver. Keep the runtime instance so the worker can
+poll it:
 
 ```ts
+import { setTimeout as delay } from 'node:timers/promises';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
-import { langGraphTasks } from '@ontahi/runtime-langgraph';
+import { ontahi } from '@ontahi/core/runtime/server';
+import { createPostgresTaskEventDeadlinePoller } from '@ontahi/postgres/tasks';
+import { createLangGraphTaskExecutor } from '@ontahi/runtime-langgraph';
+import { Effect } from 'effect';
 
-const tasks = langGraphTasks({
-  storage: taskStorage,
-  createExecutionContext,
+const runtime = createLangGraphTaskExecutor({
   checkpointer: SqliteSaver.fromConnString(sqlitePath),
+  pollEventDeadline: createPostgresTaskEventDeadlinePoller({ pool }),
+}).createRuntime(taskStorage, {
+  createExecutionContext,
   events: { runtime: eventRuntime, declarations },
 });
 
-const application = ontahi({ storage, entities, tasks, eventRuntime, events: declarations });
+const application = ontahi({
+  storage,
+  entities,
+  tasks: { runtime },
+  eventRuntime,
+  events: declarations,
+});
+
+// In the worker host, register the projected Task definitions before polling.
+for (const task of taskDefinitions) runtime.register(task);
+
+while (!signal.aborted) {
+  await Effect.runPromise(runtime.runTimersOnce());
+  if (!signal.aborted) {
+    await delay(1_000, undefined, { signal }).catch(error => {
+      if (!signal.aborted || error.name !== 'AbortError') throw error;
+    });
+  }
+}
 ```
 
-Each replacement host opens the same persisted Task state and checkpointer. Supply
-`createExecutionContext` if resumed steps read server context resources. The factory rehydrates
-those resources from the Task source in the replacement host. Task Storage with
-conditional writes enables lease renewal, takeover, cancellation, and Event waits.
-Snapshot reads and active observation drive Event polling. Schedule those reads in a host
-that needs to advance waits while nobody is observing a run. `MemorySaver` is suitable for
-process-local development. See the [LangGraph adapter README](../../../packages/runtime-langgraph/README.md).
+Run one awaited loop per worker, with `signal` supplied by its shutdown handler. Each poll claims
+eligible work and can launch continuations in the background. The execution lease coordinates
+competing workers. The example lets poll failures reach the host supervisor. On shutdown, wait
+for the loop to exit before releasing the poller's resources. Interrupted continuations can
+recover under the lease rules.
+
+Give replacement workers access to the same persisted Task state and checkpointer, and use
+`createExecutionContext` to rebuild any server resources used by steps. If you use custom
+table names, pass the same Task and Event table options to the deadline poller as to their
+respective runtime constructors. The poller is required for Event waits with
+`onTimeout: 'continue'`. The loop drives timers, retry backoff, and those Event waits without
+client observation. For retained Event waits without a deadline, schedule snapshot reads or
+keep an active observer. See the [LangGraph adapter README](../../../packages/runtime-langgraph/README.md).
 
 ### Vercel Workflow
 
@@ -311,6 +341,61 @@ and conditional Task Storage, use the configured Task runtime's `cancel(ref)`. U
 in your host before exposing either action. Cancellation fences later Task writes. An external
 request already sent can still commit and may need reconciliation.
 
+## Resume after a timer
+
+In an explicit `durable.execution` step, return a timer transition with an absolute ISO deadline
+and the JSON-safe state for the next step. The recipes use `Effect` from `effect` inside the
+execution's `steps` map. This step sets the deadline 30 seconds from the host clock:
+
+```ts
+run: ({ state }) =>
+  Effect.succeed({
+    kind: 'timer',
+    dueAt: new Date(Date.now() + 30_000).toISOString(),
+    state: { ...state, step: 'refresh' },
+  }),
+```
+
+Register `refresh` in the same execution. The checkpoint keeps both the deadline and the
+continuation. The PostgreSQL worker discovers due timers in its polling loop, Vercel Workflow
+uses its native sleep, and LangGraph uses the worker loop above. A due time is the earliest
+eligible time. Dispatch can happen later. Recurring schedules would start a new run per
+occurrence.
+
+## Resume on an Event or a deadline
+
+Use a retained Event Runtime. Here `customerReady` is a registered Event declaration and
+`customerRef` is in the Task input. The continuation receives the matched occurrence in
+`event`, or `undefined` when the deadline wins:
+
+```ts
+waitForCustomer: {
+  run: ({ input, state }) =>
+    Effect.succeed({
+      kind: 'event',
+      state: { ...state, step: 'finish' },
+      event: {
+        id: 'customer-ready',
+        declaration: customerReady,
+        correlation: { customerRef: input.customerRef },
+        timeoutMs: 60_000,
+        onTimeout: 'continue',
+      },
+    }),
+},
+finish: {
+  run: ({ event }) =>
+    Effect.succeed({
+      kind: 'complete',
+      result: event ? { outcome: 'ready' } : { outcome: 'timed-out' },
+    }),
+},
+```
+
+A matching retained Event visible to the delivery poll wins if its timestamp is strictly before
+the deadline. The deadline wins ties. Both paths compete for the same checkpoint, so a duplicate
+or later Event cannot resume it again. LangGraph needs the deadline poller shown above.
+
 ## Admit a run and protect its external effects
 
 A durable Operation can set `idempotency.policy` to `reuse-running` or `skip-if-completed`
@@ -336,6 +421,54 @@ for the same key and input. If the window expires, the Task retains the checkpoi
 an ambiguous outcome for reconciliation. The effect declaration covers that capability's calls.
 List the helper's `metadata` in `durable.externalEffects` to expose that declared contract in
 reflection. Coverage of other effects in arbitrary TypeScript remains unverified.
+
+### Retry a provider-idempotent effect with backoff
+
+Use `prepareRetry` in the first step and `runAttempt` in the next. Here `createCustomer` is a
+`defineIdempotentTaskEffect` whose `execute` sends the supplied key to the provider, and whose
+`isDefinitiveFailure` recognizes `provider_rejected_before_write` only when the provider
+establishes that no write occurred. Use a supported idempotency window long enough for the
+configured backoff.
+
+```ts
+prepareCustomer: {
+  run: ({ context, input, state }) =>
+    Effect.succeed({
+      kind: 'continue',
+      state: {
+        ...state,
+        step: 'attemptCustomer',
+        retry: createCustomer.prepareRetry(context, 'create-customer', input, {
+          maxAttempts: 3,
+          when: ['provider_rejected_before_write'],
+          backoff: { kind: 'exponential', initialMs: 1_000, maxMs: 8_000 },
+        }),
+      },
+    }),
+},
+attemptCustomer: {
+  run: ({ state }) =>
+    createCustomer.runAttempt(state.retry).pipe(
+      Effect.map(attempt =>
+        attempt.kind === 'success'
+          ? { kind: 'complete', result: attempt.result }
+          : {
+              kind: 'timer',
+              dueAt: attempt.dueAt,
+              state: { ...state, retry: attempt.retry },
+            },
+      ),
+    ),
+},
+```
+
+The initial step is `prepareCustomer`. Give each logical use its own stable occurrence
+identity if the operation can create more than one customer. Keep `attemptCustomer` as the
+step in the timer's state. The timer checkpoint stores the next logical attempt, the original provider key and
+input, and the retry budget together. `maxAttempts` includes the first attempt. Exhaustion
+fails the run. An ambiguous outcome, such as a lost response, propagates for reconciliation
+without scheduling another logical attempt. A crash before recording an attempt's outcome can
+replay the same logical attempt with the same provider key.
 
 ### Reconcile by external reference
 
