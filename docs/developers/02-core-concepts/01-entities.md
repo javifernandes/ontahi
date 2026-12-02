@@ -355,7 +355,17 @@ attempt. A provider can use an async iterable to consume pages internally and st
 boundary. The provider still determines whether the pages prove coverage and what frontier
 the observation can advance to.
 
-Call the source runner from the application's job, webhook, or watcher:
+### Run one observation and acceptance attempt
+
+A job, webhook handler, or watcher in the application decides when to reconcile and calls
+`run()`. Creating the runner binds one collection to its observer and storage. It starts no
+background work. Each call loads the accepted frontier, calls `observe` on demand, and attempts
+to accept the result before returning.
+
+Create a runner for each collection you want to reconcile, such as one per GitHub repository.
+A single job can invoke several runners. You can reuse a runner or create it on each invocation.
+The same collection ID and storage resume the same replica across invocations and restarts.
+Derived Entities such as Evidence Binding use the accepted inputs during publication.
 
 ```ts
 import { createReplicatedEntitySourceRunner } from '@ontahi/core/runtime/server';
@@ -379,13 +389,15 @@ through the active Entity storage. An explicit `storage` override supports custo
 The application decides when to reconcile and supplies the inputs to `derive`. Use the
 dependencies in `replicated.from` to compare their observed revisions with the materialization
 checkpoint. A Plan rename can invalidate Evidence Bindings even when the GitHub frontier stays
-the same. Within a publication group, Ontahí orders writes with dependencies first and removals
-with dependents first.
+the same.
 
 The application provides the accepted input and deletion coverage and opens a guarded Data Graph
 transaction. Inside it, `prepareReplicatedEntityPublication` from
 `@ontahi/core/runtime/server` compares the declared rows with the current rows.
-`orderReplicatedEntityPublications` orders the prepared batches before the application runs them.
+`orderReplicatedEntityPublications` returns the prepared batches with dependencies before
+dependents. Run removals in reverse order, then run writes in the returned order. For example,
+remove Evidence Bindings before removing their Pull Requests, and write Pull Requests before
+writing the bindings that reference them.
 Publication uses ordinary Entity Mutation Commands. Reactions run after the transaction commits,
 and an identical replay produces no mutation. A nullable field omitted by the candidate is
 cleared with `null`. Omitting a stored non-nullable value rejects the publication.
