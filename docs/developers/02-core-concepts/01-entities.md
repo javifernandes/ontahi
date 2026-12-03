@@ -266,21 +266,138 @@ const PullRequest = entity({
 });
 ```
 
-For an external collection, `replicated.source` can instead describe a provider adapter with
-a collection ID, an Observer, and a row projection. Use `createReplicatedEntitySourceRunner`
-from `@ontahi/core/runtime/server` with the Entity declaration, the source instance, and the
-active Entity storage. It bootstraps a missing replica and resumes existing replicas from their
-accepted frontier. Use an explicit storage override for an adapter without replica persistence.
+### Connect an external collection
 
-For derived rows, use `replicated: { from: () => [PullRequest, Plan], derive }`. The declared
-dependencies select the observed revisions used to invalidate the checkpoint. Within a
-publication group, Ontahí orders writes with dependencies first and removals with dependents
-first.
+Pass a `ReplicatedEntityCollectionSource` to `replicated.source`. It has two functions:
 
-The application observes its sources, provides the accepted input and deletion coverage, and
-opens a guarded Data Graph transaction. Inside it, `prepareReplicatedEntityPublication` from
+- `collection(context)` returns a stable collection ID and an observer for the source instance.
+- `project(records)` maps accepted source records to the rows the Entity should publish.
+
+Here is a source for a remote settings document that always exists and has one stable record.
+`readSettings` is the app's client function and returns the document and its version.
+
+```ts
+import type { ReplicatedEntityCollectionSource } from '@ontahi/core/runtime/server';
+
+type Settings = { display_name: string };
+type SettingsRow = { id: string; displayName: string };
+type SettingsContext = {
+  accountId: string;
+  readSettings: () => Promise<{ version: string; settings: Settings }>;
+};
+
+const settingsSource: ReplicatedEntityCollectionSource<
+  SettingsContext,
+  Settings,
+  string,
+  SettingsRow
+> = {
+  collection: ({ accountId, readSettings }) => ({
+    collectionId: 'settings/' + accountId,
+    observer: {
+      async observe(acceptedFrontier, mode) {
+        const { version, settings } = await readSettings();
+        const unchanged = mode === 'incremental' && version === acceptedFrontier;
+
+        return {
+          changes: unchanged ? [] : [{ kind: 'put', id: 'settings', record: settings }],
+          targetFrontier: version,
+          completeness: unchanged ? 'candidate' : 'complete',
+          fetched: 1,
+          diagnostics: [],
+        };
+      },
+    },
+  }),
+  project: records =>
+    records.map(record => ({
+      id: 'settings',
+      displayName: record.display_name,
+    })),
+};
+
+const RemoteSettings = entity({
+  name: 'RemoteSettings',
+  fields: { id: field.id(), displayName: field.string() },
+  replicated: { source: settingsSource },
+});
+```
+
+The observer reads one document and uses its version as the frontier. An unchanged incremental
+run returns no changes. Bootstrap, validation, and repair return the complete observation.
+For a collection that can lose records, return explicit `remove` changes for confirmed deletions
+during incremental observation. If the read fails, let it reject so the runner preserves the
+accepted replica.
+
+Atlas declares its GitHub source and its derived evidence relationship like this (abridged):
+
+```ts
+const PullRequest = entity({
+  name: 'PullRequest',
+  fields: pullRequestFields,
+  replicated: { source: githubPullRequests({ repository }) },
+});
+
+const EvidenceBinding = entity({
+  name: 'EvidenceBinding',
+  fields: evidenceBindingFields,
+  replicated: {
+    from: () => [PullRequest, Plan],
+    derive: deriveEvidenceBindings,
+  },
+});
+```
+
+Here `githubPullRequests({ repository })` returns the same kind of object. The repository
+selector resolves the source instance from the host context. The adapter owns GitHub pagination,
+`updated_at` semantics, and normalization. The observer hands the runner one observation per
+attempt. A provider can use an async iterable to consume pages internally and stop at a proven
+boundary. The provider still determines whether the pages prove coverage and what frontier
+the observation can advance to.
+
+### Run one observation and acceptance attempt
+
+A job, webhook handler, or watcher in the application decides when to reconcile and calls
+`run()`. Creating the runner binds one collection to its observer and storage. It starts no
+background work. Each call loads the accepted frontier, calls `observe` on demand, and attempts
+to accept the result before returning.
+
+Create a runner for each collection you want to reconcile, such as one per GitHub repository.
+A single job can invoke several runners. You can reuse a runner or create it on each invocation.
+The same collection ID and storage resume the same replica across invocations and restarts.
+Derived Entities such as Evidence Binding use the accepted inputs during publication.
+
+```ts
+import { createReplicatedEntitySourceRunner } from '@ontahi/core/runtime/server';
+
+const runner = createReplicatedEntitySourceRunner(PullRequest, context, { activeStorage });
+const result = await runner.run();
+
+if (result.status === 'accepted' && result.snapshot) {
+  const records = result.snapshot.records.map(({ record }) => record);
+  // Use records as observed input when preparing publication.
+}
+```
+
+The runner bootstraps a missing replica and resumes from the accepted frontier on later calls.
+Pass `'validation'` to check for divergence without changing accepted state or `'repair'` to
+request a complete replacement. Acceptance stores the frontier and internal records together
+through the active Entity storage. An explicit `storage` override supports custom replica storage.
+
+### Reconcile and publish Entity rows
+
+The application decides when to reconcile and supplies the inputs to `derive`. Use the
+dependencies in `replicated.from` to compare their observed revisions with the materialization
+checkpoint. A Plan rename can invalidate Evidence Bindings even when the GitHub frontier stays
+the same.
+
+The application provides the accepted input and deletion coverage and opens a guarded Data Graph
+transaction. Inside it, `prepareReplicatedEntityPublication` from
 `@ontahi/core/runtime/server` compares the declared rows with the current rows.
-`orderReplicatedEntityPublications` orders the prepared batches before the application runs them.
+`orderReplicatedEntityPublications` returns the prepared batches with dependencies before
+dependents. Run removals in reverse order, then run writes in the returned order. For example,
+remove Evidence Bindings before removing their Pull Requests, and write Pull Requests before
+writing the bindings that reference them.
 Publication uses ordinary Entity Mutation Commands. Reactions run after the transaction commits,
 and an identical replay produces no mutation. A nullable field omitted by the candidate is
 cleared with `null`. Omitting a stored non-nullable value rejects the publication.

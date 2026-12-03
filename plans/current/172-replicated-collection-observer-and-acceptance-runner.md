@@ -253,3 +253,12 @@ The declarative Entity source connects the observer and row projection to the sa
 Atlas resolves the repository at observation time, keeps the existing collection identity, and
 uses the active PostgreSQL Entity adapter for the accepted replica. The Plan rename fixture
 exercises GitHub observation, replica persistence, and derived publication together.
+
+### First version checkpoint — 2026-12-02
+
+Atlas PR #142 adds the filesystem provider to the same declared source runner and active
+PostgreSQL Entity adapter. Its provider tests cover edits, touches, deletions, read failures,
+full validation, and restoration. Atlas PR #143 unblocked the development smoke, which verified
+that an edit publishes one Workspace revision and a touch only advances the replica inventory.
+This completes the first Atlas adoption across both providers. MySQL support and
+record-level replica storage remain follow-up work.

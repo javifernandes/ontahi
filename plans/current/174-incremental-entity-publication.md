@@ -128,3 +128,11 @@ duplicate publications, and leaves external inputs to the host transaction. Atla
 the Evidence Binding inputs through `from` when comparing checkpoints. A Plan rename resolves
 an unchanged accepted GitHub directive to the renamed target and publishes the binding commands
 in the same transaction.
+
+### First version checkpoint — 2026-12-02
+
+The Atlas Plan rename fixture also passed against the published alpha.28 package with the same
+accepted GitHub frontier. In production, Atlas reused the published revision on an unchanged run
+and wrote no Evidence Bindings. This is evidence for the no-op path. Keep changed-run timings
+separate from row and snapshot parity. Delta snapshot persistence and automatic dependency
+inference remain outside this slice.

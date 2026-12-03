@@ -207,3 +207,10 @@ portable contracts live under `@ontahi/core`'s `model/replication` boundary whil
 available through the package root. Atlas Plan 156 owns the first concrete storage boundary; a
 generic persistence port still awaits BookOps evidence. Cooling, eviction, tiers, multi-master
 convergence, and a declarative Entity DSL require separate evidence and plans.
+
+### First version checkpoint — 2026-12-02
+
+Atlas PRs #141–#143 establish the first declarative consumer slice with GitHub and filesystem
+sources on the active Entity adapter. This gives two provider shapes in one application. The
+BookOps topology and the generic Materializer checkpoint persistence questions remain open.
+Offline convergence and multi-writer conflict resolution remain separate research.
