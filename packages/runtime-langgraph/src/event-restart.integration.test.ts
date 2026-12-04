@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 import { graphSchema } from '@ontahi/core';
 import { createEventApplication, defineEvent } from '@ontahi/core/runtime/server';
+import { pollTaskEventWait } from '@ontahi/core/runtime/server/tasks';
 import { createPostgresEventRuntime, createPostgresEventSchemaSql } from '@ontahi/postgres/events';
-import { createPostgresTaskSchemaSql } from '@ontahi/postgres/tasks';
+import { createPostgresTaskSchemaSql, createPostgresTaskStorage } from '@ontahi/postgres/tasks';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import { Effect } from 'effect';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 
@@ -58,28 +60,43 @@ const startWorker = (
     worker.once('exit', (code, signal) => resolve({ code, signal }));
     worker.once('error', () => resolve({ code: null, signal: null }));
   });
+  const exitBeforeCheckpoint = exited.then(() => {
+    throw new Error(`LangGraph worker exited before checkpoint: ${diagnostics}`);
+  });
+  const eventPoll = new Promise<void>(resolve => {
+    worker.on('message', message => {
+      if (typeof message === 'object' && message && 'eventPoll' in message) resolve();
+    });
+  });
   const result = Promise.race([
-    new Promise<WorkerCheckpoint>(resolve =>
-      worker.once('message', message => resolve(message as WorkerCheckpoint)),
-    ),
-    exited.then(() => {
-      throw new Error(`LangGraph worker exited before checkpoint: ${diagnostics}`);
+    new Promise<WorkerCheckpoint>(resolve => {
+      worker.on('message', message => {
+        if (typeof message === 'object' && message && 'status' in message)
+          resolve(message as WorkerCheckpoint);
+      });
     }),
+    exitBeforeCheckpoint,
   ]);
-  return { worker, result, exited };
+  return {
+    worker,
+    result,
+    exited,
+    waitForEventPoll: () => Promise.race([eventPoll, exitBeforeCheckpoint]),
+  };
 };
 
 it.each([
   'event',
+  'event already claimed',
   'timer',
   'event wins',
   'deadline wins',
   'retry succeeds',
   'retry exhausts',
 ] as const)(
-  'recovers the same LangGraph run after worker death (%s)',
+  'recovers the same LangGraph run after worker death without observation (%s)',
   async kind => {
-    const retry =
+    const retry: 'success' | 'exhausted' | undefined =
       kind === 'retry succeeds' ? 'success' : kind === 'retry exhausts' ? 'exhausted' : undefined;
     const timer = kind === 'timer' || retry !== undefined;
     const eventDeadline = kind === 'event wins' || kind === 'deadline wins';
@@ -153,6 +170,10 @@ it.each([
       expect(first.worker.kill('SIGKILL')).toBe(true);
       await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
 
+      if (kind === 'event' || kind === 'event already claimed') {
+        expect(waiting.dueAt).toBeUndefined();
+      }
+
       const publishEvents = async () => {
         const {
           rows: [clock],
@@ -187,7 +208,21 @@ it.each([
         expect(duplicate.occurrenceId).not.toBe(matching.occurrenceId);
         return { matching, duplicate, unrelated };
       };
-      const events = kind === 'event' || kind === 'event wins' ? await publishEvents() : undefined;
+      let events =
+        kind === 'event wins' || kind === 'event already claimed'
+          ? await publishEvents()
+          : undefined;
+      if (kind === 'event already claimed') {
+        const storage = createPostgresTaskStorage({ pool, tables: tables.tasks });
+        const eventRuntime = createPostgresEventRuntime({ pool, tables: tables.events });
+        const waitingSource = await Effect.runPromise(storage.loadSource(ref));
+        await expect(
+          pollTaskEventWait(storage, waitingSource, eventRuntime),
+        ).resolves.toMatchObject({
+          status: 'running',
+        });
+        // The claim is durable, but nobody has acknowledged delivery or launched the continuation.
+      }
       if (eventDeadline) {
         const dueAt = Date.parse(waiting.dueAt!);
         if (events) expect(Date.parse(events.matching.occurredAt)).toBeLessThan(dueAt);
@@ -206,16 +241,38 @@ it.each([
         const late = await publishEvents();
         expect(Date.parse(late.matching.occurredAt)).toBeGreaterThanOrEqual(dueAt);
       }
-      const second = startWorker(connectionString, {
-        mode: 'resume',
+      const replacementOptions = {
+        mode: 'resume' as const,
         timer,
         eventDeadline,
         retry,
         sqlitePath,
         tables,
         ref,
-      });
+      };
+      const second = startWorker(connectionString, replacementOptions);
       workers.push(second);
+      if (kind === 'event') {
+        const competitor = startWorker(connectionString, replacementOptions);
+        workers.push(competitor);
+        const competingResult = Promise.all([second.result, competitor.result]);
+        await Promise.race([
+          Promise.all([second.waitForEventPoll(), competitor.waitForEventPoll()]),
+          competingResult.then(() => {
+            throw new Error('Event continuation finished before a matching Event was published');
+          }),
+        ]);
+        expect((await pool.query(`SELECT run_id FROM "${tables.audit}"`)).rows).toEqual([]);
+        const [published, [, competing]] = await Promise.all([publishEvents(), competingResult]);
+        events = published;
+        expect(competing).toMatchObject({
+          pid: competitor.worker.pid,
+          runId: ref.runId,
+          status: 'completed',
+        });
+        expect(competitor.worker.pid).not.toBe(second.worker.pid);
+        await expect(competitor.exited).resolves.toMatchObject({ code: 0 });
+      }
       const completed = await second.result;
       expect(completed).toMatchObject({
         pid: second.worker.pid,

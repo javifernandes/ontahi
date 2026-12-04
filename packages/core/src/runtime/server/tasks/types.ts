@@ -218,6 +218,11 @@ export type TaskStorageEngine = {
     runtimeName: string,
     taskIds: readonly string[],
   ): Effect.Effect<(TaskRunIdentity & { timerId?: string })[], TaskFailure>;
+  /** Lists Event waits polled by a worker and Event continuations eligible for recovery. */
+  listRunnableEventWaits?(
+    runtimeName: string,
+    taskIds: readonly string[],
+  ): Effect.Effect<TaskRunIdentity[], TaskFailure>;
   /** Atomically consumes the exact pending timer and returns the run to running. */
   claimTimer?(
     ref: TaskRunIdentity,

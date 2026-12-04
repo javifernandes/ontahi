@@ -19,6 +19,7 @@ import { Effect, Stream } from 'effect';
 import type { Pool } from 'pg';
 
 import {
+  discoverableTaskEventPredicate,
   discoverableTaskTimerPredicate,
   resolvePostgresTaskTableName,
   resolveTaskObservationTableName,
@@ -360,6 +361,25 @@ const createStorage = (
       catch: toTaskFailure,
     });
 
+  const listRunnableEventWaits: NonNullable<typeof storage.listRunnableEventWaits> = (
+    runtimeName,
+    taskIds,
+  ) =>
+    Effect.tryPromise({
+      try: async () => {
+        const result = await pool.query<{ task_id: string; run_id: string }>(
+          `SELECT task_id, run_id FROM ${table}
+           WHERE runtime ->> 'name' = $1 AND task_id = ANY($2::text[])
+             AND COALESCE((runtime -> 'executionLease' ->> 'expiresAt')::timestamptz <= statement_timestamp(), true)
+             AND ${discoverableTaskEventPredicate}
+           ORDER BY updated_at, task_id, run_id`,
+          [runtimeName, taskIds],
+        );
+        return result.rows.map(row => ({ taskId: row.task_id, runId: row.run_id }));
+      },
+      catch: toTaskFailure,
+    });
+
   const readTimerClock = () =>
     Effect.tryPromise({
       try: async () => {
@@ -371,7 +391,13 @@ const createStorage = (
       catch: toTaskFailure,
     });
 
-  return { ...storage, observeSnapshots, listRunnableTimers, readTimerClock };
+  return {
+    ...storage,
+    observeSnapshots,
+    listRunnableTimers,
+    listRunnableEventWaits,
+    readTimerClock,
+  };
 };
 
 export const createPostgresTaskStorage = (options: PostgresTaskStorageOptions) =>
