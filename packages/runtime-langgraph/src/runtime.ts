@@ -160,7 +160,10 @@ const createLangGraphTaskRuntime = (
     createRunId: createConfiguredRunId = createRunId,
     onBackgroundError,
   }: LangGraphTaskExecutorOptions,
-): TaskRuntime & { runTimersOnce(): Effect.Effect<number, TaskFailure> } => {
+): TaskRuntime & {
+  runTimersOnce(): Effect.Effect<number, TaskFailure>;
+  runEventsOnce(): Effect.Effect<number, TaskFailure>;
+} => {
   if (!Number.isSafeInteger(executionLeaseMs) || executionLeaseMs <= 0) {
     throw new RangeError('LangGraph execution lease must be a positive integer in milliseconds.');
   }
@@ -356,7 +359,13 @@ const createLangGraphTaskRuntime = (
     await runTaskEffect(
       updateOwned(ref, {
         checkpoint: withReplay(
-          { version: 1, state: executionState },
+          {
+            version: 1,
+            state: executionState,
+            ...(source.checkpoint?.eventResume
+              ? { eventResume: source.checkpoint.eventResume }
+              : {}),
+          },
           replayOf(source),
           checkpointOf(source)?.replayEvent,
         ),
@@ -693,23 +702,51 @@ const createLangGraphTaskRuntime = (
       return launched;
     });
 
+  const pollRetainedEvent = (source: TaskRunSource) =>
+    Effect.gen(function* () {
+      if (
+        source.status !== 'waiting' ||
+        !source.checkpoint?.eventWait ||
+        source.checkpoint.eventWait.onTimeout === 'continue' ||
+        !host.events
+      )
+        return source;
+
+      const snapshot = yield* Effect.tryPromise({
+        try: () => pollTaskEventWait(storage, source, host.events?.runtime),
+        catch: toTaskFailure,
+      });
+      if (snapshot) yield* projection.publish(snapshot);
+      return yield* storage.loadSource(source);
+    });
+
+  const runEventsOnce = () =>
+    Effect.gen(function* () {
+      if (
+        !storage.listRunnableEventWaits ||
+        !storage.updateIfStatus ||
+        !host.events?.runtime.durableDelivery
+      ) {
+        return yield* Effect.fail({
+          reason: 'task_event_worker_unavailable',
+          message:
+            'LangGraph Event polling requires Event delivery and Task Storage with discovery and conditional writes.',
+        } satisfies TaskFailure);
+      }
+      let launched = 0;
+      const candidates = yield* storage.listRunnableEventWaits('langgraph', [...tasks.keys()]);
+      for (const ref of candidates) {
+        const source = yield* storage.loadSource(ref);
+        if (source.runtime?.name !== 'langgraph') continue;
+        const current = yield* pollRetainedEvent(source);
+        if (current.checkpoint?.eventResume && recover(current)) launched++;
+      }
+      return launched;
+    });
+
   const refresh = (ref: TaskRunIdentity) =>
     Effect.gen(function* () {
-      let source = yield* storage.loadSource(ref);
-      if (
-        source.status === 'waiting' &&
-        source.checkpoint?.eventWait &&
-        source.checkpoint.eventWait.onTimeout !== 'continue' &&
-        host.events
-      ) {
-        const waiting = source;
-        const snapshot = yield* Effect.tryPromise({
-          try: () => pollTaskEventWait(storage, waiting, host.events?.runtime),
-          catch: toTaskFailure,
-        });
-        if (snapshot) yield* projection.publish(snapshot);
-        source = yield* storage.loadSource(ref);
-      }
+      const source = yield* pollRetainedEvent(yield* storage.loadSource(ref));
       recover(source);
       const snapshot = yield* storage.getSnapshot(ref);
       yield* projection.publish(snapshot);
@@ -726,6 +763,7 @@ const createLangGraphTaskRuntime = (
 
   const runtime = {
     runTimersOnce,
+    runEventsOnce,
     supportsAtomicAdmission: storage.admit !== undefined,
     ...(storage.updateIfStatus && {
       cancel: (ref: TaskRunIdentity) =>
@@ -975,7 +1013,10 @@ const createLangGraphTaskRuntime = (
           );
         }),
       ),
-  } satisfies TaskRuntime & { runTimersOnce: typeof runTimersOnce };
+  } satisfies TaskRuntime & {
+    runTimersOnce: typeof runTimersOnce;
+    runEventsOnce: typeof runEventsOnce;
+  };
 
   return runtime;
 };

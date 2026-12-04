@@ -65,8 +65,8 @@ writes enable a renewable execution lease, fenced cancellation, and retained Eve
 `executionLeaseMs` to change the default 60-second lease. A worker that loses ownership cannot
 publish later Task progress or results.
 
-An Event wait persists in Task Storage. Reading a snapshot or maintaining an observation drives
-polling. Task Storage atomically claims the matched occurrence before the executor acknowledges
+An Event wait persists in Task Storage. The worker can poll ordinary Event waits independently
+of client observation. Snapshot reads and active observation can also drive polling. Task Storage atomically claims the matched occurrence before the executor acknowledges
 delivery and resumes the checkpoint. A host can use `cancelEventWait(ref)` to remove a pending
 wait. Its retained occurrence stays available to other subscribers.
 
@@ -74,7 +74,7 @@ For wiring and capability details, see the
 [Durable Operations guide](../../docs/developers/02-core-concepts/09-durable-operations.md) and
 [conformance matrix](../../docs/durable-operation-conformance.md).
 
-### Drive durable timers in a worker
+### Drive durable waits in a worker
 
 Use PostgreSQL Task Storage and apply the current Task schema. Create a LangGraph runtime with a
 persistent checkpointer, register the explicit Tasks, and call `runtime.runTimersOnce()`
@@ -82,6 +82,12 @@ periodically from the worker host. A Task step parks a timer by returning
 `{ kind: 'timer', dueAt, state }` with a UTC ISO deadline and the continuation state.
 Each poll discovers due waits and unfinished timer continuations for those Tasks.
 The LangGraph execution lease coordinates the continuation across workers.
+
+Call `Effect.runPromise(runtime.runEventsOnce())` in the same loop to handle retained Events for
+ordinary waits. Apply the current PostgreSQL Task schema for the discovery index. Both
+operations use the registered Task definitions. Two workers can poll independently, and the
+Task Storage claim consumes the wait only once. If a worker stops after claiming the Event,
+another poll can discover the persisted continuation.
 
 For Event deadlines, pass `createPostgresTaskEventDeadlinePoller({ pool, tables, events })`
 as the executor's `pollEventDeadline` option. Use the same Task and Event tables as the

@@ -157,11 +157,18 @@ try {
     if (!saved) throw new Error('Replacement worker could not reopen the SQLite checkpoint');
   }
   const deadline = Date.now() + 20_000;
+  let reportedEventPoll = false;
   while (Date.now() < deadline) {
     if (mode === 'resume') {
-      await Effect.runPromise(
-        timer || eventDeadline || retry ? runtime.runTimersOnce() : runtime.getSnapshot(ref),
-      );
+      if (timer || eventDeadline || retry) {
+        await Effect.runPromise(runtime.runTimersOnce());
+      } else {
+        await Effect.runPromise(runtime.runEventsOnce());
+        if (!reportedEventPoll) {
+          process.send({ eventPoll: true });
+          reportedEventPoll = true;
+        }
+      }
     }
     const source = await Effect.runPromise(storage.loadSource(ref));
     const expectedStatus =

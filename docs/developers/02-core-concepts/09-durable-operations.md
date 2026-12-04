@@ -271,6 +271,7 @@ for (const task of taskDefinitions) runtime.register(task);
 
 while (!signal.aborted) {
   await Effect.runPromise(runtime.runTimersOnce());
+  await Effect.runPromise(runtime.runEventsOnce());
   if (!signal.aborted) {
     await delay(1_000, undefined, { signal }).catch(error => {
       if (!signal.aborted || error.name !== 'AbortError') throw error;
@@ -290,8 +291,11 @@ Give replacement workers access to the same persisted Task state and checkpointe
 table names, pass the same Task and Event table options to the deadline poller as to their
 respective runtime constructors. The poller is required for Event waits with
 `onTimeout: 'continue'`. The loop drives timers, retry backoff, and those Event waits without
-client observation. For retained Event waits without a deadline, schedule snapshot reads or
-keep an active observer. See the [LangGraph adapter README](../../../packages/runtime-langgraph/README.md).
+client observation. Apply the current PostgreSQL Task schema for indexed Event wait discovery.
+`runEventsOnce()` polls ordinary retained Event waits and recovers their claimed continuations
+if a previous worker stopped. It requires a durable Event Runtime and Task Storage with
+`listRunnableEventWaits` and conditional writes. Snapshot reads and active observation can
+still drive those waits on hosts that omit the worker loop. See the [LangGraph adapter README](../../../packages/runtime-langgraph/README.md).
 
 ### Vercel Workflow
 

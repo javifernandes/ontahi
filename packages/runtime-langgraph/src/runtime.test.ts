@@ -960,3 +960,11 @@ describe('LangGraph Task Runtime', () => {
     });
   });
 });
+
+it('rejects autonomous Event polling without discovery and a durable Event runtime', async () => {
+  const runtime = createLangGraphTaskExecutor().createRuntime(createInMemoryTaskStorage());
+  await expect(Effect.runPromise(Effect.either(runtime.runEventsOnce()))).resolves.toMatchObject({
+    _tag: 'Left',
+    left: { reason: 'task_event_worker_unavailable' },
+  });
+});

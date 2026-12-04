@@ -23,12 +23,25 @@ and LangGraph. Each follow-up needs its own host scenario and evidence in the
 - Compare an additional execution engine or broker only when a host requires a distinct guarantee.
   DBOS, Restate, and Temporal are engine candidates. RabbitMQ, Redis/BullMQ, and NATS JetStream
   are transport candidates. Any candidate must pass the shared contract for the guarantees it
-  advertises. LangGraph hosts may also need a wake-up path independent of observation.
+  advertises.
 
 PostgreSQL worker lease renewal, crash recovery, and polling loop shutdown are covered by the [worker integration suite](../../packages/postgres/src/tasks/postgres-task-storage.integration.test.ts).
 
 [132a](132a-durable-replacement-and-queueing.md) owns replacement and queue-after-current
 admission policies.
+
+## Shipped slices
+
+- PostgreSQL, Vercel Workflow (Local World), and LangGraph have restart evidence for one-shot
+  timers, Event-or-deadline waits, and provider-idempotent retries with the original key and
+  budget. See the [conformance matrix](../../docs/durable-operation-conformance.md).
+- LangGraph workers can poll ordinary retained Event waits with `runEventsOnce()`.
+  The PostgreSQL and SQLite restart test starts two replacement workers before Event
+  ingress, sends an unrelated callback and duplicate matching callbacks, and verifies one
+  continuation of the original run without observers. A second case covers recovery after
+  the Event claim commits and before execution launches.
+- The [BookOps invitation proof](https://github.com/javifernandes/bookops/pull/536) exercised
+  worker replacement during retry and ambiguity after a lost provider response.
 
 ## First slice: a durable timer
 
@@ -68,5 +81,5 @@ timer in this slice resumes an existing run.
   third poll rediscovers the deadline.
 - A cancelled wait does not resume. A crash after claiming the wake resumes from the committed
   continuation under the normal lease rules.
-- Follow with an event-versus-deadline race and a retry-backoff case before generalizing the
-  authoring API or claiming coverage in another adapter.
+- The Event-versus-deadline race and retry-backoff cases now run on all three documented
+  executors with the configurations described in the conformance matrix.

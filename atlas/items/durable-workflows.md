@@ -67,6 +67,7 @@ paths.
 The PostgreSQL worker uses the Task run table as its queue and checks a fixed database-clock
 lease on execution writes. LangGraph renews a storage-backed execution lease and uses a
 separate provider thread after takeover. Both can recover retained Event waits. A process-level
-LangGraph proof combines PostgreSQL Tasks and Events with a SQLite checkpointer. The
-[developer capability matrix](../../docs/developers/03-runtimes/05-adapter-capability-matrix.md)
+LangGraph proof combines PostgreSQL Tasks and Events with a SQLite checkpointer. Two
+replacement workers poll retained Event waits without needing a client to observe the run.
+The [developer capability matrix](../../docs/developers/03-runtimes/05-adapter-capability-matrix.md)
 records the supported configurations and the boundaries of their evidence.
