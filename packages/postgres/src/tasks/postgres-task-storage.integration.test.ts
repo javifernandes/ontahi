@@ -811,7 +811,7 @@ describe('PostgreSQL Task Storage', () => {
   it('atomically cancels an Event wait once', async () => {
     const store = storage();
     const ref = { taskId: 'TodoList.export', runId: 'cancel-run' };
-    await Effect.runPromise(store.create(ref));
+    await Effect.runPromise(store.create({ ...ref, runtime: { name: 'langgraph' } }));
     await Effect.runPromise(
       store.update(ref, {
         status: 'waiting',
@@ -829,11 +829,17 @@ describe('PostgreSQL Task Storage', () => {
       }),
     );
 
+    const discover = (taskIds: string[]) =>
+      Effect.runPromise(store.listRunnableEventWaits('langgraph', taskIds));
+    await expect(discover(['unregistered'])).resolves.toEqual([]);
+    await expect(discover([ref.taskId])).resolves.toEqual([ref]);
+
     const outcomes = await Promise.all([
       Effect.runPromise(store.cancelEvent(ref, 'export-ready', 'cancelled')),
       Effect.runPromise(store.cancelEvent(ref, 'export-ready', 'cancelled')),
     ]);
     expect(outcomes.filter(Boolean)).toHaveLength(1);
+    await expect(discover([ref.taskId])).resolves.toEqual([]);
     await expect(Effect.runPromise(store.getSnapshot(ref))).resolves.toMatchObject({
       status: 'cancelled',
       waitingOn: undefined,

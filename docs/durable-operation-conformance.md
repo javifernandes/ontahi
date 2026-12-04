@@ -168,8 +168,9 @@ checks that the owner is unchanged, and verifies that a competing runtime does n
 the checkpoint.
 
 LangGraph persists Event waits in Task Storage and uses the configured durable Event Runtime
-for retained delivery. Workers can call `runEventsOnce()` independently of snapshot reads
-and active observation. On a match,
+for retained delivery. Workers can call `runEventsOnce()` for ordinary retained waits
+independently of snapshot reads and active observation. Waits with `onTimeout: 'continue'`
+require `runTimersOnce()`. On a match,
 Task Storage claims the waiting checkpoint atomically. The worker settles the retained
 delivery before resuming from the claimed checkpoint under its execution lease. The shared
 case accepts a matching callback while no host is polling and verifies one continuation

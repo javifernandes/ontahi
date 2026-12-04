@@ -359,7 +359,13 @@ const createLangGraphTaskRuntime = (
     await runTaskEffect(
       updateOwned(ref, {
         checkpoint: withReplay(
-          { version: 1, state: executionState },
+          {
+            version: 1,
+            state: executionState,
+            ...(source.checkpoint?.eventResume
+              ? { eventResume: source.checkpoint.eventResume }
+              : {}),
+          },
           replayOf(source),
           checkpointOf(source)?.replayEvent,
         ),

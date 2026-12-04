@@ -679,3 +679,85 @@ it('links LangGraph attempt telemetry to admission and records success and failu
     resetServerRuntimeForTests();
   }
 });
+
+it('recovers the next step of an Event continuation without delivering the Event again', async () => {
+  const { storage, events, harness, expireClaim } = createHarness();
+  const ready = defineEvent({
+    id: 'LangGraphWorkerReady',
+    version: 1,
+    description: 'Wakes a worker that has no observer.',
+    payload: graphSchema.object({ requestId: graphSchema.string() }),
+  });
+  const entered = await Effect.runPromise(Deferred.make<void>());
+  const release = await Effect.runPromise(Deferred.make<void>());
+  const resumed = vi.fn();
+  const finish = vi.fn();
+  const task = defineTask<undefined, string>({
+    id: 'LangGraph.worker-event-recovery',
+    execution: defineTaskExecution({
+      initial: () => ({ step: 'wait' }),
+      steps: {
+        wait: {
+          run: ({ state, event }) =>
+            Effect.sync(() => {
+              if (!event) return { kind: 'event', state, event: { declaration: ready } };
+              resumed(event.occurrenceId);
+              return { kind: 'continue', state: { step: 'finish' } };
+            }),
+        },
+        finish: {
+          run: ({ event }) =>
+            Effect.gen(function* () {
+              finish(event);
+              if (finish.mock.calls.length === 1) {
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(release);
+                return { kind: 'complete', result: 'expired-worker' };
+              }
+              return { kind: 'complete', result: 'replacement' };
+            }),
+        },
+      },
+    }),
+    run: () => Effect.dieMessage('Explicit execution required'),
+  });
+  const ref = { taskId: task.id, runId: 'event-run' };
+  const foreign = { taskId: task.id, runId: 'foreign-run' };
+  await Effect.runPromise(storage.create({ ...foreign, runtime: { name: 'vercel-workflow' } }));
+  const listRunnableEventWaits = vi.fn(() => Effect.succeed([foreign, ref]));
+  const open = () => {
+    const runtime = createLangGraphTaskExecutor().createRuntime(
+      { ...storage, listRunnableEventWaits },
+      { events: { runtime: events, declarations: [ready] } },
+    );
+    runtime.register!(task);
+    return runtime;
+  };
+  const first = open();
+  const second = open();
+  await Effect.runPromise(first.start(task, undefined, ref));
+  try {
+    await vi.waitFor(async () => {
+      expect(await Effect.runPromise(storage.loadSource(ref))).toMatchObject({ status: 'waiting' });
+    }, 3000);
+    expect(await Effect.runPromise(first.runEventsOnce())).toBe(0);
+    expect(listRunnableEventWaits).toHaveBeenCalledWith('langgraph', [task.id]);
+    const occurrenceId = await harness.publish!(ready, 'request');
+    expect(await Effect.runPromise(first.runEventsOnce())).toBe(1);
+    await Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout('3 seconds')));
+
+    await Effect.runPromise(expireClaim(ref));
+    expect(await Effect.runPromise(second.runEventsOnce())).toBe(1);
+    await vi.waitFor(async () => {
+      expect(await Effect.runPromise(storage.loadSource(ref))).toMatchObject({
+        status: 'completed',
+        result: 'replacement',
+      });
+    }, 3000);
+    expect(await Effect.runPromise(second.runEventsOnce())).toBe(0);
+    expect(resumed).toHaveBeenCalledExactlyOnceWith(occurrenceId);
+    expect(finish.mock.calls).toEqual([[undefined], [undefined]]);
+  } finally {
+    await Effect.runPromise(Deferred.succeed(release, undefined));
+  }
+});
