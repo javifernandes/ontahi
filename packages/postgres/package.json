@@ -50,7 +50,7 @@
     "test": "pnpm exec vitest run",
     "test:coverage": "pnpm exec vitest run --coverage",
     "test:unit": "pnpm exec vitest run src/data-graph/sql.test.ts",
-    "test:integration": "pnpm exec vitest run src/data-graph/postgres-runtime.integration.test.ts",
+    "test:integration": "pnpm exec vitest run src/data-graph/postgres-runtime.integration.test.ts src/data-graph/derived-variant-publication.integration.test.ts",
     "typecheck": "pnpm exec tsc -p tsconfig.json",
     "lint": "pnpm exec eslint \"src/**/*.ts\" --max-warnings 0",
     "lint:fix": "pnpm exec eslint \"src/**/*.ts\" --fix --max-warnings 0"

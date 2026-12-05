@@ -14,6 +14,7 @@ import {
   admitServiceResourceAttempt,
   type ServiceResourceAdmission,
 } from './resource-governance.js';
+import { reserveServiceResourceQuota } from './resource-quota.js';
 
 export type ServiceResourceAttemptOptions = {
   /** Stable semantic identity. Do not use a URL, credential, or tenant-specific secret. */
@@ -56,6 +57,7 @@ export const withServiceResourceAttempt = async <TValue>(
     { kind: 'resource-attempt', id: options.resourceId },
     async () => {
       const admission = admitServiceResourceAttempt(options.resourceId);
+      await reserveServiceResourceQuota(options.resourceId);
       const activity = projectActivity(owner, admission);
       const complete = recordServiceResourceAttempt({
         resourceId: options.resourceId,

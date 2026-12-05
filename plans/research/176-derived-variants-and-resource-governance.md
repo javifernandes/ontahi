@@ -21,11 +21,13 @@ Resource resolution from Plan 165. Plan 175 remains focused on Atlas reconciliat
 - **BookOps** translates book content by block with Anthropic and Ollama adapters, persistence,
   and sync runners. Use this to test a book-level variant read backed by block-level
   invalidation. See [BookOps Plan 16](bookops://plans/16-extract-translate-package).
-- **Beanie** provides the motivating dependency graph from prior product experience. A scene
-  has lines with localized text and per-language audio. Editing the original can invalidate
-  its audio and translated text. Replacing a translated line can invalidate that locale's
-  audio. Confirm the historical behavior against implementation or fixtures before adopting
-  it as a compatibility requirement.
+- **Beanie** provides the motivating dependency graph from prior product experience. An original
+  edit could mark translations stale while localized audio stayed aligned with the last
+  published text for its locale. A change to that published text then invalidated its own audio.
+  Beanie used Amazon Polly for early TTS, experimental browser recording, and a studio workflow
+  with coverage exports, file naming conventions, and audio upload mapped to lines. Confirm
+  historical details against implementation or fixtures before treating them as compatibility
+  requirements.
 
 ## Proposed Form
 
@@ -54,9 +56,17 @@ is queued, running, or blocked. An in-flight result based on superseded inputs c
 the variant current. Test whether the read needs statuses for missing, stale, and current
 content and how to surface a failure independently from freshness.
 
-Model localized text and audio as separate outputs. Original text changes invalidate its own
-audio and translations, and dependent audio becomes stale through the translation dependency.
-When refreshing a translated audio asset, wait for a current translated text revision.
+Model translation freshness against the original revision and audio freshness against the
+published text revision for the same line and locale. An original edit invalidates source audio
+and translations. Localized audio stays current for its published text until that text changes,
+whether by retranslation or direct edit. Expose both freshness signals in coverage so readers can
+distinguish an aligned recording from a translation that needs review.
+
+Exercise generated audio as a Resource-backed Operation and supplied audio as a publication
+for a specific line, locale, and text revision. Use a studio coverage export and filename
+mapping as evidence for asset attachment and stale recording detection. Keep browser recording,
+the export UI, and the production upload pipeline outside the prototype.
+
 Decide how approved editorial overrides affect regeneration and downstream audio. Compare
 this shape with an ordinary Operation before committing to a built-in translation Operation.
 Document the shared translation semantics that justify a specialization, such as locale pairs,
@@ -87,7 +97,8 @@ outcomes. Keep credentials and provider payloads out of reflected metadata and t
 1. Map BookOps blocks and Beanie lines to stable variant identities, dependency versions, and
    publication boundaries. Compare against the existing Materializer and Resource contracts.
 2. Prototype a BookOps-style book read and a Beanie-style text-to-translation-to-audio graph
-   using deterministic adapters. Verify exactly which outputs become stale on each edit.
+   using deterministic adapters. Verify freshness before and after translation publication and
+   attach one supplied audio asset to a known text revision.
 3. Run the same derivation with a platform binding and a scoped BYOK binding. Exercise quota
    denial, retry, and a stale result with fake metered adapters.
 4. Record the smallest shared contracts, a read and configuration sketch, and any follow-up
@@ -97,8 +108,11 @@ outcomes. Keep credentials and provider payloads out of reflected metadata and t
 
 - [ ] A localized book read resolves a stable variant and reveals its freshness. One edited
       block invalidates only affected derived outputs.
-- [ ] A Beanie original edit invalidates source audio and translations with their downstream
-      audio. A translated text edit affects only the corresponding audio.
+- [ ] A Beanie original edit invalidates source audio and translated text. Localized audio stays
+      current for the published localized text. Publishing changed text for one locale invalidates
+      only that locale's audio.
+- [ ] Generated and supplied audio record which published text revision they cover. A supplied
+      recording mapped to an earlier revision cannot satisfy coverage for the current text.
 - [ ] Late, failed, and quota-blocked attempts preserve the previous publication. Verify usage
       attribution for a paid attempt that cannot publish.
 - [ ] Trusted context selects platform or BYOK configuration without exposing secrets.
@@ -112,3 +126,39 @@ outcomes. Keep credentials and provider payloads out of reflected metadata and t
 Close with two executable design proofs and a recommendation on variant identity, invalidation,
 and Resource boundaries. Defer product migration, billing integration, a general secrets
 manager, and full configuration or inspection UI to their owning plans.
+
+## Prototype Checkpoint
+
+The first proof uses the existing Materializer runner to track freshness by revision. One
+BookOps block edit checks only its translation. In the Beanie fixture, an original edit
+leaves localized studio audio aligned with the published text. Publishing a changed localized
+line makes that audio stale while retaining its earlier text revision for coverage. A second
+proof invokes a server Domain Operation with the original text and its revision. A controlled
+translation finishes after an original edit, and the in-memory publication guard rejects it
+even before a newer derivation has run. A retry publishes from the new text.
+
+The PostgreSQL integration repeats that race against a disposable database. Publication locks
+the source row and compares its revision before writing the translation in the same
+transaction. The stale attempt preserves the last publication and a fresh retry records the
+new source revision.
+
+The Resource proof invokes one Operation under two trusted Workspace bindings with fake
+platform and BYOK providers. A shared in-memory counter reserves one unit per admitted call.
+With one unit left, the competing invocation returns a quota exhaustion outcome without a
+provider call or publication. The admitted invocation can then publish, and the other
+Workspace keeps its own budget.
+
+The PostgreSQL quota proof starts two instances of the same Operation on separate database
+connections. Both reach the same Workspace's last unit. A conditional update reserves it
+for exactly one instance. The rejected instance skips the provider and preserves the
+current publication while the admitted translation is in flight. The reservation persists
+in the active Data Graph as a Core `ResourceQuota` Entity. The host provides the trusted
+subject and active storage. The service attempt boundary performs the reservation using a
+conditional Entity Mutation Command and retries a conflicting balance read. Missing balances
+deny admission. Admitted calls reuse the existing service Resource attempt evidence. Quota
+windows and settlement remain open.
+
+Managed Data Graph transactions reject governed service attempts before quota reservation.
+The provider can run before the publication transaction, so quota remains charged if
+publication fails. This also avoids reserving through the root pool while a transaction holds
+a connection.
