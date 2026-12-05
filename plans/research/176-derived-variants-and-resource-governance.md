@@ -162,3 +162,30 @@ Managed Data Graph transactions reject governed service attempts before quota re
 The provider can run before the publication transaction, so quota remains charged if
 publication fails. This also avoids reserving through the root pool while a transaction holds
 a connection.
+
+## Atlas Item declaration proof
+
+`defineDerivedEntityVariant(AtlasItem, { derive, input, storage })` declares the derivation
+Operation and its input mapping. Reads return the last publication and its freshness.
+Refresh captures the source revision before invoking the Operation. The host's publication
+boundary compares that revision atomically before writing the candidate.
+
+The Atlas fixture uses the declared AtlasItem and a Markdown translation Operation backed by
+Ollama. It exercises the Ollama request adapter with deterministic responses in the test suite
+and with a local model in a smoke run. An edit retains the old translation while an earlier
+response is in flight. The late response is rejected, a fresh attempt publishes, and an
+exhausted ResourceQuota keeps the last publication visible without another provider request.
+
+The fixture stores the original and translation in memory. The existing PostgreSQL proof
+covers the publication guard separately. A later adoption should connect the declaration
+to the Atlas content and Entity persistence path before exposing it in the product.
+
+## Atlas PostgreSQL checkpoint
+
+Atlas connected the declaration to its active PostgreSQL storage. The application loads the
+imported Markdown and the stored Item-and-locale variant together. Publication locks the source
+record and its Item binding, compares the content hash, and upserts the translation using the
+same database transaction. The consumer test recreates both the application and connection
+pool and reads the original translation before editing again. It verifies that a newer
+publication survives a late response from the preceding revision. ResourceQuota uses a server
+Entity declaration so application composition and governance queries share the same identity.

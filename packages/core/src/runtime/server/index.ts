@@ -614,3 +614,7 @@ export {
   type ReplicatedEntityDeclaration,
 } from './replicated-entity.js';
 export { createReplicatedEntityReconciliationOperation } from './replicated-reconciliation.js';
+export {
+  defineDerivedEntityVariant,
+  type DerivedEntityVariantStorage,
+} from './derived-entity-variant.js';

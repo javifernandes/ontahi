@@ -2,17 +2,22 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { Effect } from 'effect';
 
-import { createEntityRef, entity, field, mutateEntity, query } from '../../../data-graph/index.js';
+import { createEntityRef, field, mutateEntity, query } from '../../../data-graph/index.js';
 import type { DataGraphRuntime } from '../../data/runtime.js';
 import type { EntityMutationCommandExecutionRuntime } from '../../entity-mutation/command.js';
 import { hasDataGraphTransactionScope } from '../data-graph.js';
+import { entity } from '../entity.js';
 
-export const ResourceQuota = entity('ResourceQuota', {
+const quotaFields = {
   id: field.id(),
   subjectId: field.string(),
   resourceId: field.string(),
   remaining: field.nonNegativeInteger(),
-});
+};
+
+export const ResourceQuota: ReturnType<
+  typeof entity<'ResourceQuota', typeof quotaFields, {}, {}, {}>
+> = entity({ name: 'ResourceQuota', fields: quotaFields });
 
 type QuotaRuntime = Pick<DataGraphRuntime<unknown>, 'run'> &
   EntityMutationCommandExecutionRuntime<unknown>;
