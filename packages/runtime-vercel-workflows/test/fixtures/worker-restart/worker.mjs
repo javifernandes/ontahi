@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
+import { createSubmissionJournal } from './submission.mjs';
+
 const server = createServer(async (incoming, outgoing) => {
   try {
     const chunks = [];
@@ -28,8 +30,8 @@ process.env.WORKFLOW_LOCAL_BASE_URL = origin;
 const require = createRequire(import.meta.url);
 const { POST: flow } = require('./.well-known/workflow/v1/flow.js');
 const { POST: step } = require('./.well-known/workflow/v1/step.js');
-const { getWorld } = await import('workflow/runtime');
-const { getRun, resumeHook } = await import('workflow/api');
+const { getWorld, setWorld } = await import('workflow/runtime');
+const { getRun, resumeHook, start } = await import('workflow/api');
 const { Effect } = await import('effect');
 const { acceptRaceEvent, storage, task } = await import('./task-host.mjs');
 const { createVercelWorkflowTaskRuntime } = await import(process.env.ONTAHI_RUNTIME_URL);
@@ -48,6 +50,11 @@ const crashPoint = process.env.FIXTURE_SUBMISSION_CRASH;
 let reachedBoundary;
 const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
+const journal = createSubmissionJournal(world);
+const pauseAt = boundary => () => {
+  reachedBoundary = boundary;
+  return holdUntilKilled();
+};
 
 if (crashPoint === 'response lost') {
   const createEvent = world.events.create.bind(world.events);
@@ -110,6 +117,13 @@ const handle = async request => {
   }
   if (pathname === '/admit') {
     const { runId } = await request.json();
+    const ref = { taskId: task.id, runId };
+    if (crashPoint === 'recorded before send') {
+      setWorld(journal.track(ref, { beforeSend: pauseAt(crashPoint) }));
+    }
+    if (crashPoint === 'recorded response lost') {
+      setWorld(journal.track(ref, { afterAccept: pauseAt(crashPoint) }));
+    }
     return Response.json(
       await Effect.runPromise(
         runtime.start(task, undefined, {
@@ -120,12 +134,36 @@ const handle = async request => {
     );
   }
   const ref = await request.json();
+  if (pathname === '/recover-submission') {
+    const source = await Effect.runPromise(storage.loadSource(ref));
+    if (source.runtime.runId)
+      return Response.json({ runId: source.runtime.runId, action: 'linked' });
+    if (!journal.read() && (source.status !== 'queued' || source.runtime.submissionPending)) {
+      return Response.json({ reason: 'submission_identity_unknown' }, { status: 409 });
+    }
+    const result = await journal.recover(
+      ref,
+      runId => getRun(runId).exists,
+      async trackedWorld => {
+        const run = await start(workflow, [ref], { world: trackedWorld });
+        return { runId: run.runId, action: 'dispatched' };
+      },
+    );
+    await Effect.runPromise(
+      storage.attachRuntimeRef(ref, {
+        name: 'vercel-workflow',
+        runId: result.runId,
+      }),
+    );
+    return Response.json(result);
+  }
   if (pathname === '/submission') {
     const source = await Effect.runPromise(storage.loadSource(ref));
     const { data } = await world.runs.list({ resolveData: 'none' });
     const hook = await world.hooks.getByToken(`restart:${ref.runId}`).catch(() => undefined);
     return Response.json({
       reachedBoundary,
+      recordedWorkflowRunId: journal.read()?.creation[0],
       task: { status: source.status, runtime: source.runtime },
       runs: data.map(run => ({ runId: run.runId, status: run.status })),
       hookReady: Boolean(hook),

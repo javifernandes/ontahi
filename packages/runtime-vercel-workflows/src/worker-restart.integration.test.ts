@@ -233,9 +233,16 @@ it.each([
   75_000,
 );
 
-it.each(['before submission', 'response lost'] as const)(
+it.each([
+  'before submission',
+  'response lost',
+  'recorded before send',
+  'recorded response lost',
+] as const)(
   'measures admission recovery after a process crash: %s',
   async crashPoint => {
+    const accepted = crashPoint.endsWith('response lost');
+    const recorded = crashPoint.startsWith('recorded');
     const directory = await mkdtemp(join(tmpdir(), 'ontahi-vercel-admission-'));
     const env = {
       ...process.env,
@@ -266,20 +273,22 @@ it.each(['before submission', 'response lost'] as const)(
       const beforeKill = await vi.waitFor(
         async () => {
           const submission = (await request(first.origin, '/submission', ref)) as {
+            recordedWorkflowRunId?: string;
             runs: { runId: string; status: string }[];
           };
           expect(submission).toMatchObject({
             reachedBoundary: crashPoint,
-            hookReady: crashPoint === 'response lost',
+            hookReady: accepted,
             task: {
-              status: crashPoint === 'response lost' ? 'waiting' : 'queued',
+              status: accepted ? 'waiting' : 'queued',
               runtime:
-                crashPoint === 'response lost'
-                  ? { name: 'vercel-workflow', submissionPending: true }
-                  : { name: 'vercel-workflow' },
+                crashPoint === 'before submission'
+                  ? { name: 'vercel-workflow' }
+                  : { name: 'vercel-workflow', submissionPending: true },
             },
           });
-          expect(submission.runs).toHaveLength(crashPoint === 'response lost' ? 1 : 0);
+          expect(submission.runs).toHaveLength(accepted ? 1 : 0);
+          if (recorded) expect(submission.recordedWorkflowRunId).toEqual(expect.any(String));
           return submission;
         },
         { timeout: 15_000 },
@@ -295,11 +304,11 @@ it.each(['before submission', 'response lost'] as const)(
         expect(attempt).toMatchObject({
           ...ref,
           admission: 'reused',
-          status: crashPoint === 'response lost' ? 'waiting' : 'queued',
+          status: accepted ? 'waiting' : 'queued',
         });
       }
       const afterRetry = await request(replacement.origin, '/submission', ref);
-      if (crashPoint === 'before submission') {
+      if (!accepted) {
         expect(afterRetry).toMatchObject({ task: { status: 'queued' }, runs: [] });
       } else {
         const originalWorkflow = beforeKill.runs[0]!;
@@ -312,21 +321,59 @@ it.each(['before submission', 'response lost'] as const)(
           hookReady: true,
         });
         expect(afterRetry).not.toHaveProperty('task.runtime.runId');
-        // Drive the retained Workflow hook independently of the unlinked adapter reference.
-        await request(replacement.origin, '/resume', ref);
-        await vi.waitFor(
-          async () => {
-            expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
-              task: { status: 'completed' },
-              runs: [{ runId: originalWorkflow.runId, status: 'completed' }],
-            });
-          },
-          { timeout: 15_000 },
-        );
-        expect(await retry()).toMatchObject({ ...ref, admission: 'already-completed' });
-        const final = await request(replacement.origin, '/submission', ref);
-        expect(final).not.toHaveProperty('task.runtime.runId');
       }
+      const originalRunId = beforeKill.runs[0]?.runId;
+      if (recorded && accepted) {
+        expect(beforeKill.recordedWorkflowRunId).toBe(originalRunId);
+      }
+      let workflowRunId = originalRunId;
+      // The baseline lost-response case has no journal entry and cannot safely recover by ID.
+      if (recorded || !accepted) {
+        const recovery = (await request(replacement.origin, '/recover-submission', ref)) as {
+          runId: string;
+          action: string;
+        };
+        expect(recovery.action).toBe(accepted ? 'linked' : 'dispatched');
+        if (recorded) expect(recovery.runId).toBe(beforeKill.recordedWorkflowRunId);
+        else expect(recovery.runId).toEqual(expect.any(String));
+        workflowRunId = recovery.runId;
+        expect(await request(replacement.origin, '/recover-submission', ref)).toEqual({
+          runId: workflowRunId,
+          action: 'linked',
+        });
+      } else {
+        const blocked = await fetch(new URL('/recover-submission', replacement.origin), {
+          method: 'POST',
+          body: JSON.stringify(ref),
+          signal: AbortSignal.timeout(5_000),
+        });
+        expect(blocked.status).toBe(409);
+        expect(await blocked.json()).toEqual({ reason: 'submission_identity_unknown' });
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
+            hookReady: true,
+            task: {
+              status: 'waiting',
+              ...(recorded || !accepted ? { runtime: { runId: workflowRunId } } : {}),
+            },
+            runs: [{ runId: workflowRunId }],
+          });
+        },
+        { timeout: 15_000 },
+      );
+      await request(replacement.origin, '/resume', ref);
+      await vi.waitFor(
+        async () => {
+          expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
+            task: { status: 'completed' },
+            runs: [{ runId: workflowRunId, status: 'completed' }],
+          });
+        },
+        { timeout: 15_000 },
+      );
+      expect(await retry()).toMatchObject({ ...ref, admission: 'already-completed' });
     } finally {
       await Promise.all(
         workers.map(worker => {

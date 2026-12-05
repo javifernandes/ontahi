@@ -62,6 +62,26 @@ pending flag alone cannot establish whether a previous dispatch committed. A bli
 can create a second provider run. The SDK version in the probe generates a new run ID for each
 public `start()` call.
 
+### Recover with the SDK's original ID in Local World
+
+The SDK's `start()` accepts a World override. Its public options have no caller-supplied
+run ID. The probe journals the SDK-generated ID and its original create and queue arguments
+before forwarding either World call. A fresh process then drives an explicit recovery action:
+
+- When Task admission is the only durable record and submission has yet to begin, start
+  Workflow for the original Task reference and record the generated submission.
+- When the journal exists and `getRun(id).exists` returns false in Local World, forward the
+  recorded create and queue calls with their original ID. The run counts go from zero to one.
+- When Local World has accepted that ID, attach it to the original Task. The provider run
+  count stays at one through recovery and completion.
+- A pending submission without a recorded ID remains ambiguous. The recovery action rejects it.
+
+The integration asserts the original Task ID and provider ID through completion, including a
+second recovery attempt after linkage. This is a Local World fixture with a single recovery
+caller and a file-backed journal. Production recovery still needs durable storage, coordination
+between concurrent dispatchers, and evidence for managed World's lookup, conflict, and
+enqueue semantics. The probe exercises the World boundary without changing the shipped adapter.
+
 ## First slice: a durable timer
 
 Persist a single deadline for an existing run. A timer records the run and wait identity, an
