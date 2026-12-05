@@ -404,3 +404,61 @@ cleared with `null`. Omitting a stored non-nullable value rejects the publicatio
 
 See the [Replicated Versioned Model](../../../atlas/items/model/replicated-versioned-model.md)
 for the observer, Materializer, and publication flow used by Atlas.
+
+### Select which collections to observe
+
+Use `createReplicatedEntityReconciliationOperation` when a trigger needs to reconcile a group
+of declared collection inputs. The host resolves the scoped collection contexts. Set
+`observe: false` on an individual context to reuse its accepted snapshot even when the
+Operation is invoked with `observe: true`.
+
+```ts
+const reconcile = createReplicatedEntityReconciliationOperation(
+  PullRequest,
+  [{ context: repositoryContext }],
+  { activeStorage },
+);
+
+await runServerDomainOperationRaw(reconcile, { observe: true }); // GitHub merge
+await runServerDomainOperationRaw(reconcile, { observe: false }); // Markdown changed
+```
+
+The result reports acceptance, reuse, or a missing baseline for each collection. A reused
+collection makes no provider request. The application supplies these inputs to derivation and
+owns the publication transaction. `prepareReplicatedEntityPublicationGroup` prepares ordered
+removals and writes for that transaction, including a gap for host prerequisite writes.
+
+## Read and refresh a derived Entity variant
+
+`defineDerivedEntityVariant` associates a variant with an Entity and a Domain Operation.
+The application supplies a key, the input mapping, and the storage boundary.
+
+```ts
+const translation = defineDerivedEntityVariant(AtlasItem, {
+  derive: translateItem,
+  input: (markdown, { locale }) => ({ markdown, locale }),
+  storage: itemTranslationStorage,
+});
+
+const key = { id: itemId, locale: 'en' };
+await translation.read(key);
+await translation.refresh(key);
+```
+
+Use `read` to get the last publication and its freshness (`missing`, `current`, or `stale`).
+Refresh captures the source revision before running the Operation and passes it to
+`publishIfCurrent`. Compare that revision and write the candidate atomically. A mismatch
+returns `stale-source`. An Operation failure returns its reason and preserves the publication.
+Run provider work before opening the publication transaction.
+
+For service quotas, register `ResourceQuota` as an Entity in the active Data Graph and
+provision one balance per subject and Resource. Use `withServiceResourceQuota` with the trusted
+subject and root storage. `withServiceResourceAttempt` reserves one unit before invoking the
+provider. Map `ServiceResourceQuotaExhaustedError` to an Operation failure to expose that reason
+to the variant. A committed reservation remains charged even when publication rejects a stale
+candidate. Governed service calls run outside managed Data Graph transactions.
+
+Atlas uses an Item ID and locale as its key and the Markdown content hash as its revision.
+BookOps can use a block ID and locale as its key and its existing `contentHash` and stored
+`source_hash` to compare revisions. Its provider adapters can run inside the derivation
+Operation, with the existing translation repository responsible for a guarded write.
