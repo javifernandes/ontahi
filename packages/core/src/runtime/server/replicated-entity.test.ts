@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { Context, Effect } from 'effect';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { createInMemoryDataGraphStorage, field } from '../../data-graph/index.js';
 import { createInMemoryReplicatedCollectionStorage } from '../../model/replication/collection-observer.js';
 
+import { configureServerRuntime, resetServerRuntimeForTests } from './config.js';
 import {
   createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
@@ -269,6 +270,24 @@ describe('replicated Entity reconciliation Operation', () => {
       { activeStorage },
     );
     const run = (pull: boolean) => runServerDomainOperationRaw(operation, { observe: pull });
+    type SourceResult = NonNullable<
+      Extract<Awaited<ReturnType<typeof run>>, { success: true }>['data']
+    >[number];
+    type Snapshot = NonNullable<
+      Extract<SourceResult, { status: 'fulfilled' }>['value']['snapshot']
+    >;
+    expectTypeOf<Snapshot['frontier']>().toEqualTypeOf<string>();
+    expectTypeOf<Snapshot['records'][number]['record']>().toEqualTypeOf<{ id: string }>();
+
+    type Sources = Parameters<
+      typeof createReplicatedEntityReconciliationOperation<
+        string,
+        { id: string },
+        string,
+        { id: string }
+      >
+    >[1];
+    expectTypeOf<readonly { context: number }[]>().not.toExtend<Sources>();
 
     await expect(run(false)).resolves.toMatchObject({
       success: true,
@@ -296,6 +315,66 @@ describe('replicated Entity reconciliation Operation', () => {
     ]);
   });
 
+  it('marks thrown source failures and keeps them isolated', async () => {
+    const error = new Error('collection unavailable');
+    const Issue = entity({
+      name: 'FailingReconciliationIssue',
+      fields: { id: field.id() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) => records,
+          collection: (collectionId: string) => {
+            if (collectionId === 'unavailable') throw error;
+            return {
+              collectionId,
+              observer: {
+                observe: async () => ({
+                  changes: [],
+                  targetFrontier: 'first',
+                  fetched: 0,
+                  completeness: 'complete' as const,
+                  diagnostics: [],
+                }),
+              },
+            };
+          },
+        },
+      },
+    });
+    const markFailure = vi.fn();
+    configureServerRuntime({
+      telemetry: {
+        withSpan: async (name, _options, run) => run({ name }),
+        getRuntimeAttributes: () => ({}),
+        markSuccess: () => {},
+        markFailure,
+      },
+    });
+    try {
+      const operation = createReplicatedEntityReconciliationOperation(
+        Issue,
+        [{ context: 'unavailable' }, { context: 'healthy' }],
+        { activeStorage: createInMemoryDataGraphStorage() },
+      );
+      await expect(
+        runServerDomainOperationRaw(operation, { observe: true }),
+      ).resolves.toMatchObject({
+        success: true,
+        data: [
+          { status: 'rejected', reason: error },
+          { status: 'fulfilled', value: { status: 'accepted' } },
+        ],
+      });
+      expect(markFailure).toHaveBeenCalledWith(
+        { name: 'ontahi.reconciliation.source' },
+        'source_failed',
+        undefined,
+      );
+    } finally {
+      resetServerRuntimeForTests();
+    }
+  });
+
   it('runs removals in reverse order and writes dependencies first', async () => {
     const executed: string[] = [];
     const record = (action: string) =>
@@ -318,5 +397,18 @@ describe('replicated Entity reconciliation Operation', () => {
     ]);
     await Effect.runPromise(group.remove.pipe(Effect.zipRight(group.put)));
     expect(executed).toEqual(['remove binding', 'remove issue', 'put issue', 'put binding']);
+
+    const Dependency = Context.GenericTag<{ ready: boolean }>('test.publication');
+    const typedGroup = prepareReplicatedEntityPublicationGroup([
+      {
+        entityName: 'Issue',
+        dependencies: [],
+        remove: Effect.zipRight(Dependency, Effect.fail('write-failed' as const)),
+        put: Effect.void,
+      },
+    ]);
+    expectTypeOf(typedGroup.remove).toEqualTypeOf<
+      Effect.Effect<void, 'write-failed', { ready: boolean }>
+    >();
   });
 });

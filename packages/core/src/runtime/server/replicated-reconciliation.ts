@@ -42,22 +42,29 @@ export const createReplicatedEntityReconciliationOperation = <
                   { attributes: { 'ontahi.reconciliation.observe': shouldObserve } },
                   async span => {
                     const startedAt = performance.now();
-                    const runner = createReplicatedEntitySourceRunner(entity, context, options);
-                    const snapshot = !shouldObserve ? await runner.current() : null;
-                    const result = shouldObserve
-                      ? await runner.run()
-                      : {
-                          status: snapshot ? ('reused' as const) : ('missing-baseline' as const),
-                          snapshot,
-                          metrics: null,
-                          diagnostics: [],
-                        };
-                    if (result.status === 'accepted' || result.status === 'reused') {
-                      markRuntimeSuccess(span, { 'ontahi.reconciliation.outcome': result.status });
-                    } else {
-                      markRuntimeFailure(span, result.status);
+                    try {
+                      const runner = createReplicatedEntitySourceRunner(entity, context, options);
+                      const snapshot = !shouldObserve ? await runner.current() : null;
+                      const result = shouldObserve
+                        ? await runner.run()
+                        : {
+                            status: snapshot ? ('reused' as const) : ('missing-baseline' as const),
+                            snapshot,
+                            metrics: null,
+                            diagnostics: [],
+                          };
+                      if (result.status === 'accepted' || result.status === 'reused') {
+                        markRuntimeSuccess(span, {
+                          'ontahi.reconciliation.outcome': result.status,
+                        });
+                      } else {
+                        markRuntimeFailure(span, result.status);
+                      }
+                      return { ...result, durationMs: performance.now() - startedAt };
+                    } catch (error) {
+                      markRuntimeFailure(span, 'source_failed');
+                      throw error;
                     }
-                    return { ...result, durationMs: performance.now() - startedAt };
                   },
                 );
               }),
