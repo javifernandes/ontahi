@@ -148,6 +148,26 @@ ONTAHI_VERCEL_DOCKER_LEASE_PROOF=1 pnpm --filter @ontahi/runtime-vercel-workflow
   src/worker-restart.integration.test.ts -t 'takes over a PostgreSQL'
 ```
 
+### Managed Vercel lost-enqueue-acknowledgment proof
+
+The [preview probe](../../packages/runtime-vercel-workflows/test/fixtures/managed-queue-ack/README.md)
+ran on the dedicated Vercel project. The first dispatcher recorded the SDK-generated identity,
+created the Workflow, and sent a managed queue message with a 70-second delay. The API
+deliberately withheld the successful enqueue receipt from the caller. The second dispatcher
+reused the original Task admission, observed the Workflow in `pending`, and enqueued it with
+the same Workflow ID. The initial empty run listing caught up before the recovery invocation.
+
+The managed run completed from the replacement delivery. In this isolated deployment, the flow
+handler logged another invocation 70.174 seconds after the first enqueue acknowledgment, consistent
+with the original delivery. The handler log did not expose its queue message ID. The history
+and result were identical after that delivery window. There was one Workflow, one
+`run_created`, one `step_started`, and one `step_completed`, with the original Task identity.
+
+Evidence is on [Vercel deployment dpl_9m8DzEpQEuP2D2HFRuaahK5uqteg](https://vercel.com/javierfernandes-projects/ontahi-workflow-crash-probe/9m8DzEpQEuP2D2HFRuaahK5uqteg)
+under Workflow `wrun_01M93MZGJQZA6A8YWE16HARX4N`. Both dispatcher processes used the
+file-backed Task fixture. The PostgreSQL lease and fencing remain covered by the Local World
+proof, and production Task Storage linkage remains a separate implementation step.
+
 ## First slice: a durable timer
 
 Persist a single deadline for an existing run. A timer records the run and wait identity, an
