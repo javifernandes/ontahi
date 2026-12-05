@@ -1,6 +1,6 @@
 # 175. Replicated Entity Reconciliation Operation
 
-Status: next
+Status: current
 
 ## Summary
 
@@ -11,8 +11,8 @@ adapters, scope resolution, and derivation.
 
 ## Evidence
 
-- [Plan 172](../current/172-replicated-collection-observer-and-acceptance-runner.md) owns observer
-  execution and accepted replica snapshots. [Plan 174](../current/174-incremental-entity-publication.md)
+- [Plan 172](172-replicated-collection-observer-and-acceptance-runner.md) owns observer
+  execution and accepted replica snapshots. [Plan 174](174-incremental-entity-publication.md)
   owns the Entity diff and guarded publication.
 - Atlas adopted the declared GitHub source and active PostgreSQL storage in
   [Atlas PR #141](https://github.com/javifernandes/atlas/pull/141). Atlas still creates runners,
@@ -65,9 +65,9 @@ stabilizing it.
 
 ## Acceptance Checklist
 
-- [ ] A scoped GitHub webhook invokes the shared Operation, pulls the intended repository from
+- [x] A scoped GitHub webhook invokes the shared Operation, pulls the intended repository from
       its accepted frontier, and publishes the expected Pull Request and Evidence Binding changes.
-- [ ] A committed Plan rename invokes the same Operation, reads the accepted PR snapshot, and
+- [x] A committed Plan rename invokes the same Operation, reads the accepted PR snapshot, and
       replaces the Evidence Binding when its target changes. Assert zero calls to the GitHub Pull
       Requests API, an unchanged accepted PR frontier and Pull Request row, and the expected
       post-commit relationship Events. Allow the Markdown ingestion path to read the updated
@@ -120,3 +120,19 @@ the GitHub Pull Requests API. BookOps extraction and Atlas adoption remain follo
 [Plan 176](../research/176-derived-variants-and-resource-governance.md) uses BookOps and Beanie to
 test revision-based invalidation and publication for derived variants that consume governed
 Resources. Its translation, quota, and BYOK cases can evolve independently of Atlas adoption.
+
+## Implementation Checkpoint
+
+Core runs scoped declared collection inputs through one server Operation. It distinguishes
+observation, accepted snapshot reuse, and a missing baseline. The publication group orders
+Entity removals and writes around the host transaction's prerequisite work. Atlas keeps
+ownership of source-to-scope resolution, evidence derivation, revision claims, and its
+projection snapshot. The Atlas PostgreSQL fixture bootstraps a baseline, dispatches a signed
+merge webhook, and then dispatches a signed Markdown push. The push replaces the binding,
+preserves the PR frontier and row version, emits both relationship Events, and makes zero
+Pull Requests API calls. A duplicate delivery makes no additional calls or mutations.
+
+Collection observation and reuse are traced through the server telemetry adapter. The host's
+publication stages currently retain their existing telemetry and guards. Broader rebuild
+parity, stale Plan revision races, and removal of the legacy complementary-webhook shortcut
+remain follow-up work under this plan.

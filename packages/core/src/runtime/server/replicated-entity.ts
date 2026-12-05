@@ -218,3 +218,21 @@ export const orderReplicatedEntityPublications = <
   for (const publication of publications) visit(publication.entityName);
   return ordered;
 };
+
+/** Orders both mutation phases so a host can write its own prerequisites between them. */
+export const prepareReplicatedEntityPublicationGroup = <TError, TRequirements>(
+  publications: readonly {
+    readonly entityName: string;
+    readonly dependencies: readonly string[];
+    readonly remove: Effect.Effect<void, TError, TRequirements>;
+    readonly put: Effect.Effect<void, TError, TRequirements>;
+  }[],
+) => {
+  const ordered = orderReplicatedEntityPublications(publications);
+  return {
+    remove: Effect.forEach([...ordered].reverse(), publication => publication.remove, {
+      discard: true,
+    }),
+    put: Effect.forEach(ordered, publication => publication.put, { discard: true }),
+  };
+};

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { Effect } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createInMemoryDataGraphStorage, field } from '../../data-graph/index.js';
 import { createInMemoryReplicatedCollectionStorage } from '../../model/replication/collection-observer.js';
@@ -10,10 +10,12 @@ import {
   createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
+  prepareReplicatedEntityPublicationGroup,
   readReplicatedEntityDependencies,
 } from './replicated-entity.js';
+import { createReplicatedEntityReconciliationOperation } from './replicated-reconciliation.js';
 
-import { entity, layer, ontahi } from './index.js';
+import { entity, layer, ontahi, runServerDomainOperationRaw } from './index.js';
 
 describe('orderReplicatedEntityPublications', () => {
   it('orders prepared publications from declared dependencies and allows external inputs', () => {
@@ -238,5 +240,83 @@ describe('createReplicatedEntitySourceRunner', () => {
     });
     await expect(isolated.current()).resolves.toBeNull();
     await expect(resumed.current()).resolves.toMatchObject({ frontier: 'r1' });
+  });
+});
+
+describe('replicated Entity reconciliation Operation', () => {
+  it('observes the selected collection and reuses accepted inputs without calling observers', async () => {
+    const observe = vi.fn(async (frontier: string | null, _mode: string) => ({
+      changes: [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
+      targetFrontier: frontier ?? 'first',
+      fetched: 1,
+      completeness: 'complete' as const,
+      diagnostics: [],
+    }));
+    const Issue = entity({
+      name: 'ReconciliationIssue',
+      fields: { id: field.id() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) => records,
+          collection: (collectionId: string) => ({ collectionId, observer: { observe } }),
+        },
+      },
+    });
+    const activeStorage = createInMemoryDataGraphStorage();
+    const operation = createReplicatedEntityReconciliationOperation(
+      Issue,
+      [{ context: 'requested' }, { context: 'unselected', observe: false }],
+      { activeStorage },
+    );
+    const run = (pull: boolean) => runServerDomainOperationRaw(operation, { observe: pull });
+
+    await expect(run(false)).resolves.toMatchObject({
+      success: true,
+      data: [
+        { value: { status: 'missing-baseline', snapshot: null } },
+        { value: { status: 'missing-baseline', snapshot: null } },
+      ],
+    });
+    expect(observe).not.toHaveBeenCalled();
+    await expect(run(true)).resolves.toMatchObject({
+      data: [
+        { value: { status: 'accepted', snapshot: { frontier: 'first' } } },
+        { value: { status: 'missing-baseline' } },
+      ],
+    });
+    await expect(run(false)).resolves.toMatchObject({
+      data: [{ value: { status: 'reused', snapshot: { frontier: 'first' }, metrics: null } }, {}],
+    });
+    await expect(run(true)).resolves.toMatchObject({
+      data: [{ value: { status: 'accepted', snapshot: { frontier: 'first' } } }, {}],
+    });
+    expect(observe.mock.calls).toEqual([
+      [null, 'bootstrap'],
+      ['first', 'incremental'],
+    ]);
+  });
+
+  it('runs removals in reverse order and writes dependencies first', async () => {
+    const executed: string[] = [];
+    const record = (action: string) =>
+      Effect.sync(() => {
+        executed.push(action);
+      });
+    const group = prepareReplicatedEntityPublicationGroup([
+      {
+        entityName: 'Binding',
+        dependencies: ['Issue'],
+        remove: record('remove binding'),
+        put: record('put binding'),
+      },
+      {
+        entityName: 'Issue',
+        dependencies: [],
+        remove: record('remove issue'),
+        put: record('put issue'),
+      },
+    ]);
+    await Effect.runPromise(group.remove.pipe(Effect.zipRight(group.put)));
+    expect(executed).toEqual(['remove binding', 'remove issue', 'put issue', 'put binding']);
   });
 });
