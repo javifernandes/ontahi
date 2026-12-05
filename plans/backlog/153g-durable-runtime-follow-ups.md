@@ -17,11 +17,9 @@ and LangGraph. Each follow-up needs its own host scenario and evidence in the
 - Specify timed scheduling and wake-up semantics before adding delayed dispatch or dead-letter
   behavior. The first slice is described below. Parent and child run coordination needs its own
   semantics.
-- Verify the production Vercel submission recovery loop in a managed deployment with
-  PostgreSQL Task Storage. Local World covers the shipped coordinator and the managed preview
-  covers the corresponding provider behavior using a fixture Task store. Verify Ontahí effect
-  reconciliation against a managed deployment if that evidence is needed beyond the
-  engine-only managed probe and the full Local World proof.
+- Verify Ontahí external-effect reconciliation against a managed deployment if that evidence
+  is needed beyond the Local World proof. The managed PostgreSQL submission recovery below
+  covers queue acknowledgment loss and delayed delivery.
 - Compare an additional execution engine or broker only when a host requires a distinct guarantee.
   DBOS, Restate, and Temporal are engine candidates. RabbitMQ, Redis/BullMQ, and NATS JetStream
   are transport candidates. Any candidate must pass the shared contract for the guarantees it
@@ -194,6 +192,28 @@ in a separate case after queue acceptance while the first delivery is held. A re
 worker polls PostgreSQL and resumes the original identity. Local World records one Workflow
 and one create event. In the queue case the retained original delivery also reaches the
 handler and the continuation audit records one execution.
+
+### Managed recovery with PostgreSQL Task Storage
+
+The [full adapter probe](../../packages/runtime-vercel-workflows/test/fixtures/managed-postgres-queue-ack/README.md)
+ran in a protected Vercel preview against isolated Neon PostgreSQL 17. It used the real
+Vercel task runtime, submission poller, Workflow executor, and PostgreSQL Task Storage.
+
+The managed queue acknowledged the first message with a 75-second delay. The submission
+function then exited with SIGKILL before returning the receipt. PostgreSQL held the original
+Task, its submission journal, and its lease. The managed Workflow was still `pending`.
+A separate invocation of `runSubmissionsOnce()` recovered the journal after lease expiry,
+requeued the same Workflow ID, and attached it to the original Task. The compiled Workflow
+step completed that Task through the adapter executor.
+
+The managed provider exposed one new Workflow, one `run_created`, and one completed step.
+PostgreSQL recorded one continuation audit row. A further flow invocation appeared in this
+preview about 76 seconds after the first queue acceptance, consistent with the delayed
+message. The flow log lacked a message ID. The provider history, Task linkage, and audit row
+count remained unchanged after that window.
+
+Evidence is on [deployment dpl_48b7sV765sv8wWdWnht5hHcG55DB](https://vercel.com/javierfernandes-projects/ontahi-workflow-crash-probe/48b7sV765sv8wWdWnht5hHcG55DB)
+for Workflow `wrun_01M93YSV21X52QRXTS40C7M9C8` and Task `managed-postgres-queue-ack-run`.
 
 ## First slice: a durable timer
 
