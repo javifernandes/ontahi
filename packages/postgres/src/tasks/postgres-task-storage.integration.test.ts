@@ -309,6 +309,37 @@ describe('PostgreSQL Task Storage', () => {
     ).resolves.toMatchObject({ status: 'running' });
   });
 
+  it('discovers terminal unlinked submissions after their lease expires', async () => {
+    const store = storage();
+    const ref = { taskId: 'Customer.submit', runId: 'terminal' };
+    const runtime = {
+      name: 'vercel-workflow',
+      submissionProtocol: 'journal-v1' as const,
+      submissionPending: true,
+      submissionJournal: { runId: 'wrun-original', payload: 'opaque' },
+      executionLease: { token: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' },
+    };
+    await Effect.runPromise(store.create({ ...ref, runtime }));
+    await Effect.runPromise(store.update(ref, { status: 'completed', result: 'original' }));
+    const discover = (taskIds: string[]) =>
+      Effect.runPromise(store.listRunnableSubmissions('vercel-workflow', taskIds, 1));
+    await expect(discover([ref.taskId])).resolves.toEqual([]);
+    await Effect.runPromise(
+      store.update(ref, {
+        runtime: {
+          ...runtime,
+          executionLease: { token: 'owner', expiresAt: '2000-01-01T00:00:00.000Z' },
+        },
+      }),
+    );
+    await expect(discover(['other'])).resolves.toEqual([]);
+    await expect(discover([ref.taskId])).resolves.toEqual([ref]);
+    await Effect.runPromise(
+      store.attachRuntimeRef(ref, { name: 'vercel-workflow', runId: 'wrun-original' }),
+    );
+    await expect(discover([ref.taskId])).resolves.toEqual([]);
+  });
+
   it('discovers only due timer identities and recoverable continuations for registered Tasks', async () => {
     const store = storage();
     const taskId = 'Customer.timer-discovery';

@@ -20,6 +20,9 @@ export const task = {
 export const initialize = async () => {
   for (const statement of createPostgresTaskSchemaSql()) await pool.query(statement);
   await pool.query('CREATE TABLE IF NOT EXISTS continuation_audit (run_id text NOT NULL)');
+  await pool.query(
+    'CREATE TABLE IF NOT EXISTS queue_receipt_audit (run_id text PRIMARY KEY, message_id text)',
+  );
 };
 
 export const resume = (ref: { taskId: string; runId: string }) =>

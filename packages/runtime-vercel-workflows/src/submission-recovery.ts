@@ -1,5 +1,6 @@
 import { deserialize, serialize } from 'node:v8';
 
+import { traceRuntimeEffect } from '@ontahi/core/runtime/server';
 import type {
   TaskFailure,
   TaskRunIdentity,
@@ -110,10 +111,11 @@ export const createVercelSubmissionRecovery = (
         ),
       );
 
-      return yield* Effect.gen(function* () {
+      const work = Effect.gen(function* () {
         const source = yield* storage.loadSource(ref);
-        if (!isActiveVercelTask(source)) return undefined;
+        const active = isActiveVercelTask(source);
         let journal = source.runtime?.submissionJournal;
+        if (!active && !journal) return undefined;
         const world = yield* Effect.try({ try: getWorld, catch: providerFailure });
 
         if (!journal) {
@@ -153,6 +155,7 @@ export const createVercelSubmissionRecovery = (
           });
         let status = yield* lookup();
         if (status === undefined) {
+          if (!active) return undefined;
           yield* assertOwned;
           const creation = yield* Effect.either(
             Effect.tryPromise({
@@ -170,17 +173,21 @@ export const createVercelSubmissionRecovery = (
             status = 'pending';
           }
         }
-        if (status === 'pending') {
+        if (active && status === 'pending') {
           yield* assertOwned;
           yield* Effect.tryPromise({
             try: () => world.queue(...requests.dispatch),
             catch: providerFailure,
           });
         }
-        const linked = yield* submission.attach(owner, runId);
+        const linked = yield* submission.attach(owner, runId, status === 'failed');
         if (!linked) return yield* Effect.fail(submissionLeaseLost());
         if (linked.status === 'cancelled') yield* cancel(runId);
         return linked;
+      });
+      return yield* traceRuntimeEffect('ontahi.runtime.task.submission', work, undefined, {
+        attributes: { 'ontahi.task.runtime': 'vercel-workflow' },
+        ...(initial.enqueueTrace ? { links: [initial.enqueueTrace] } : {}),
       }).pipe(Effect.ensuring(Fiber.interrupt(heartbeat)));
     });
 

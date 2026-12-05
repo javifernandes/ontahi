@@ -88,6 +88,12 @@ or readmission. Both runs complete with the original Task and Workflow IDs and a
 `run_created` event. The lost queue response case also releases the original delivery and
 checks the continuation audit contains one execution.
 
+```sh
+pnpm --filter @ontahi/runtime-vercel-workflows... --filter @ontahi/postgres... build
+ONTAHI_VERCEL_DOCKER_LEASE_PROOF=1 pnpm --filter @ontahi/runtime-vercel-workflows test \
+  src/worker-restart.integration.test.ts -t 'recovers the PostgreSQL journal automatically'
+```
+
 The PostgreSQL integration suite also verifies a one-shot timer outside the shared adapter
 suite. The first worker commits the wait and shuts down. A second worker skips the run
 before its deadline and resumes the same run from the saved continuation once due.

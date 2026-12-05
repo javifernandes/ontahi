@@ -19,3 +19,7 @@ From the temporary directory, set `ONTAHI_MANAGED_QUEUE_PREVIEW` and invoke the 
 same encoded Workflow submission before it mutates the managed backend. The second
 reuses the original Task admission, attaches that Workflow ID, and checks the managed
 step history again after the delayed-delivery window.
+
+Run the two commands back to back while the Workflow is still pending. The replacement
+must finish before the original 70-second delay expires. If the original delivery already
+started, use a fresh attempt. The driver checks the journal again after the delay window.

@@ -49,7 +49,10 @@ if (process.argv[2] === 'first') {
   const prepared = await rpc({ action: 'prepare', ref });
   const admitted = await Effect.runPromise(storage.admit(ref, admission));
   assert.equal(admitted.created, true);
-  await writeFile('staged.json', JSON.stringify({ ref, ...prepared }), { mode: 0o600 });
+  const earliestDelivery = Date.now() + 70_000;
+  await writeFile('staged.json', JSON.stringify({ ref, ...prepared, earliestDelivery }), {
+    mode: 0o600,
+  });
   const lost = await rpc({ action: 'send', journal: prepared.journal }, 503);
   assert.equal(lost.acknowledgment, 'intentionally withheld');
   console.log('first dispatcher ended without queue receipt');
@@ -74,6 +77,10 @@ if (process.argv[2] === 'first') {
   for (let i = 0; i < 12; i++) {
     const result = await rpc({ action: 'inspect', runId: staged.runId });
     if (result.status === 'completed') {
+      assert.ok(
+        Date.now() < staged.earliestDelivery,
+        'fresh attempt required: original delivery window reached',
+      );
       assert.equal(result.result.runId, ref.runId);
       assert.equal(result.result.taskId, ref.taskId);
       assert.deepEqual(result.runs, [staged.runId]);

@@ -2,6 +2,7 @@ import 'server-only';
 
 import {
   createOperationFailure,
+  getServerRuntimeConfig,
   type TaskFailure,
   type TaskRuntime,
   validateTaskInput,
@@ -150,6 +151,9 @@ const createRuntime = (
         input: parsedInput,
         trigger: options?.trigger,
         subject: options?.subject,
+        ...(recovery
+          ? { enqueueTrace: getServerRuntimeConfig().telemetry.captureTraceContext?.() }
+          : {}),
         ...(taskRunStore.updateIfStatus || taskRunStore.observeSnapshots
           ? {
               runtime: {

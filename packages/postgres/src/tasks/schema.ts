@@ -55,7 +55,7 @@ export const discoverableTaskEventPredicate = `((status = 'waiting'
 
 export const runnableTaskSubmissionPredicate = `runtime ->> 'submissionProtocol' = 'journal-v1'
   AND runtime ->> 'runId' IS NULL
-  AND (status = 'queued' OR (status IN ('running', 'waiting') AND runtime ? 'submissionJournal'))`;
+  AND (status = 'queued' OR runtime ? 'submissionJournal')`;
 
 export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): readonly string[] => {
   const runs = `"${resolvePostgresTaskTableName(tables)}"`;

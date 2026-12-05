@@ -96,14 +96,13 @@ const postgresLease = process.env.FIXTURE_CLAIM_DATABASE_URL
   : undefined;
 const withPostgresLease = async (ref, recover, onContention) => {
   const signal = AbortSignal.timeout(20_000);
-  let owner;
+  let owner = await Effect.runPromise(postgresLease.claim(ref));
   while (!owner) {
-    owner = await Effect.runPromise(postgresLease.claim(ref));
-    if (owner) break;
     const source = await Effect.runPromise(storage.loadSource(ref));
     if (source.runtime.runId) return recover();
     onContention();
     await delay(40, undefined, { signal });
+    owner = await Effect.runPromise(postgresLease.claim(ref));
   }
   const stop = new AbortController();
   const renew = async () => {
@@ -287,6 +286,10 @@ const handle = async request => {
   }
   if (pathname === '/release-delayed-provider') {
     releaseProvider?.();
+    return Response.json({ ok: true });
+  }
+  if (pathname === '/drain-local-queue' && process.env.FIXTURE_HOLD_FIRST_FLOW) {
+    await world.close();
     return Response.json({ ok: true });
   }
   if (pathname === '/release-first-flow') {

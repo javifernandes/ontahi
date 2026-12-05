@@ -42,7 +42,7 @@ export const createVercelWorkflowSubmission = (storage: SubmissionStorage, lease
         if (
           runtime?.name !== 'vercel-workflow' ||
           runtime.runId ||
-          !isActiveVercelTask(source) ||
+          (!isActiveVercelTask(source) && !runtime.submissionJournal) ||
           (source.status !== 'queued' && !runtime.submissionPending)
         )
           return undefined;
@@ -131,11 +131,23 @@ export const createVercelWorkflowSubmission = (storage: SubmissionStorage, lease
             }
           : undefined,
       ),
-    attach: (owner: VercelWorkflowSubmissionClaim, workflowRunId: string) =>
+    attach: (owner: VercelWorkflowSubmissionClaim, workflowRunId: string, providerFailed = false) =>
       updateOwned(owner, source =>
         !source.runtime?.submissionJournal ||
         source.runtime.submissionJournal.runId === workflowRunId
-          ? { runtime: { name: 'vercel-workflow', runId: workflowRunId } }
+          ? {
+              runtime: { name: 'vercel-workflow', runId: workflowRunId },
+              ...(providerFailed && isActiveVercelTask(source)
+                ? {
+                    status: 'failed' as const,
+                    completedAt: new Date().toISOString(),
+                    error: {
+                      code: 'task_runtime_failed',
+                      message: 'Task runtime reported the run failed.',
+                    },
+                  }
+                : {}),
+            }
           : undefined,
       ),
   };

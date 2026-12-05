@@ -43,6 +43,10 @@ async function action(body: any) {
           'runId' in payload ? payload.runId : '',
           receipt.messageId,
         );
+        await pool.query('INSERT INTO queue_receipt_audit (run_id, message_id) VALUES ($1, $2)', [
+          ref.runId,
+          receipt.messageId,
+        ]);
         process.kill(process.pid, 'SIGKILL');
         return receipt;
       },
@@ -76,6 +80,11 @@ async function action(body: any) {
       },
       workflowId,
       count: rows[0].count,
+      receipts: (
+        await pool.query('SELECT message_id FROM queue_receipt_audit WHERE run_id = $1', [
+          ref.runId,
+        ])
+      ).rows,
       runs: await listWorkflowIds(),
       status: workflowId && (await getRun(workflowId).status),
       events:

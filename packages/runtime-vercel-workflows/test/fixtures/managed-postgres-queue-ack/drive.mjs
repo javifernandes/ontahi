@@ -39,6 +39,9 @@ async function request(kind, allowFailure = false) {
   const status = Number(stdout.slice(split + 1));
   if (allowFailure) {
     assert.ok(status >= 500, `expected lost response, received HTTP ${status}`);
+    const body = stdout.slice(0, split);
+    const response = body.trimStart().startsWith('{') ? JSON.parse(body) : undefined;
+    assert.equal(response?.error, undefined, 'unexpected handler error before the crash');
     return status;
   }
   assert.equal(status, 200, stdout.slice(0, 600));
@@ -60,6 +63,7 @@ if (process.argv[2] === 'first') {
   assert.equal(pending.task.journal, pending.workflowId);
   assert.equal(pending.task.attached, undefined);
   assert.equal(pending.count, 0);
+  assert.equal(pending.receipts.length, 1, 'the managed queue must accept the original message');
   assert.deepEqual(pending.events, ['run_created']);
   assert.ok(pending.runs.every(id => id === pending.workflowId));
   await writeFile('pending.json', JSON.stringify(pending));

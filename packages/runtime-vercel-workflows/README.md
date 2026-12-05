@@ -51,9 +51,10 @@ Atomic admission requires `admit` on Task Storage. Ordered observation uses
 provides these capabilities with the current schema. Use `cancelEventWait(ref)` for a pending
 Event subscription.
 
-The full adapter recovery and external-write reconciliation cases run in Workflow DevKit Local
-World. The managed Vercel probe exercises Workflow's own checkpoint recovery. Recovery across
-the gap between Task admission and Workflow submission remains open.
+Local World covers adapter recovery and external-write reconciliation. A managed Vercel preview
+also verifies submission recovery with PostgreSQL Task Storage. PostgreSQL Tasks with
+`submissionRecovery: true` support recovery between Task admission and provider submission.
+Unjournaled submissions retain that gap.
 
 See the [Durable Operations guide](../../docs/developers/02-core-concepts/09-durable-operations.md)
 for host wiring and the [conformance matrix](../../docs/durable-operation-conformance.md) for

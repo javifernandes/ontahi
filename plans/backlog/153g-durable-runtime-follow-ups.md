@@ -141,6 +141,7 @@ queue behavior is exercised in the separate preview below.
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 
 ```sh
+pnpm --filter @ontahi/runtime-vercel-workflows... --filter @ontahi/postgres... build
 ONTAHI_VERCEL_DOCKER_LEASE_PROOF=1 pnpm --filter @ontahi/runtime-vercel-workflows test \
   src/worker-restart.integration.test.ts -t 'takes over a PostgreSQL'
 ```
@@ -185,7 +186,10 @@ prepared SDK request on the Task row under the submission lease before any provi
 or enqueue. The PostgreSQL discovery index lets a host run
 `runSubmissionsOnce(taskIds)` without observing runs or repeating their invocation. The
 worker recreates a missing provider run using the recorded ID, requeues a pending run, or
-links an already-started run. The conditional attachment clears the journal and lease.
+links an already-started run. A completed Task can still link its Workflow without dispatching
+again or changing its result. An already-failed Workflow is linked and marks an active Task
+failed without waiting for observation. The conditional attachment clears the journal and
+lease. Submission attempts use the shared runtime span with a link to admission when available.
 
 The Local World process probe kills the initial adapter host before provider create and again
 in a separate case after queue acceptance while the first delivery is held. A replacement
@@ -202,7 +206,7 @@ Vercel task runtime, submission poller, Workflow executor, and PostgreSQL Task S
 The managed queue acknowledged the first message with a 75-second delay. The submission
 function then exited with SIGKILL before returning the receipt. PostgreSQL held the original
 Task, its submission journal, and its lease. The managed Workflow was still `pending`.
-A separate invocation of `runSubmissionsOnce()` recovered the journal after lease expiry,
+A separate invocation of `runSubmissionsOnce([task.id])` recovered the journal after lease expiry,
 requeued the same Workflow ID, and attached it to the original Task. The compiled Workflow
 step completed that Task through the adapter executor.
 

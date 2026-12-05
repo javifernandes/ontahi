@@ -585,12 +585,16 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         acquiredAt: string;
       }>;
       const interruptOwner = async () => {
-        await vi.waitFor(
+        const observedExpiry = await vi.waitFor(
           async () => {
-            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+            const state = (await request(successor.origin, '/submission', ref)) as {
+              lease: { expiresAt: string };
+            };
+            expect(state).toMatchObject({
               recoveryState: 'contended',
               lease: { token: ownerToken, expired: false },
             });
+            return state.lease.expiresAt;
           },
           { timeout: 8_000 },
         );
@@ -600,14 +604,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         } else {
           await infrastructure.pause(owner);
         }
-        const state = (await request(successor.origin, '/submission', ref)) as {
-          lease: { expiresAt: string };
-        };
-        expect(state).toMatchObject({
-          recoveryState: 'contended',
-          lease: { token: ownerToken, expired: false },
-        });
-        return state.lease.expiresAt;
+        return observedExpiry;
       };
       const [recovered, originalExpiry] = await Promise.all([pending, interruptOwner()]);
       expect(recovered).toMatchObject({
@@ -691,6 +688,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         { timeout: 15_000 },
       );
       if (queueAckLost) {
+        await request(successor.origin, '/drain-local-queue', ref);
         const audit = await readFile(join(directory, 'queue-continuations.jsonl'), 'utf8');
         expect(
           audit
@@ -827,6 +825,7 @@ it
         admission: 'already-completed',
       });
       if (accepted) {
+        await request(successor.origin, '/drain-local-queue', ref);
         const audit = await readFile(join(directory, 'queue-continuations.jsonl'), 'utf8');
         expect(
           audit
