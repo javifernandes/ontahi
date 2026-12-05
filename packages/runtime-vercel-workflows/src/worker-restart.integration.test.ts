@@ -457,6 +457,7 @@ it.each([
 
 it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   { interruption: 'claimed', ownerStops: 'killed' },
+  { interruption: 'before enqueue', ownerStops: 'killed' },
   { interruption: 'before linkage', ownerStops: 'killed' },
   { interruption: 'before dispatch', ownerStops: 'paused' },
   { interruption: 'before linkage', ownerStops: 'paused' },
@@ -519,6 +520,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         body: JSON.stringify(ref),
         signal: AbortSignal.timeout(30_000),
       }).catch(() => null);
+      const createdWithoutQueue = interruption === 'before enqueue';
       const dispatched = interruption === 'before linkage' || acceptFirst;
       await vi.waitFor(
         async () => {
@@ -527,7 +529,11 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
             recoveryState: inFlight ? 'before dispatch' : interruption,
             lease: { owner: owner.name, expired: false },
             hookReady: dispatched,
-            runs: dispatched ? [{ runId: staged.recordedWorkflowRunId }] : [],
+            runs: createdWithoutQueue
+              ? [{ runId: staged.recordedWorkflowRunId, status: 'pending' }]
+              : dispatched
+                ? [{ runId: staged.recordedWorkflowRunId }]
+                : [],
           });
           expect(state).not.toHaveProperty('task.runtime.runId');
         },
@@ -581,7 +587,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       expect(recovered).toMatchObject({
         task: ref,
         runId: staged.recordedWorkflowRunId,
-        action: dispatched ? 'linked' : 'dispatched',
+        action: createdWithoutQueue ? 'enqueued' : dispatched ? 'linked' : 'dispatched',
         acquiredAt: expect.any(String),
       });
       expect(Date.parse(recovered.acquiredAt)).toBeGreaterThanOrEqual(Date.parse(originalExpiry));
@@ -640,6 +646,15 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         },
         { timeout: 15_000 },
       );
+      if (createdWithoutQueue) {
+        expect(
+          await request(successor.origin, '/submission', { ...ref, audit: true }),
+        ).toMatchObject({
+          createdEvents: 1,
+          task: { status: 'completed', runtime: { runId: staged.recordedWorkflowRunId } },
+          runs: [{ runId: staged.recordedWorkflowRunId, status: 'completed' }],
+        });
+      }
       expect(
         await request(successor.origin, '/admit', { runId: 'another-proposal' }),
       ).toMatchObject({

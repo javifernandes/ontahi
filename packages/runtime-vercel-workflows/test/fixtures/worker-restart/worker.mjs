@@ -225,7 +225,10 @@ const handle = async request => {
       await lease?.assertOwned();
       const result = await journal.recover(
         ref,
-        runId => getRun(runId).exists,
+        async runId => {
+          const run = getRun(runId);
+          return (await run.exists) ? run.status : undefined;
+        },
         async trackedWorld => {
           const run = await start(workflow, [ref], { world: trackedWorld });
           return { runId: run.runId, action: 'dispatched' };
@@ -236,7 +239,7 @@ const handle = async request => {
             await lease?.assertOwned();
           },
           beforeEnqueue: async () => {
-            recoveryState = 'before enqueue';
+            await pauseRecovery('before enqueue');
             await lease?.assertOwned();
           },
           ...(process.env.FIXTURE_LATE_PROVIDER_URL && { create: createThroughDelayedProvider }),
@@ -268,16 +271,18 @@ const handle = async request => {
     const source = await Effect.runPromise(storage.loadSource(ref));
     const { data } = await world.runs.list({ resolveData: 'none' });
     const hook = await world.hooks.getByToken(`restart:${ref.runId}`).catch(() => undefined);
+    const auditedRunId = ref.audit ? journal.read()?.creation[0] : undefined;
+    const countedRunId =
+      auditedRunId ?? (delayedCreate?.outcome !== 'pending' ? delayedCreate?.runId : undefined);
     return Response.json({
       reachedBoundary,
       recoveryState,
       delayedCreate,
-      createdEvents:
-        delayedCreate && delayedCreate.outcome !== 'pending'
-          ? (await world.events.list({ runId: delayedCreate.runId })).data.filter(
-              event => event.eventType === 'run_created',
-            ).length
-          : undefined,
+      createdEvents: countedRunId
+        ? (await world.events.list({ runId: countedRunId })).data.filter(
+            event => event.eventType === 'run_created',
+          ).length
+        : undefined,
       lease: await postgresLease?.read(ref),
       recordedWorkflowRunId: journal.read()?.creation[0],
       task: { status: source.status, runtime: source.runtime, updatedAt: source.updatedAt },

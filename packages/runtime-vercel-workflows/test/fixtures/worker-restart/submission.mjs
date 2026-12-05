@@ -57,21 +57,34 @@ export const createSubmissionJournal = world => {
     };
   };
 
-  const recover = async (ref, exists, submit, { beforeDispatch, beforeEnqueue, create } = {}) => {
+  const recover = async (
+    ref,
+    lookupStatus,
+    submit,
+    { beforeDispatch, beforeEnqueue, create } = {},
+  ) => {
     const entry = read();
     if (!entry) return submit(track(ref));
     if (entry.ref.taskId !== ref.taskId || entry.ref.runId !== ref.runId) {
       throw new Error('Submission belongs to a different Task.');
     }
     const [runId] = entry.creation;
-    if (await exists(runId)) return { runId, action: 'linked' };
+    const resumeExisting = async status => {
+      if (status !== 'pending') return { runId, action: 'linked' };
+      await beforeEnqueue?.();
+      await enqueue(...entry.dispatch);
+      return { runId, action: 'enqueued' };
+    };
+    const status = await lookupStatus(runId);
+    if (status !== undefined) return resumeExisting(status);
 
     await beforeDispatch?.();
     if (create) {
       const created = await create(entry.creation);
       if (!created) {
-        if (!(await exists(runId))) throw new Error('Workflow conflict has no matching run.');
-        return { runId, action: 'linked' };
+        const existingStatus = await lookupStatus(runId);
+        if (existingStatus === undefined) throw new Error('Workflow conflict has no matching run.');
+        return resumeExisting(existingStatus);
       }
     } else {
       await createEvent(...entry.creation);

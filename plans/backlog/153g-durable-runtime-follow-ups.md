@@ -120,9 +120,17 @@ late request returns success. In both cases Local World records one run and one
 `run_created` event. The old lease fences the late enqueue or linkage, the Task snapshot
 stays unchanged after the late reply, and the original Task completes.
 
-These probes use an isolated Local World endpoint and a fixture Task store. Atomic linkage
-in production Task Storage, the gap between create and enqueue, and managed World's lookup,
-conflict, and enqueue semantics still need separate evidence.
+The create-to-enqueue case kills the lease holder after Local World persists `run_created`
+and before the first enqueue call. The successor is already running as a dispatcher and
+does not invoke Local World's startup recovery. After the lease expires it finds the recorded
+Workflow in `pending`, enqueues its original arguments, and links it to the original Task.
+The workflow reaches its hook and completes. Local World records one run and one
+`run_created` event.
+
+These probes use an isolated Local World endpoint and a fixture Task store. A pending
+status alone cannot prove that a previous queue message was never accepted. Atomic linkage
+in production Task Storage and managed World's lookup, conflict, and enqueue semantics still
+need separate evidence.
 
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 
