@@ -233,6 +233,7 @@ export {
   getRuntimeTelemetryAttributes,
   markRuntimeFailure,
   markRuntimeSuccess,
+  traceRuntimeEffect,
   withRuntimeSpan,
 } from './telemetry.js';
 export {

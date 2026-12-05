@@ -335,7 +335,10 @@ export const runTaskStepInVercelWorkflow = executor.runTaskStep;
 Supply the application Task definitions through `getTaskDefinition` and rehydrate graph resources
 with `createExecutionContext`. Tag the Operations selected by the generator with `durable.runtime: 'vercel-workflow'` and
 deploy the generated modules through the host's Vercel Workflow build integration.
-See the [Vercel Workflow adapter README](../../../packages/runtime-vercel-workflows/README.md).
+For automatic submission recovery with PostgreSQL Task Storage, apply the current Task schema
+and set `submissionRecovery: true`. A worker calls `runSubmissionsOnce(taskIds)` in its polling
+loop. It recovers the same Task and Workflow identities from the submission recorded before
+provider calls. See the [Vercel Workflow adapter README](../../../packages/runtime-vercel-workflows/README.md).
 
 ### Cancel from a trusted server
 

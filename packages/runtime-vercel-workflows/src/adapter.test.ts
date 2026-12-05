@@ -1,7 +1,8 @@
+import { createInMemoryTaskStorage } from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createVercelWorkflowTaskRuntime } from './runtime.js';
+import { createVercelWorkflowSubmission, createVercelWorkflowTaskRuntime } from './runtime.js';
 
 vi.mock('server-only', () => ({}));
 
@@ -38,6 +39,41 @@ describe('vercel workflow task runtime adapter', () => {
     claimEvent.mockReset();
     cancelEvent.mockReset();
     listRecent.mockReset();
+  });
+
+  it('leaves leased submissions recoverable when the SDK loses its response', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const memory = createInMemoryTaskStorage();
+      const store = { ...memory, readTimerClock: () => Effect.sync(Date.now) };
+      const runtime = createVercelWorkflowTaskRuntime({
+        taskRunStore: store,
+        resolveWorkflow: () => async () => undefined,
+        submissionLeaseMs: 1_000,
+      });
+      const task = { id: 'fixture.leased-start', run: () => Effect.succeed(undefined) };
+      const ref = { taskId: task.id, runId: 'original' };
+      start.mockRejectedValue(new Error('provider response lost'));
+
+      await expect(
+        Effect.runPromise(Effect.flip(runtime.start(task, undefined, ref))),
+      ).resolves.toMatchObject({ reason: 'task_effect_outcome_ambiguous' });
+      expect(await Effect.runPromise(store.loadSource(ref))).toMatchObject({
+        status: 'queued',
+        runtime: { name: 'vercel-workflow', submissionPending: true },
+      });
+      const recovery = createVercelWorkflowSubmission(store, 1_000);
+      expect(await Effect.runPromise(recovery.claim(ref))).toBeUndefined();
+      vi.setSystemTime(Date.now() + 1_000);
+      const owner = (await Effect.runPromise(recovery.claim(ref)))!;
+      expect(await Effect.runPromise(recovery.attach(owner, 'wrun-original'))).toBeDefined();
+      expect((await Effect.runPromise(store.loadSource(ref))).runtime).toEqual({
+        name: 'vercel-workflow',
+        runId: 'wrun-original',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('creates a durable task run and starts Vercel with only the task run reference', async () => {

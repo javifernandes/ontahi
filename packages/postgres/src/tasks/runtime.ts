@@ -23,6 +23,7 @@ import {
   discoverableTaskTimerPredicate,
   resolvePostgresTaskTableName,
   resolveTaskObservationTableName,
+  runnableTaskSubmissionPredicate,
   taskAdmissionIndexPredicate,
   type PostgresTaskTableNames,
 } from './schema.js';
@@ -380,6 +381,26 @@ const createStorage = (
       catch: toTaskFailure,
     });
 
+  const listRunnableSubmissions: NonNullable<typeof storage.listRunnableSubmissions> = (
+    runtimeName,
+    taskIds,
+    limit,
+  ) =>
+    Effect.tryPromise({
+      try: async () => {
+        const result = await pool.query<{ task_id: string; run_id: string }>(
+          `SELECT task_id, run_id FROM ${table}
+         WHERE runtime ->> 'name' = $1 AND task_id = ANY($2::text[])
+           AND ${runnableTaskSubmissionPredicate}
+           AND COALESCE((runtime -> 'executionLease' ->> 'expiresAt')::timestamptz <= statement_timestamp(), true)
+         ORDER BY updated_at, task_id, run_id LIMIT $3`,
+          [runtimeName, taskIds, limit],
+        );
+        return result.rows.map(row => ({ taskId: row.task_id, runId: row.run_id }));
+      },
+      catch: toTaskFailure,
+    });
+
   const readTimerClock = () =>
     Effect.tryPromise({
       try: async () => {
@@ -396,6 +417,7 @@ const createStorage = (
     observeSnapshots,
     listRunnableTimers,
     listRunnableEventWaits,
+    listRunnableSubmissions,
     readTimerClock,
   };
 };

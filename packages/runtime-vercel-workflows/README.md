@@ -51,10 +51,54 @@ Atomic admission requires `admit` on Task Storage. Ordered observation uses
 provides these capabilities with the current schema. Use `cancelEventWait(ref)` for a pending
 Event subscription.
 
-The full adapter recovery and external-write reconciliation cases run in Workflow DevKit Local
-World. The managed Vercel probe exercises Workflow's own checkpoint recovery. Recovery across
-the gap between Task admission and Workflow submission remains open.
+Local World covers adapter recovery and external-write reconciliation. A managed Vercel preview
+also verifies submission recovery with PostgreSQL Task Storage. PostgreSQL Tasks with
+`submissionRecovery: true` support recovery between Task admission and provider submission.
+Unjournaled submissions retain that gap.
 
 See the [Durable Operations guide](../../docs/developers/02-core-concepts/09-durable-operations.md)
 for host wiring and the [conformance matrix](../../docs/durable-operation-conformance.md) for
 the configurations exercised.
+
+### Fence Workflow submission and linkage
+
+For PostgreSQL Task Storage, set `submissionLeaseMs` on
+`createVercelWorkflowTaskRuntime({ taskRunStore, resolveWorkflow, submissionLeaseMs })`.
+The adapter claims and renews a lease while it calls the Workflow SDK. The provider reference
+is attached once with a conditional Task write that checks ownership and expiry against the
+database clock. An ambiguous provider response leaves the submission recoverable.
+
+A host with a durable submission journal can call
+`createVercelWorkflowSubmission(taskRunStore, submissionLeaseMs)` from the same runtime
+entrypoint. Call `claim(ref)` for the already-admitted Task, renew the claim while doing
+provider work, then call `attach(claim, workflowRunId)`. An undefined attachment means the
+caller lost ownership or the reference was already attached. Reload the Task to obtain its
+current reference. The host supplies a persisted provider identity and determines whether
+to dispatch, requeue, or link based on its journal and the provider result.
+
+### Recover journaled submissions
+
+With PostgreSQL Task Storage, apply the current Task schema and enable
+`submissionRecovery: true` on the same runtime. The lease defaults to 60 seconds.
+The adapter records the Workflow SDK's generated run ID and encoded requests in the
+Task row before it creates or enqueues the Workflow. A worker can discover and recover
+unlinked runs without reading snapshots or repeating the original invocation.
+
+```ts
+const runtime = createVercelWorkflowTaskRuntime({
+  taskRunStore,
+  resolveWorkflow,
+  submissionRecovery: true,
+});
+
+const { attached, failures } = await Effect.runPromise(
+  runtime.runSubmissionsOnce!(['Todo.export']),
+);
+```
+
+Call the poll from a recurring worker loop with the Task IDs owned by the host. Report the
+per-Task failures to the host supervisor. The worker uses the persisted deployment and
+Workflow IDs. It creates a missing Workflow, requeues a pending Workflow with the original
+arguments, or links an already-started Workflow. The PostgreSQL attachment clears the
+pending journal and lease atomically. Submissions admitted without journaling keep their
+previous recovery behavior.

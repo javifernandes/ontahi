@@ -2,6 +2,7 @@ import 'server-only';
 
 import {
   createOperationFailure,
+  getServerRuntimeConfig,
   type TaskFailure,
   type TaskRuntime,
   validateTaskInput,
@@ -13,13 +14,24 @@ import {
   validateTaskInteractionResponse,
 } from '@ontahi/core/runtime/server/tasks';
 import { cloneJson } from '@ontahi/core/value/json';
-import { Effect, Stream } from 'effect';
+import { Effect, Fiber, Stream } from 'effect';
 import { getRun, resumeHook, start } from 'workflow/api';
 
 import type { VercelTaskWorkflowInput, VercelWorkflowTaskRuntimeOptions } from './contracts.js';
 import { vercelInteractionHookToken } from './interactions.js';
 import { isActiveVercelTask, updateVercelTask } from './lifecycle.js';
 import { mapVercelWorkflowStatus, reconcileTaskSnapshot } from './reconciliation.js';
+import { createVercelSubmissionRecovery } from './submission-recovery.js';
+import {
+  createVercelWorkflowSubmission,
+  submissionLeaseLost,
+  type VercelWorkflowSubmissionClaim,
+} from './submission.js';
+
+export {
+  createVercelWorkflowSubmission,
+  type VercelWorkflowSubmissionClaim,
+} from './submission.js';
 
 const now = () => new Date().toISOString();
 
@@ -48,11 +60,30 @@ const defaultCreateRunId = () =>
   globalThis.crypto?.randomUUID?.() ??
   `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 
-export const createVercelWorkflowTaskRuntime = ({
-  taskRunStore,
-  resolveWorkflow,
-  createRunId = defaultCreateRunId,
-}: VercelWorkflowTaskRuntimeOptions): TaskRuntime => ({
+export const createVercelWorkflowTaskRuntime = (options: VercelWorkflowTaskRuntimeOptions) =>
+  createRuntime(
+    options,
+    options.submissionRecovery || options.submissionLeaseMs === undefined
+      ? undefined
+      : createVercelWorkflowSubmission(options.taskRunStore, options.submissionLeaseMs),
+    options.submissionRecovery
+      ? createVercelSubmissionRecovery(options, options.submissionLeaseMs ?? 60_000, cancelWorkflow)
+      : undefined,
+  );
+
+const createRuntime = (
+  {
+    taskRunStore,
+    resolveWorkflow,
+    createRunId = defaultCreateRunId,
+    submissionLeaseMs,
+  }: VercelWorkflowTaskRuntimeOptions,
+  submission: ReturnType<typeof createVercelWorkflowSubmission> | undefined,
+  recovery: ReturnType<typeof createVercelSubmissionRecovery> | undefined,
+): TaskRuntime & {
+  runSubmissionsOnce?: ReturnType<typeof createVercelSubmissionRecovery>['runOnce'];
+} => ({
+  ...(recovery && { runSubmissionsOnce: recovery.runOnce }),
   supportsAtomicAdmission: taskRunStore.admit !== undefined,
   ...(taskRunStore.observeSnapshots && {
     observe: (ref: VercelTaskWorkflowInput) =>
@@ -120,8 +151,16 @@ export const createVercelWorkflowTaskRuntime = ({
         input: parsedInput,
         trigger: options?.trigger,
         subject: options?.subject,
+        ...(recovery
+          ? { enqueueTrace: getServerRuntimeConfig().telemetry.captureTraceContext?.() }
+          : {}),
         ...(taskRunStore.updateIfStatus || taskRunStore.observeSnapshots
-          ? { runtime: { name: 'vercel-workflow' } }
+          ? {
+              runtime: {
+                name: 'vercel-workflow',
+                ...(recovery ? { submissionProtocol: 'journal-v1' as const } : {}),
+              },
+            }
           : {}),
       };
       const admission = options?.admission;
@@ -151,7 +190,18 @@ export const createVercelWorkflowTaskRuntime = ({
                 : ('reused' as const),
         };
       }
+      if (recovery) {
+        const linked = yield* recovery.recover(source);
+        return {
+          taskId: source.taskId,
+          runId: source.runId,
+          status: linked?.status ?? (yield* taskRunStore.loadSource(source)).status,
+          ...(source.subject ? { subject: source.subject } : {}),
+          ...(admission ? { admission: 'created' as const } : {}),
+        };
+      }
       const guarded = taskRunStore.updateIfStatus !== undefined;
+      let owner: VercelWorkflowSubmissionClaim | undefined;
       const workflowRun = yield* Effect.gen(function* () {
         const workflow = yield* Effect.try({
           try: () => {
@@ -161,7 +211,10 @@ export const createVercelWorkflowTaskRuntime = ({
           },
           catch: error => toTaskFailure('task_start_failed', 'Failed to start task.', error),
         });
-        if (guarded) {
+        if (submission) {
+          owner = yield* submission.claim(source);
+          if (!owner) return undefined;
+        } else if (guarded) {
           const submitting = yield* updateVercelTask(
             taskRunStore,
             source,
@@ -170,10 +223,10 @@ export const createVercelWorkflowTaskRuntime = ({
           );
           if (!submitting) return undefined;
         }
-        return yield* Effect.tryPromise({
+        const send = Effect.tryPromise({
           try: () => start(workflow, [{ taskId: task.id, runId }]),
           catch: error =>
-            admission
+            admission || submission
               ? toTaskFailure(
                   'task_effect_outcome_ambiguous',
                   'Vercel Workflow start could not be confirmed.',
@@ -181,8 +234,25 @@ export const createVercelWorkflowTaskRuntime = ({
                 )
               : toTaskFailure('task_start_failed', 'Failed to start task.', error),
         });
+        if (!submission || !owner) return yield* send;
+        const claim = owner;
+        const renew = Effect.sleep(Math.max(1, Math.floor(submissionLeaseMs! / 3))).pipe(
+          Effect.zipRight(submission.renew(claim)),
+        );
+        const heartbeat = yield* Effect.fork(
+          Effect.forever(
+            renew.pipe(
+              Effect.flatMap(snapshot =>
+                snapshot ? Effect.void : Effect.fail(submissionLeaseLost()),
+              ),
+            ),
+          ),
+        );
+        return yield* send.pipe(Effect.ensuring(Fiber.interrupt(heartbeat)));
       }).pipe(
         Effect.tapError(error => {
+          // A lost provider response leaves the claimed submission recoverable after expiry.
+          if (submission && owner) return Effect.succeed(undefined);
           const patch = {
             status: 'failed' as const,
             completedAt: now(),
@@ -192,7 +262,7 @@ export const createVercelWorkflowTaskRuntime = ({
             ? updateVercelTask(
                 taskRunStore,
                 source,
-                candidate => candidate.status === 'queued',
+                candidate => candidate.status === 'queued' && !candidate.runtime?.executionLease,
                 () => patch,
               )
             : taskRunStore.update(source, patch);
@@ -208,14 +278,20 @@ export const createVercelWorkflowTaskRuntime = ({
         return { ...started, status: (yield* taskRunStore.loadSource(source)).status };
       }
       const runtime = { name: 'vercel-workflow', runId: workflowRun.runId };
-      const snapshot = taskRunStore.updateIfStatus
-        ? (yield* updateVercelTask(
-            taskRunStore,
-            source,
-            () => true,
-            () => ({ runtime }),
-          ))!
-        : yield* taskRunStore.attachRuntimeRef(source, runtime);
+      const snapshot =
+        submission && owner
+          ? yield* submission.attach(owner, workflowRun.runId)
+          : taskRunStore.updateIfStatus
+            ? yield* updateVercelTask(
+                taskRunStore,
+                source,
+                candidate =>
+                  !candidate.runtime?.executionLease &&
+                  (!candidate.runtime?.runId || candidate.runtime.runId === workflowRun.runId),
+                () => ({ runtime }),
+              )
+            : yield* taskRunStore.attachRuntimeRef(source, runtime);
+      if (!snapshot) return yield* Effect.fail(submissionLeaseLost());
       if (snapshot.status === 'cancelled') yield* cancelWorkflow(workflowRun.runId);
       const status =
         snapshot.status === 'queued'
@@ -231,7 +307,10 @@ export const createVercelWorkflowTaskRuntime = ({
               () => ({ status }),
             )
           : yield* taskRunStore.update(source, { status });
-        return { ...started, status: (updated ?? (yield* taskRunStore.loadSource(source))).status };
+        return {
+          ...started,
+          status: (updated ?? (yield* taskRunStore.loadSource(source))).status,
+        };
       }
 
       return {
