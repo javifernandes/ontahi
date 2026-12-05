@@ -480,6 +480,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       await buildFixture(directory, { ...process.env, ...env });
       const initial = await infrastructure.start('initial', {
         FIXTURE_SUBMISSION_CRASH: 'recorded before send',
+        FIXTURE_INIT_TASK_STORAGE: '1',
       });
       const submit = request(initial.origin, '/admit', { runId: ref.runId }, 30_000).catch(
         () => null,
@@ -517,6 +518,9 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
           ? { FIXTURE_LATE_PROVIDER_URL: `http://${successor.name}:8080/delayed-provider-create` }
           : {
               FIXTURE_PAUSE_RECOVERY: interruption,
+              ...(ownerStops === 'paused' && interruption === 'before linkage'
+                ? { FIXTURE_STALE_LINK_ID: 'wrun_stale_must_not_attach' }
+                : {}),
               ...(queueAckLost ? { FIXTURE_FLOW_RELAY: `http://${successor.name}:8080` } : {}),
             },
       );
@@ -528,12 +532,14 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       }).catch(() => null);
       const existingPending = interruption === 'before enqueue' || queueAckLost;
       const dispatched = interruption === 'before linkage' || acceptFirst;
-      await vi.waitFor(
+      const ownerToken = await vi.waitFor(
         async () => {
-          const state = await request(owner.origin, '/submission', ref);
+          const state = (await request(owner.origin, '/submission', ref)) as {
+            lease: { token: string };
+          };
           expect(state).toMatchObject({
             recoveryState: inFlight ? 'before dispatch' : interruption,
-            lease: { owner: owner.name, expired: false },
+            lease: { token: expect.any(String), expired: false },
             hookReady: dispatched,
             runs: existingPending
               ? [{ runId: staged.recordedWorkflowRunId, status: 'pending' }]
@@ -542,6 +548,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
                 : [],
           });
           expect(state).not.toHaveProperty('task.runtime.runId');
+          return state.lease.token;
         },
         { timeout: 10_000 },
       );
@@ -582,7 +589,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
           async () => {
             expect(await request(successor.origin, '/submission', ref)).toMatchObject({
               recoveryState: 'contended',
-              lease: { owner: owner.name, expired: false },
+              lease: { token: ownerToken, expired: false },
             });
           },
           { timeout: 8_000 },
@@ -598,7 +605,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         };
         expect(state).toMatchObject({
           recoveryState: 'contended',
-          lease: { owner: owner.name, expired: false },
+          lease: { token: ownerToken, expired: false },
         });
         return state.lease.expiresAt;
       };
@@ -638,6 +645,11 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         if (inFlight) {
           expect(await request(owner.origin, '/submission', ref)).toMatchObject({
             recoveryState: acceptFirst ? 'before enqueue' : 'before linkage',
+          });
+        }
+        if (ownerStops === 'paused' && interruption === 'before linkage') {
+          expect(await request(owner.origin, '/submission', ref)).toMatchObject({
+            recoveryState: 'stale write rejected',
           });
         }
         expect(await request(successor.origin, '/submission', ref)).toMatchObject({
@@ -719,7 +731,9 @@ const createDockerLeaseHosts = async (directory: string, env: Record<string, str
   const paused = new Set<string>();
   const root = resolve(packageRoot, '../..');
   const depsRoot = resolve(await realpath(join(packageRoot, 'node_modules')), '../../..');
-  const pgModule = createRequire(join(depsRoot, 'packages/postgres/package.json')).resolve('pg');
+  const resolvePostgres = createRequire(join(depsRoot, 'packages/postgres/package.json')).resolve;
+  const pgModule = resolvePostgres('pg');
+  const postgresTasks = resolvePostgres('@ontahi/postgres/tasks');
   const close = async () => {
     await Promise.allSettled([...paused].map(container => docker('unpause', container)));
     await Promise.allSettled([...containers].map(container => docker('rm', '-f', container)));
@@ -747,23 +761,6 @@ const createDockerLeaseHosts = async (directory: string, env: Record<string, str
       },
       { timeout: 20_000, interval: 250 },
     );
-    await docker(
-      'exec',
-      database,
-      'psql',
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-U',
-      'postgres',
-      '-c',
-      `
-      CREATE TABLE submission_leases (
-        task_id text NOT NULL, run_id text NOT NULL, owner text NOT NULL, token uuid NOT NULL,
-        acquired_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
-        PRIMARY KEY (task_id, run_id)
-      )
-    `,
-    );
     const start = async (label: string, options: Record<string, string>) => {
       const name = `${network}-${label}`;
       const variables = {
@@ -772,7 +769,7 @@ const createDockerLeaseHosts = async (directory: string, env: Record<string, str
         FIXTURE_HTTP_PORT: '8080',
         FIXTURE_CLAIM_DATABASE_URL: 'postgresql://postgres:fixture@claims/postgres',
         FIXTURE_PG_MODULE: pgModule,
-        FIXTURE_DISPATCHER_NAME: name,
+        ONTAHI_POSTGRES_TASKS_PATH: postgresTasks,
       };
       const id = await docker(
         'run',

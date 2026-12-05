@@ -31,6 +31,7 @@ export type VercelWorkflowTaskStorage = Pick<
   | 'admit'
   | 'observeSnapshots'
   | 'updateIfStatus'
+  | 'readTimerClock'
   | 'create'
   | 'attachRuntimeRef'
   | 'update'
@@ -46,6 +47,8 @@ export type VercelWorkflowTaskRuntimeOptions = {
   taskRunStore: VercelWorkflowTaskStorage;
   resolveWorkflow(taskId: string): VercelTaskWorkflow | undefined;
   createRunId?: () => string;
+  /** Opt into a database-clock lease for Workflow submission and attachment. */
+  submissionLeaseMs?: number;
 };
 
 export type VercelWorkflowTaskExecutorStore = Pick<

@@ -102,9 +102,8 @@ after that expiry.
 The test kills the owner before dispatch and again in a separate case after Local World
 accepts the Workflow, before the provider-reference write. The successor dispatches or links
 the recorded ID, respectively. Both finish the same Task with one provider Workflow.
-The containers share the Local World data, Task state, and staged submission files through a
-bind mount. The probe verifies coordination through PostgreSQL without using the loopback
-claim.
+The containers share the Local World data and staged submission files through a bind mount.
+The current probe keeps Task state and the lease in PostgreSQL Task Storage.
 
 The same fixture freezes the original owner's container while it remains alive. In one case
 it pauses after finding no Workflow and before dispatch. In the other it pauses after
@@ -137,9 +136,8 @@ continuation of the original Task. Local World records one Workflow and one
 `run_created` event.
 
 The held delivery models a previously accepted message still able to arrive. It does not
-establish persistence guarantees for Local World's queue across a host restart. These probes
-use a fixture Task store. Atomic linkage in production Task Storage and managed World's
-lookup, conflict, and enqueue semantics still need separate evidence.
+establish persistence guarantees for Local World's queue across a host restart. Managed
+queue behavior is exercised in the separate preview below.
 
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 
@@ -165,8 +163,22 @@ and result were identical after that delivery window. There was one Workflow, on
 
 Evidence is on [Vercel deployment dpl_9m8DzEpQEuP2D2HFRuaahK5uqteg](https://vercel.com/javierfernandes-projects/ontahi-workflow-crash-probe/9m8DzEpQEuP2D2HFRuaahK5uqteg)
 under Workflow `wrun_01M93MZGJQZA6A8YWE16HARX4N`. Both dispatcher processes used the
-file-backed Task fixture. The PostgreSQL lease and fencing remain covered by the Local World
-proof, and production Task Storage linkage remains a separate implementation step.
+file-backed Task fixture.
+
+### Atomic attachment in PostgreSQL Task Storage
+
+The Vercel adapter can opt into submission leases with `submissionLeaseMs`. The coordinator
+stores the lease on the Task runtime reference. PostgreSQL's conditional Task update checks
+the row revision, the expected runtime reference, and a live lease against the database
+clock in the write that attaches the provider ID. The write also clears the lease. The
+Docker restart proof uses real PostgreSQL Task Storage and pauses a stale dispatcher after
+it reads its lease and before its conditional attachment executes. Its replacement attaches
+the original Workflow ID. PostgreSQL rejects the stale write carrying a different ID.
+The original Workflow and Task complete with that reference.
+
+The host still supplies durable submission journaling and provider recovery. The managed
+preview exercises provider delivery and replay, and the Local World proof exercises leased
+attachment against PostgreSQL.
 
 ## First slice: a durable timer
 

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { deserialize, serialize } from 'node:v8';
 
-import { createPostgresSubmissionLease, SubmissionLeaseLost } from './pg-lease.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSubmissionJournal, withSubmissionClaim } from './submission.mjs';
 
 const server = createServer(async (incoming, outgoing) => {
@@ -41,8 +41,11 @@ const { POST: step } = require('./.well-known/workflow/v1/step.js');
 const { getWorld, setWorld } = await import('workflow/runtime');
 const { getRun, resumeHook, start } = await import('workflow/api');
 const { Effect } = await import('effect');
-const { acceptRaceEvent, storage, task } = await import('./task-host.mjs');
-const { createVercelWorkflowTaskRuntime } = await import(process.env.ONTAHI_RUNTIME_URL);
+const { acceptRaceEvent, initializeStorage, storage, task } = await import('./task-host.mjs');
+await initializeStorage();
+const { createVercelWorkflowTaskRuntime, createVercelWorkflowSubmission } = await import(
+  process.env.ONTAHI_RUNTIME_URL
+);
 
 const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 let workflowName = 'recover';
@@ -66,12 +69,39 @@ const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
 const journal = createSubmissionJournal(world);
 const postgresLease = process.env.FIXTURE_CLAIM_DATABASE_URL
-  ? createPostgresSubmissionLease({
-      connectionString: process.env.FIXTURE_CLAIM_DATABASE_URL,
-      pgModule: process.env.FIXTURE_PG_MODULE,
-      owner: process.env.FIXTURE_DISPATCHER_NAME,
-    })
+  ? createVercelWorkflowSubmission(storage, 6_000)
   : undefined;
+const withPostgresLease = async (ref, recover, onContention) => {
+  const signal = AbortSignal.timeout(20_000);
+  let owner;
+  while (!owner) {
+    owner = await Effect.runPromise(postgresLease.claim(ref));
+    if (owner) break;
+    const source = await Effect.runPromise(storage.loadSource(ref));
+    if (source.runtime.runId) return recover();
+    onContention();
+    await delay(40, undefined, { signal });
+  }
+  const stop = new AbortController();
+  const renew = async () => {
+    if (!(await Effect.runPromise(postgresLease.renew(owner)))) throw new SubmissionLeaseLost();
+  };
+  const heartbeat = (async () => {
+    while (!stop.signal.aborted) {
+      await delay(500, undefined, { signal: stop.signal });
+      await renew();
+    }
+  })().catch(error => {
+    if (!stop.signal.aborted && !(error instanceof SubmissionLeaseLost)) console.error(error);
+  });
+  try {
+    return await recover({ owner, assertOwned: renew });
+  } finally {
+    stop.abort();
+    await heartbeat;
+  }
+};
+class SubmissionLeaseLost extends Error {}
 const pauseAt = boundary => () => {
   reachedBoundary = boundary;
   return holdUntilKilled();
@@ -104,6 +134,7 @@ const runtime = createVercelWorkflowTaskRuntime({
         }
       : storage,
   resolveWorkflow: () => workflow,
+  ...(postgresLease ? { submissionLeaseMs: 6_000 } : {}),
 });
 
 const inspectCheckpoint = async ref => {
@@ -263,21 +294,45 @@ const handle = async request => {
           ...(process.env.FIXTURE_LATE_PROVIDER_URL && { create: createThroughDelayedProvider }),
         },
       );
-      await pauseRecovery('before linkage');
-      await lease?.assertOwned();
-      await Effect.runPromise(
-        storage.attachRuntimeRef(ref, {
-          name: 'vercel-workflow',
-          runId: result.runId,
-        }),
-      );
-      return Response.json({ task: ref, ...result, acquiredAt: lease?.acquiredAt });
+      const staleCandidate = process.env.FIXTURE_STALE_LINK_ID;
+      if (!staleCandidate) await pauseRecovery('before linkage');
+      if (lease) {
+        const linker = staleCandidate
+          ? createVercelWorkflowSubmission(
+              {
+                ...storage,
+                updateIfStatus: (...args) =>
+                  Effect.promise(() => pauseRecovery('before linkage')).pipe(
+                    Effect.zipRight(storage.updateIfStatus(...args)),
+                    Effect.tap(snapshot =>
+                      Effect.sync(() => {
+                        if (!snapshot) recoveryState = 'stale write rejected';
+                      }),
+                    ),
+                  ),
+              },
+              6_000,
+            )
+          : postgresLease;
+        const linked = await Effect.runPromise(
+          linker.attach(lease.owner, staleCandidate ?? result.runId),
+        );
+        if (!linked) throw new SubmissionLeaseLost();
+      } else {
+        await Effect.runPromise(
+          storage.attachRuntimeRef(ref, {
+            name: 'vercel-workflow',
+            runId: result.runId,
+          }),
+        );
+      }
+      return Response.json({ task: ref, ...result, acquiredAt: lease?.owner.acquiredAt });
     };
     const onContention = () => {
       recoveryState = 'contended';
     };
     return postgresLease
-      ? postgresLease.claim(ref, recover, onContention).catch(error => {
+      ? withPostgresLease(ref, recover, onContention).catch(error => {
           if (error instanceof SubmissionLeaseLost) {
             return Response.json({ reason: 'submission_lease_lost' }, { status: 409 });
           }
@@ -302,7 +357,15 @@ const handle = async request => {
             event => event.eventType === 'run_created',
           ).length
         : undefined,
-      lease: await postgresLease?.read(ref),
+      lease:
+        source.runtime?.executionLease && postgresLease
+          ? {
+              ...source.runtime.executionLease,
+              expired:
+                Date.parse(source.runtime.executionLease.expiresAt) <=
+                (await Effect.runPromise(storage.readTimerClock())),
+            }
+          : undefined,
       recordedWorkflowRunId: journal.read()?.creation[0],
       task: { status: source.status, runtime: source.runtime, updatedAt: source.updatedAt },
       runs: data.map(run => ({ runId: run.runId, status: run.status })),

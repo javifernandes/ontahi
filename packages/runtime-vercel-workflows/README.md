@@ -58,3 +58,19 @@ the gap between Task admission and Workflow submission remains open.
 See the [Durable Operations guide](../../docs/developers/02-core-concepts/09-durable-operations.md)
 for host wiring and the [conformance matrix](../../docs/durable-operation-conformance.md) for
 the configurations exercised.
+
+### Fence Workflow submission and linkage
+
+For PostgreSQL Task Storage, set `submissionLeaseMs` on
+`createVercelWorkflowTaskRuntime({ taskRunStore, resolveWorkflow, submissionLeaseMs })`.
+The adapter claims and renews a lease while it calls the Workflow SDK. The provider reference
+is attached once with a conditional Task write that checks ownership and expiry against the
+database clock. An ambiguous provider response leaves the submission recoverable.
+
+A host with a durable submission journal can call
+`createVercelWorkflowSubmission(taskRunStore, submissionLeaseMs)` from the same runtime
+entrypoint. Call `claim(ref)` for the already-admitted Task, renew the claim while doing
+provider work, then call `attach(claim, workflowRunId)`. An undefined attachment means the
+caller lost ownership or the reference was already attached. Reload the Task to obtain its
+current reference. The host supplies a persisted provider identity and determines whether
+to dispatch, requeue, or link based on its journal and the provider result.

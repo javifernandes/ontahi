@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 import {
@@ -31,7 +32,7 @@ const createSource = input =>
     updatedAt: new Date().toISOString(),
   });
 
-export const storage = createTaskStorageAdapter({
+const fileStorage = createTaskStorageAdapter({
   create: async input => createSource(input),
   admit: async (input, admission) => {
     if (!existsSync(path)) {
@@ -89,6 +90,24 @@ export const storage = createTaskStorageAdapter({
   listRecentForActor: unsupported,
   listBySubject: unsupported,
 });
+
+const require = createRequire(resolve('package.json'));
+const postgres = process.env.FIXTURE_CLAIM_DATABASE_URL
+  ? require(process.env.ONTAHI_POSTGRES_TASKS_PATH)
+  : undefined;
+const pool = postgres
+  ? new (require(process.env.FIXTURE_PG_MODULE).Pool)({
+      connectionString: process.env.FIXTURE_CLAIM_DATABASE_URL,
+    })
+  : undefined;
+
+export const storage = pool ? postgres.createPostgresTaskStorage({ pool }) : fileStorage;
+
+export const initializeStorage = async () => {
+  if (process.env.FIXTURE_INIT_TASK_STORAGE) {
+    for (const sql of postgres.createPostgresTaskSchemaSql()) await pool.query(sql);
+  }
+};
 
 const remoteCustomer = effect.reconcilable({
   lookup: (_input, reference) =>
