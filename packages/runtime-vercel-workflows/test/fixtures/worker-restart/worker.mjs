@@ -33,7 +33,7 @@ await new Promise(resolve =>
   ),
 );
 const origin = `http://127.0.0.1:${server.address().port}`;
-process.env.WORKFLOW_LOCAL_BASE_URL = origin;
+process.env.WORKFLOW_LOCAL_BASE_URL = process.env.FIXTURE_FLOW_RELAY ?? origin;
 
 const require = createRequire(import.meta.url);
 const { POST: flow } = require('./.well-known/workflow/v1/flow.js');
@@ -60,6 +60,8 @@ let recoveryState;
 let releaseRecovery;
 let delayedCreate;
 let releaseProvider;
+let heldDelivery;
+let releaseDelivery;
 const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
 const journal = createSubmissionJournal(world);
@@ -144,7 +146,18 @@ const createThroughDelayedProvider = async args => {
 
 const handle = async request => {
   const { pathname } = new URL(request.url);
-  if (pathname.endsWith('/flow')) return flow(request);
+  if (pathname.endsWith('/flow')) {
+    if (!process.env.FIXTURE_HOLD_FIRST_FLOW || heldDelivery) return flow(request);
+
+    // The receiving host retains the HTTP delivery after the sender is killed.
+    await new Promise(resolve => {
+      releaseDelivery = resolve;
+      heldDelivery = { outcome: 'pending' };
+    });
+    const response = await flow(request);
+    heldDelivery = { outcome: 'handled', status: response.status };
+    return response;
+  }
   if (pathname.endsWith('/step')) return step(request);
   if (pathname === '/delayed-provider-create' && process.env.FIXTURE_DELAYED_PROVIDER) {
     const args = deserialize(Buffer.from(await request.arrayBuffer()));
@@ -201,6 +214,10 @@ const handle = async request => {
     releaseProvider?.();
     return Response.json({ ok: true });
   }
+  if (pathname === '/release-first-flow') {
+    releaseDelivery?.();
+    return Response.json({ ok: true });
+  }
   if (pathname === '/recovery-gate') {
     releaseRecovery?.();
     return Response.json({ ok: true });
@@ -242,6 +259,7 @@ const handle = async request => {
             await pauseRecovery('before enqueue');
             await lease?.assertOwned();
           },
+          afterEnqueue: () => pauseRecovery('queue accepted'),
           ...(process.env.FIXTURE_LATE_PROVIDER_URL && { create: createThroughDelayedProvider }),
         },
       );
@@ -278,6 +296,7 @@ const handle = async request => {
       reachedBoundary,
       recoveryState,
       delayedCreate,
+      heldDelivery,
       createdEvents: countedRunId
         ? (await world.events.list({ runId: countedRunId })).data.filter(
             event => event.eventType === 'run_created',

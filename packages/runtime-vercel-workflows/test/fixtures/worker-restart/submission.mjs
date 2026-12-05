@@ -61,7 +61,7 @@ export const createSubmissionJournal = world => {
     ref,
     lookupStatus,
     submit,
-    { beforeDispatch, beforeEnqueue, create } = {},
+    { beforeDispatch, beforeEnqueue, afterEnqueue, create } = {},
   ) => {
     const entry = read();
     if (!entry) return submit(track(ref));
@@ -73,6 +73,7 @@ export const createSubmissionJournal = world => {
       if (status !== 'pending') return { runId, action: 'linked' };
       await beforeEnqueue?.();
       await enqueue(...entry.dispatch);
+      await afterEnqueue?.();
       return { runId, action: 'enqueued' };
     };
     const status = await lookupStatus(runId);
@@ -91,6 +92,7 @@ export const createSubmissionJournal = world => {
     }
     await beforeEnqueue?.();
     await enqueue(...entry.dispatch);
+    await afterEnqueue?.();
     return { runId, action: 'dispatched' };
   };
 

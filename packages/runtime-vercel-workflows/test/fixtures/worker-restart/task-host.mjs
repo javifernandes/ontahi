@@ -205,6 +205,9 @@ export const writeCheckpoint = async ref => {
 };
 
 export const restoreCheckpoint = async ref => {
+  if (process.env.FIXTURE_HOLD_FIRST_FLOW) {
+    appendFileSync(resolve('queue-continuations.jsonl'), `${JSON.stringify(ref)}\n`);
+  }
   const { createVercelWorkflowTaskExecutor } = await import(process.env.ONTAHI_EXECUTOR_URL);
   const executor = createVercelWorkflowTaskExecutor({
     taskRunStore: storage,

@@ -127,10 +127,19 @@ Workflow in `pending`, enqueues its original arguments, and links it to the orig
 The workflow reaches its hook and completes. Local World records one run and one
 `run_created` event.
 
-These probes use an isolated Local World endpoint and a fixture Task store. A pending
-status alone cannot prove that a previous queue message was never accepted. Atomic linkage
-in production Task Storage and managed World's lookup, conflict, and enqueue semantics still
-need separate evidence.
+The lost-enqueue-acknowledgment case holds the first real Local World HTTP delivery on
+the receiving container, before its Workflow handler runs. The enqueue operation succeeds,
+but the dispatcher dies before it can return the acknowledgment. The Workflow remains
+`pending`. After lease expiry the successor sends the recorded queue arguments for
+the same Workflow ID. Once that delivery reaches the hook, the fixture releases the
+first delivery into the actual handler, then resumes the hook. The audit records one
+continuation of the original Task. Local World records one Workflow and one
+`run_created` event.
+
+The held delivery models a previously accepted message still able to arrive. It does not
+establish persistence guarantees for Local World's queue across a host restart. These probes
+use a fixture Task store. Atomic linkage in production Task Storage and managed World's
+lookup, conflict, and enqueue semantics still need separate evidence.
 
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 

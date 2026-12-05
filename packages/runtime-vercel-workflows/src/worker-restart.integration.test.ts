@@ -458,6 +458,7 @@ it.each([
 it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   { interruption: 'claimed', ownerStops: 'killed' },
   { interruption: 'before enqueue', ownerStops: 'killed' },
+  { interruption: 'queue accepted', ownerStops: 'killed' },
   { interruption: 'before linkage', ownerStops: 'killed' },
   { interruption: 'before dispatch', ownerStops: 'paused' },
   { interruption: 'before linkage', ownerStops: 'paused' },
@@ -501,9 +502,11 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       expect(await submit).toBeNull();
 
       const inFlight = ownerStops === 'in-flight';
+      const queueAckLost = interruption === 'queue accepted';
       const acceptFirst = interruption === 'accepted response held';
       const successor = await infrastructure.start('successor', {
         FIXTURE_DISPATCH_ONLY: '1',
+        ...(queueAckLost ? { FIXTURE_HOLD_FIRST_FLOW: '1' } : {}),
         ...(inFlight
           ? { FIXTURE_DELAYED_PROVIDER: acceptFirst ? 'after-acceptance' : 'before-acceptance' }
           : {}),
@@ -512,7 +515,10 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         'owner',
         inFlight
           ? { FIXTURE_LATE_PROVIDER_URL: `http://${successor.name}:8080/delayed-provider-create` }
-          : { FIXTURE_PAUSE_RECOVERY: interruption },
+          : {
+              FIXTURE_PAUSE_RECOVERY: interruption,
+              ...(queueAckLost ? { FIXTURE_FLOW_RELAY: `http://${successor.name}:8080` } : {}),
+            },
       );
       expect(owner.id).not.toBe(successor.id);
       const sending = fetch(new URL('/recover-submission', owner.origin), {
@@ -520,7 +526,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         body: JSON.stringify(ref),
         signal: AbortSignal.timeout(30_000),
       }).catch(() => null);
-      const createdWithoutQueue = interruption === 'before enqueue';
+      const existingPending = interruption === 'before enqueue' || queueAckLost;
       const dispatched = interruption === 'before linkage' || acceptFirst;
       await vi.waitFor(
         async () => {
@@ -529,7 +535,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
             recoveryState: inFlight ? 'before dispatch' : interruption,
             lease: { owner: owner.name, expired: false },
             hookReady: dispatched,
-            runs: createdWithoutQueue
+            runs: existingPending
               ? [{ runId: staged.recordedWorkflowRunId, status: 'pending' }]
               : dispatched
                 ? [{ runId: staged.recordedWorkflowRunId }]
@@ -539,6 +545,19 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         },
         { timeout: 10_000 },
       );
+
+      if (queueAckLost) {
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              heldDelivery: { outcome: 'pending' },
+              hookReady: false,
+              runs: [{ runId: staged.recordedWorkflowRunId, status: 'pending' }],
+            });
+          },
+          { timeout: 10_000 },
+        );
+      }
 
       if (inFlight) {
         await vi.waitFor(
@@ -587,7 +606,7 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       expect(recovered).toMatchObject({
         task: ref,
         runId: staged.recordedWorkflowRunId,
-        action: createdWithoutQueue ? 'enqueued' : dispatched ? 'linked' : 'dispatched',
+        action: existingPending ? 'enqueued' : dispatched ? 'linked' : 'dispatched',
         acquiredAt: expect.any(String),
       });
       expect(Date.parse(recovered.acquiredAt)).toBeGreaterThanOrEqual(Date.parse(originalExpiry));
@@ -636,6 +655,19 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         });
       }
 
+      if (queueAckLost) {
+        await request(successor.origin, '/release-first-flow', ref);
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              heldDelivery: { outcome: 'handled', status: 200 },
+              hookReady: true,
+            });
+          },
+          { timeout: 10_000 },
+        );
+      }
+
       await request(successor.origin, '/resume', ref);
       await vi.waitFor(
         async () => {
@@ -646,7 +678,16 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         },
         { timeout: 15_000 },
       );
-      if (createdWithoutQueue) {
+      if (queueAckLost) {
+        const audit = await readFile(join(directory, 'queue-continuations.jsonl'), 'utf8');
+        expect(
+          audit
+            .trim()
+            .split('\n')
+            .map(line => JSON.parse(line)),
+        ).toEqual([ref]);
+      }
+      if (existingPending) {
         expect(
           await request(successor.origin, '/submission', { ...ref, audit: true }),
         ).toMatchObject({
