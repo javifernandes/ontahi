@@ -91,8 +91,28 @@ and before the Task has its provider reference. The same contender takes the cla
 dispatches the recorded ID in the first case and links the existing ID in the second.
 Both cases verify one Workflow and completion of the original Task.
 
-This claim coordinates processes on one host. A production adapter still needs a recoverable
-claim across hosts and evidence for managed World's lookup, conflict, and enqueue semantics.
+### PostgreSQL lease across isolated dispatchers
+
+An opt-in proof starts the replacement dispatchers in separate Node containers with distinct
+hostnames and network namespaces. The lease is keyed by Task identity in PostgreSQL 17.
+The owner renews against the database clock. The contender sees the live lease, then waits
+for the recorded expiry after the owner exits with SIGKILL. The acquired timestamp is at or
+after that expiry.
+
+The test kills the owner before dispatch and again in a separate case after Local World
+accepts the Workflow, before the provider-reference write. The successor dispatches or links
+the recorded ID, respectively. Both finish the same Task with one provider Workflow.
+The containers share the Local World data, Task state, and staged submission files through a
+bind mount. The probe verifies coordination through PostgreSQL without using the loopback
+claim. An expired owner still running and managed World's lookup, conflict, and enqueue
+semantics require separate evidence.
+
+Run the proof with Docker, the workspace dependencies installed, and the adapter built.
+
+```sh
+ONTAHI_VERCEL_DOCKER_LEASE_PROOF=1 pnpm --filter @ontahi/runtime-vercel-workflows test \
+  src/worker-restart.integration.test.ts -t 'takes over a PostgreSQL'
+```
 
 ## First slice: a durable timer
 

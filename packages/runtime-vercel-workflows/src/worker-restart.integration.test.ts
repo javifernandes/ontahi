@@ -1,8 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -452,6 +454,235 @@ it.each([
   },
   75_000,
 );
+
+it
+  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
+  .each(['claimed', 'before linkage'] as const)(
+  'takes over a PostgreSQL submission lease across containers after %s',
+  async interruption => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-pg-lease-')));
+    const ref = { taskId: 'Fixture.recover', runId: 'original-task-run' };
+    const env = {
+      WORKFLOW_TARGET_WORLD: 'local',
+      WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
+      ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
+      ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
+    };
+    const infrastructure = await createDockerLeaseHosts(directory, env);
+    try {
+      await buildFixture(directory, { ...process.env, ...env });
+      const initial = await infrastructure.start('initial', {
+        FIXTURE_SUBMISSION_CRASH: 'recorded before send',
+      });
+      const submit = request(initial.origin, '/admit', { runId: ref.runId }, 30_000).catch(
+        () => null,
+      );
+      const staged = await vi.waitFor(
+        async () => {
+          const state = (await request(initial.origin, '/submission', ref)) as {
+            recordedWorkflowRunId: string;
+          };
+          expect(state).toMatchObject({
+            reachedBoundary: 'recorded before send',
+            recordedWorkflowRunId: expect.any(String),
+            runs: [],
+          });
+          return state;
+        },
+        { timeout: 10_000 },
+      );
+      await infrastructure.kill(initial);
+      expect(await submit).toBeNull();
+
+      const owner = await infrastructure.start('owner', { FIXTURE_PAUSE_RECOVERY: interruption });
+      const successor = await infrastructure.start('successor', { FIXTURE_DISPATCH_ONLY: '1' });
+      expect(owner.id).not.toBe(successor.id);
+      const sending = request(owner.origin, '/recover-submission', ref, 30_000).catch(() => null);
+      const dispatched = interruption === 'before linkage';
+      await vi.waitFor(
+        async () => {
+          const state = await request(owner.origin, '/submission', ref);
+          expect(state).toMatchObject({
+            recoveryState: interruption,
+            lease: { owner: owner.name, expired: false },
+            hookReady: dispatched,
+            runs: dispatched ? [{ runId: staged.recordedWorkflowRunId }] : [],
+          });
+          expect(state).not.toHaveProperty('task.runtime.runId');
+        },
+        { timeout: 10_000 },
+      );
+
+      const pending = request(successor.origin, '/recover-submission', ref, 30_000) as Promise<{
+        acquiredAt: string;
+      }>;
+      const interruptOwner = async () => {
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              recoveryState: 'contended',
+              lease: { owner: owner.name, expired: false },
+            });
+          },
+          { timeout: 8_000 },
+        );
+        await infrastructure.kill(owner);
+        expect(await sending).toBeNull();
+        const state = (await request(successor.origin, '/submission', ref)) as {
+          lease: { expiresAt: string };
+        };
+        expect(state).toMatchObject({
+          recoveryState: 'contended',
+          lease: { owner: owner.name, expired: false },
+        });
+        return state.lease.expiresAt;
+      };
+      const [recovered, originalExpiry] = await Promise.all([pending, interruptOwner()]);
+      expect(recovered).toMatchObject({
+        task: ref,
+        runId: staged.recordedWorkflowRunId,
+        action: dispatched ? 'linked' : 'dispatched',
+        acquiredAt: expect.any(String),
+      });
+      expect(Date.parse(recovered.acquiredAt)).toBeGreaterThanOrEqual(Date.parse(originalExpiry));
+
+      await vi.waitFor(
+        async () => {
+          expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+            hookReady: true,
+            task: { runtime: { runId: staged.recordedWorkflowRunId } },
+            runs: [{ runId: staged.recordedWorkflowRunId }],
+          });
+        },
+        { timeout: 15_000 },
+      );
+      await request(successor.origin, '/resume', ref);
+      await vi.waitFor(
+        async () => {
+          expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+            task: { status: 'completed' },
+            runs: [{ runId: staged.recordedWorkflowRunId, status: 'completed' }],
+          });
+        },
+        { timeout: 15_000 },
+      );
+      expect(
+        await request(successor.origin, '/admit', { runId: 'another-proposal' }),
+      ).toMatchObject({
+        ...ref,
+        admission: 'already-completed',
+      });
+    } finally {
+      await infrastructure.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+const createDockerLeaseHosts = async (directory: string, env: Record<string, string>) => {
+  const docker = async (...args: string[]) =>
+    (await execute('docker', args, { timeout: 45_000 })).stdout.trim();
+  const network = `ontahi-lease-${randomUUID().slice(0, 10)}`;
+  const database = `${network}-db`;
+  const containers = new Set<string>();
+  const root = resolve(packageRoot, '../..');
+  const depsRoot = resolve(await realpath(join(packageRoot, 'node_modules')), '../../..');
+  const pgModule = createRequire(join(depsRoot, 'packages/postgres/package.json')).resolve('pg');
+  const close = async () => {
+    await Promise.allSettled([...containers].map(container => docker('rm', '-f', container)));
+    await docker('network', 'rm', network);
+  };
+  await docker('network', 'create', network);
+  try {
+    await docker(
+      'run',
+      '-d',
+      '--name',
+      database,
+      '--network',
+      network,
+      '--network-alias',
+      'claims',
+      '-e',
+      'POSTGRES_PASSWORD=fixture',
+      'postgres:17-alpine',
+    );
+    containers.add(database);
+    await vi.waitFor(
+      async () => {
+        await docker('exec', database, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres');
+      },
+      { timeout: 20_000, interval: 250 },
+    );
+    await docker(
+      'exec',
+      database,
+      'psql',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-U',
+      'postgres',
+      '-c',
+      `
+      CREATE TABLE submission_leases (
+        task_id text NOT NULL, run_id text NOT NULL, owner text NOT NULL, token uuid NOT NULL,
+        acquired_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
+        PRIMARY KEY (task_id, run_id)
+      )
+    `,
+    );
+    const start = async (label: string, options: Record<string, string>) => {
+      const name = `${network}-${label}`;
+      const variables = {
+        ...env,
+        ...options,
+        FIXTURE_HTTP_PORT: '8080',
+        FIXTURE_CLAIM_DATABASE_URL: 'postgresql://postgres:fixture@claims/postgres',
+        FIXTURE_PG_MODULE: pgModule,
+        FIXTURE_DISPATCHER_NAME: name,
+      };
+      const id = await docker(
+        'run',
+        '-d',
+        '--name',
+        name,
+        '--hostname',
+        name,
+        '--network',
+        network,
+        '-p',
+        '127.0.0.1::8080',
+        '-w',
+        directory,
+        '-v',
+        `${directory}:${directory}`,
+        ...[...new Set([root, depsRoot])].flatMap(path => ['-v', `${path}:${path}:ro`]),
+        ...Object.entries(variables).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
+        'node:20-alpine',
+        'node',
+        '--conditions=react-server',
+        'worker.mjs',
+      );
+      containers.add(name);
+      await vi.waitFor(
+        async () => {
+          expect(await docker('logs', name)).toContain('ready http://127.0.0.1:8080');
+        },
+        { timeout: 15_000, interval: 250 },
+      );
+      return { name, id, origin: `http://${await docker('port', name, '8080/tcp')}` };
+    };
+    const kill = async ({ name }: { name: string }) => {
+      await docker('kill', '--signal', 'KILL', name);
+      expect(await docker('inspect', '--format', '{{.State.ExitCode}}', name)).toBe('137');
+    };
+    return { start, kill, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+};
 
 const reserveClaimPort = async () => {
   const server = createServer();
