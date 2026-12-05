@@ -76,11 +76,17 @@ before forwarding either World call. A fresh process then drives an explicit rec
   count stays at one through recovery and completion.
 - A pending submission without a recorded ID remains ambiguous. The recovery action rejects it.
 
-The integration asserts the original Task ID and provider ID through completion, including a
-second recovery attempt after linkage. This is a Local World fixture with a single recovery
-caller and a file-backed journal. Production recovery still needs durable storage, coordination
-between concurrent dispatchers, and evidence for managed World's lookup, conflict, and
-enqueue semantics. The probe exercises the World boundary without changing the shipped adapter.
+The integration starts two replacement processes that share the file-backed journal and
+Local World storage. The first holds the submission claim until the other has attempted
+recovery and reported contention. The claim covers discovery, dispatch or linkage, and the
+Task's provider-reference write. The contender rereads that reference and returns the same
+Task and Workflow identities. When the send never happened, the provider run count goes
+from zero to one. After acceptance with a lost response, the count stays at one. Both
+cases complete the original Task, and the fixture also covers admission before any journal exists.
+
+The fixture coordinates with an exclusive file claim. Recovery after the claim holder dies,
+multi-host storage, and managed World's lookup, conflict, and enqueue semantics still need
+evidence before this can ship in the adapter.
 
 ## First slice: a durable timer
 

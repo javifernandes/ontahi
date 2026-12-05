@@ -1,4 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { open, unlink } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { deserialize, serialize } from 'node:v8';
 
 // Isolated Local World probe. Persist the SDK's exact create and enqueue arguments before
@@ -70,4 +72,24 @@ export const createSubmissionJournal = world => {
   };
 
   return { track, recover, read };
+};
+
+// Fixture-only mutual exclusion for the single persisted submission in this directory.
+export const withSubmissionClaim = async (recover, onContention) => {
+  const lock = 'workflow-submission.lock';
+  const signal = AbortSignal.timeout(15_000);
+  let claim;
+  while (!claim) {
+    claim = await open(lock, 'wx').catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+      onContention();
+    });
+    if (!claim) await delay(20, undefined, { signal });
+  }
+  try {
+    return await recover();
+  } finally {
+    await claim.close();
+    await unlink(lock);
+  }
 };

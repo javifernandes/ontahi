@@ -239,10 +239,11 @@ it.each([
   'recorded before send',
   'recorded response lost',
 ] as const)(
-  'measures admission recovery after a process crash: %s',
+  'checks competing dispatchers after a process crash: %s',
   async crashPoint => {
     const accepted = crashPoint.endsWith('response lost');
     const recorded = crashPoint.startsWith('recorded');
+    const canRecover = recorded || !accepted;
     const directory = await mkdtemp(join(tmpdir(), 'ontahi-vercel-admission-'));
     const env = {
       ...process.env,
@@ -252,15 +253,15 @@ it.each([
       ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
     };
     const workers: ReturnType<typeof launch>[] = [];
-    const start = async (boundary?: typeof crashPoint) => {
-      const worker = launch(directory, { ...env, FIXTURE_SUBMISSION_CRASH: boundary });
+    const start = async (options: NodeJS.ProcessEnv = {}) => {
+      const worker = launch(directory, { ...env, ...options });
       workers.push(worker);
       return { ...worker, origin: await worker.ready };
     };
     const ref = { taskId: 'Fixture.recover', runId: 'original-task-run' };
     try {
       await buildFixture(directory, env);
-      const first = await start(crashPoint);
+      const first = await start({ FIXTURE_SUBMISSION_CRASH: crashPoint });
       // The gate withholds the response until this process is killed.
       const interrupted = fetch(new URL('/admit', first.origin), {
         method: 'POST',
@@ -297,9 +298,11 @@ it.each([
       await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
       await expect(interrupted).resolves.toBe('response lost');
 
-      const replacement = await start();
-      const retry = () => request(replacement.origin, '/admit', { runId: 'replacement-proposal' });
-      const repeated = await Promise.all([retry(), retry()]);
+      const replacement = await start({ FIXTURE_PAUSE_RECOVERY: canRecover ? '1' : undefined });
+      const competitor = canRecover ? await start({ FIXTURE_DISPATCH_ONLY: '1' }) : undefined;
+      const retry = (origin = replacement.origin) =>
+        request(origin, '/admit', { runId: 'replacement-proposal' });
+      const repeated = await Promise.all([retry(), retry(competitor?.origin)]);
       for (const attempt of repeated) {
         expect(attempt).toMatchObject({
           ...ref,
@@ -328,19 +331,37 @@ it.each([
       }
       let workflowRunId = originalRunId;
       // The baseline lost-response case has no journal entry and cannot safely recover by ID.
-      if (recorded || !accepted) {
-        const recovery = (await request(replacement.origin, '/recover-submission', ref)) as {
-          runId: string;
-          action: string;
+      if (competitor) {
+        const recover = (origin: string) =>
+          request(origin, '/recover-submission', ref, 20_000) as Promise<{
+            task: typeof ref;
+            runId: string;
+            action: string;
+          }>;
+        const expectRecoveryState = (origin: string, recoveryState: string) =>
+          vi.waitFor(
+            async () => {
+              expect(await request(origin, '/submission', ref)).toMatchObject({ recoveryState });
+            },
+            { timeout: 8_000 },
+          );
+        const compete = async () => {
+          await expectRecoveryState(replacement.origin, 'claimed');
+          const pending = recover(competitor.origin);
+          const release = async () => {
+            await expectRecoveryState(competitor.origin, 'contended');
+            await request(replacement.origin, '/recovery-gate', ref);
+          };
+          const [result] = await Promise.all([pending, release()]);
+          return result;
         };
-        expect(recovery.action).toBe(accepted ? 'linked' : 'dispatched');
-        if (recorded) expect(recovery.runId).toBe(beforeKill.recordedWorkflowRunId);
-        else expect(recovery.runId).toEqual(expect.any(String));
-        workflowRunId = recovery.runId;
-        expect(await request(replacement.origin, '/recover-submission', ref)).toEqual({
-          runId: workflowRunId,
-          action: 'linked',
-        });
+        expect(competitor.child.pid).not.toBe(replacement.child.pid);
+        const [winner, follower] = await Promise.all([recover(replacement.origin), compete()]);
+        expect(winner).toMatchObject({ task: ref, action: accepted ? 'linked' : 'dispatched' });
+        if (recorded) expect(winner.runId).toBe(beforeKill.recordedWorkflowRunId);
+        else expect(winner.runId).toEqual(expect.any(String));
+        workflowRunId = winner.runId;
+        expect(follower).toEqual({ task: ref, runId: workflowRunId, action: 'reused' });
       } else {
         const blocked = await fetch(new URL('/recover-submission', replacement.origin), {
           method: 'POST',
@@ -356,7 +377,7 @@ it.each([
             hookReady: true,
             task: {
               status: 'waiting',
-              ...(recorded || !accepted ? { runtime: { runId: workflowRunId } } : {}),
+              ...(canRecover ? { runtime: { runId: workflowRunId } } : {}),
             },
             runs: [{ runId: workflowRunId }],
           });
@@ -434,11 +455,11 @@ const createProvider = async () => {
   };
 };
 
-const request = async (origin: string, path: string, body?: unknown) => {
+const request = async (origin: string, path: string, body?: unknown, timeoutMs = 5_000) => {
   const response = await fetch(new URL(path, origin), {
     method: 'POST',
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok)
     throw new Error(`${path} returned ${response.status}: ${await response.text()}`);

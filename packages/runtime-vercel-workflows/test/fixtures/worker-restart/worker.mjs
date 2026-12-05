@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
-import { createSubmissionJournal } from './submission.mjs';
+import { createSubmissionJournal, withSubmissionClaim } from './submission.mjs';
 
 const server = createServer(async (incoming, outgoing) => {
   try {
@@ -48,6 +48,8 @@ const workflow = Object.assign(
 );
 const crashPoint = process.env.FIXTURE_SUBMISSION_CRASH;
 let reachedBoundary;
+let recoveryState;
+let releaseRecovery;
 const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
 const journal = createSubmissionJournal(world);
@@ -134,28 +136,46 @@ const handle = async request => {
     );
   }
   const ref = await request.json();
+  if (pathname === '/recovery-gate') {
+    releaseRecovery?.();
+    return Response.json({ ok: true });
+  }
   if (pathname === '/recover-submission') {
-    const source = await Effect.runPromise(storage.loadSource(ref));
-    if (source.runtime.runId)
-      return Response.json({ runId: source.runtime.runId, action: 'linked' });
-    if (!journal.read() && (source.status !== 'queued' || source.runtime.submissionPending)) {
-      return Response.json({ reason: 'submission_identity_unknown' }, { status: 409 });
-    }
-    const result = await journal.recover(
-      ref,
-      runId => getRun(runId).exists,
-      async trackedWorld => {
-        const run = await start(workflow, [ref], { world: trackedWorld });
-        return { runId: run.runId, action: 'dispatched' };
+    return withSubmissionClaim(
+      async () => {
+        recoveryState = 'claimed';
+        if (process.env.FIXTURE_PAUSE_RECOVERY === '1') {
+          await new Promise(resolve => {
+            releaseRecovery = resolve;
+          });
+          releaseRecovery = undefined;
+        }
+        const source = await Effect.runPromise(storage.loadSource(ref));
+        if (source.runtime.runId)
+          return Response.json({ task: ref, runId: source.runtime.runId, action: 'reused' });
+        if (!journal.read() && (source.status !== 'queued' || source.runtime.submissionPending)) {
+          return Response.json({ reason: 'submission_identity_unknown' }, { status: 409 });
+        }
+        const result = await journal.recover(
+          ref,
+          runId => getRun(runId).exists,
+          async trackedWorld => {
+            const run = await start(workflow, [ref], { world: trackedWorld });
+            return { runId: run.runId, action: 'dispatched' };
+          },
+        );
+        await Effect.runPromise(
+          storage.attachRuntimeRef(ref, {
+            name: 'vercel-workflow',
+            runId: result.runId,
+          }),
+        );
+        return Response.json({ task: ref, ...result });
+      },
+      () => {
+        recoveryState = 'contended';
       },
     );
-    await Effect.runPromise(
-      storage.attachRuntimeRef(ref, {
-        name: 'vercel-workflow',
-        runId: result.runId,
-      }),
-    );
-    return Response.json(result);
   }
   if (pathname === '/submission') {
     const source = await Effect.runPromise(storage.loadSource(ref));
@@ -163,6 +183,7 @@ const handle = async request => {
     const hook = await world.hooks.getByToken(`restart:${ref.runId}`).catch(() => undefined);
     return Response.json({
       reachedBoundary,
+      recoveryState,
       recordedWorkflowRunId: journal.read()?.creation[0],
       task: { status: source.status, runtime: source.runtime },
       runs: data.map(run => ({ runId: run.runId, status: run.status })),
@@ -198,5 +219,5 @@ const handle = async request => {
   }
   return new Response(null, { status: 404 });
 };
-await getWorld().start?.();
+if (process.env.FIXTURE_DISPATCH_ONLY !== '1') await getWorld().start?.();
 process.stdout.write(`ready ${origin}\n`);
