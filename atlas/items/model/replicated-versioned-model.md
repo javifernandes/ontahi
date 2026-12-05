@@ -12,6 +12,8 @@ relatedPlans:
   - ontahi://plans/164-derived-models-projections-and-provenance
   - ontahi://plans/169-replicated-versioned-models-kernel-and-materializer-spi
   - ontahi://plans/172-replicated-collection-observer-and-acceptance-runner
+  - ontahi://plans/175-replicated-entity-reconciliation-operation
+  - ontahi://plans/176-derived-variants-and-resource-governance
   - atlas://plans/153-replication-and-adaptive-materialization
   - atlas://plans/156-adaptive-materialization-policy
 ---
@@ -150,3 +152,25 @@ its projection orchestration.
   deletion. Plan 174 protects rows with newer accepted positive events and applies the writes
   and revision claim in the active Entity transaction. A failed write rolls back the batch and
   its claim. A rebuild serves as the equivalence check.
+
+## Derived variants that consume Resources
+
+A derivation Operation can produce a candidate from a known source revision. Publication checks
+that revision again before replacing the visible variant. A governed service call reserves from
+a `ResourceQuota` Entity in the active Data Graph before contacting the provider. The reservation
+commits independently of variant publication, so a result that becomes stale in flight can still
+consume quota. The host resolves the quota subject and configures the Resource connection.
+
+`defineDerivedEntityVariant` declares the Operation and the input mapping for a variant.
+A read reports freshness alongside the last published value. A refresh captures the source
+revision and passes it to the publication guard. The storage boundary compares that revision
+atomically with the current source before replacing the visible value.
+
+## Reconciliation triggers
+
+One server Operation resolves the source inputs for a publication group. The host identifies
+which collections to observe and which accepted snapshots to reuse. Reuse with a missing
+baseline reports that fact without contacting the source. A Markdown change in Atlas can
+therefore derive a new Evidence Binding from a previously accepted Pull Request snapshot.
+The host owns the revision claim and projection transaction, with replicated Entity removals
+and writes ordered around the host's prerequisite writes.

@@ -1,19 +1,22 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { Effect } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { Context, Effect } from 'effect';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { createInMemoryDataGraphStorage, field } from '../../data-graph/index.js';
 import { createInMemoryReplicatedCollectionStorage } from '../../model/replication/collection-observer.js';
 
+import { configureServerRuntime, resetServerRuntimeForTests } from './config.js';
 import {
   createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
+  prepareReplicatedEntityPublicationGroup,
   readReplicatedEntityDependencies,
 } from './replicated-entity.js';
+import { createReplicatedEntityReconciliationOperation } from './replicated-reconciliation.js';
 
-import { entity, layer, ontahi } from './index.js';
+import { entity, layer, ontahi, runServerDomainOperationRaw } from './index.js';
 
 describe('orderReplicatedEntityPublications', () => {
   it('orders prepared publications from declared dependencies and allows external inputs', () => {
@@ -238,5 +241,174 @@ describe('createReplicatedEntitySourceRunner', () => {
     });
     await expect(isolated.current()).resolves.toBeNull();
     await expect(resumed.current()).resolves.toMatchObject({ frontier: 'r1' });
+  });
+});
+
+describe('replicated Entity reconciliation Operation', () => {
+  it('observes the selected collection and reuses accepted inputs without calling observers', async () => {
+    const observe = vi.fn(async (frontier: string | null, _mode: string) => ({
+      changes: [{ kind: 'put' as const, id: 'issue', record: { id: 'issue' } }],
+      targetFrontier: frontier ?? 'first',
+      fetched: 1,
+      completeness: 'complete' as const,
+      diagnostics: [],
+    }));
+    const Issue = entity({
+      name: 'ReconciliationIssue',
+      fields: { id: field.id() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) => records,
+          collection: (collectionId: string) => ({ collectionId, observer: { observe } }),
+        },
+      },
+    });
+    const activeStorage = createInMemoryDataGraphStorage();
+    const operation = createReplicatedEntityReconciliationOperation(
+      Issue,
+      [{ context: 'requested' }, { context: 'unselected', observe: false }],
+      { activeStorage },
+    );
+    const run = (pull: boolean) => runServerDomainOperationRaw(operation, { observe: pull });
+    type SourceResult = NonNullable<
+      Extract<Awaited<ReturnType<typeof run>>, { success: true }>['data']
+    >[number];
+    type Snapshot = NonNullable<
+      Extract<SourceResult, { status: 'fulfilled' }>['value']['snapshot']
+    >;
+    expectTypeOf<Snapshot['frontier']>().toEqualTypeOf<string>();
+    expectTypeOf<Snapshot['records'][number]['record']>().toEqualTypeOf<{ id: string }>();
+
+    type Sources = Parameters<
+      typeof createReplicatedEntityReconciliationOperation<
+        string,
+        { id: string },
+        string,
+        { id: string }
+      >
+    >[1];
+    expectTypeOf<readonly { context: number }[]>().not.toExtend<Sources>();
+
+    await expect(run(false)).resolves.toMatchObject({
+      success: true,
+      data: [
+        { value: { status: 'missing-baseline', snapshot: null } },
+        { value: { status: 'missing-baseline', snapshot: null } },
+      ],
+    });
+    expect(observe).not.toHaveBeenCalled();
+    await expect(run(true)).resolves.toMatchObject({
+      data: [
+        { value: { status: 'accepted', snapshot: { frontier: 'first' } } },
+        { value: { status: 'missing-baseline' } },
+      ],
+    });
+    await expect(run(false)).resolves.toMatchObject({
+      data: [{ value: { status: 'reused', snapshot: { frontier: 'first' }, metrics: null } }, {}],
+    });
+    await expect(run(true)).resolves.toMatchObject({
+      data: [{ value: { status: 'accepted', snapshot: { frontier: 'first' } } }, {}],
+    });
+    expect(observe.mock.calls).toEqual([
+      [null, 'bootstrap'],
+      ['first', 'incremental'],
+    ]);
+  });
+
+  it('marks thrown source failures and keeps them isolated', async () => {
+    const error = new Error('collection unavailable');
+    const Issue = entity({
+      name: 'FailingReconciliationIssue',
+      fields: { id: field.id() },
+      replicated: {
+        source: {
+          project: (records: readonly { id: string }[]) => records,
+          collection: (collectionId: string) => {
+            if (collectionId === 'unavailable') throw error;
+            return {
+              collectionId,
+              observer: {
+                observe: async () => ({
+                  changes: [],
+                  targetFrontier: 'first',
+                  fetched: 0,
+                  completeness: 'complete' as const,
+                  diagnostics: [],
+                }),
+              },
+            };
+          },
+        },
+      },
+    });
+    const markFailure = vi.fn();
+    configureServerRuntime({
+      telemetry: {
+        withSpan: async (name, _options, run) => run({ name }),
+        getRuntimeAttributes: () => ({}),
+        markSuccess: () => {},
+        markFailure,
+      },
+    });
+    try {
+      const operation = createReplicatedEntityReconciliationOperation(
+        Issue,
+        [{ context: 'unavailable' }, { context: 'healthy' }],
+        { activeStorage: createInMemoryDataGraphStorage() },
+      );
+      await expect(
+        runServerDomainOperationRaw(operation, { observe: true }),
+      ).resolves.toMatchObject({
+        success: true,
+        data: [
+          { status: 'rejected', reason: error },
+          { status: 'fulfilled', value: { status: 'accepted' } },
+        ],
+      });
+      expect(markFailure).toHaveBeenCalledWith(
+        { name: 'ontahi.reconciliation.source' },
+        'source_failed',
+        undefined,
+      );
+    } finally {
+      resetServerRuntimeForTests();
+    }
+  });
+
+  it('runs removals in reverse order and writes dependencies first', async () => {
+    const executed: string[] = [];
+    const record = (action: string) =>
+      Effect.sync(() => {
+        executed.push(action);
+      });
+    const group = prepareReplicatedEntityPublicationGroup([
+      {
+        entityName: 'Binding',
+        dependencies: ['Issue'],
+        remove: record('remove binding'),
+        put: record('put binding'),
+      },
+      {
+        entityName: 'Issue',
+        dependencies: [],
+        remove: record('remove issue'),
+        put: record('put issue'),
+      },
+    ]);
+    await Effect.runPromise(group.remove.pipe(Effect.zipRight(group.put)));
+    expect(executed).toEqual(['remove binding', 'remove issue', 'put issue', 'put binding']);
+
+    const Dependency = Context.GenericTag<{ ready: boolean }>('test.publication');
+    const typedGroup = prepareReplicatedEntityPublicationGroup([
+      {
+        entityName: 'Issue',
+        dependencies: [],
+        remove: Effect.zipRight(Dependency, Effect.fail('write-failed' as const)),
+        put: Effect.void,
+      },
+    ]);
+    expectTypeOf(typedGroup.remove).toEqualTypeOf<
+      Effect.Effect<void, 'write-failed', { ready: boolean }>
+    >();
   });
 });

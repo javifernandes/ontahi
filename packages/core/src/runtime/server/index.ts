@@ -189,6 +189,12 @@ export {
   type ServiceResourceLimits,
 } from './service/resource-governance.js';
 export {
+  ResourceQuota,
+  ServiceResourceQuotaExhaustedError,
+  withServiceResourceQuota,
+  type ServiceResourceQuotaBinding,
+} from './service/resource-quota.js';
+export {
   getCurrentResourceEvidenceDisclosure,
   projectCurrentResourceEvidence,
   projectResourceEvidence,
@@ -602,7 +608,13 @@ export {
   createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
+  prepareReplicatedEntityPublicationGroup,
   readReplicatedEntityDependencies,
   type ReplicatedEntityCollectionSource,
   type ReplicatedEntityDeclaration,
 } from './replicated-entity.js';
+export { createReplicatedEntityReconciliationOperation } from './replicated-reconciliation.js';
+export {
+  defineDerivedEntityVariant,
+  type DerivedEntityVariantStorage,
+} from './derived-entity-variant.js';

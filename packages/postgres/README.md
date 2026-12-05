@@ -13,6 +13,20 @@ See the canonical [Relations](../../docs/developers/02-core-concepts/03-relation
 [runtime composition](../../docs/developers/03-runtimes/01-runtime-composition-and-capabilities.md)
 chapters for the application-level lifecycle. This README documents provider-specific behavior.
 
+## Resource quotas
+
+Register the Core `ResourceQuota` Entity with the application's Data Graph storage and create
+its table through a host migration. Store one row per subject and Resource with a unique
+constraint on that pair and a nonnegative integer balance. Use the application's usual Entity
+mapping conventions.
+
+The host supplies the root application storage and trusted subject through
+`withServiceResourceQuota`. Governed service calls reserve one unit through a conditional
+Entity mutation before contacting the provider. A committed reservation remains charged if
+the provider fails or the result cannot be published. Invoke governed service calls outside
+Data Graph transactions. Resource Governance rejects an attempt in a managed transaction before
+reserving quota or contacting the provider.
+
 ## Data Graph
 
 The host owns its PostgreSQL schema and migrations. When the storage is composed through
