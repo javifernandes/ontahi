@@ -1,11 +1,17 @@
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
-import { field, graphSchema } from '../../data-graph/index.js';
+import { createInMemoryDataGraphStorage, field, graphSchema } from '../../data-graph/index.js';
 
 import { defineDerivedEntityVariant } from './derived-entity-variant.js';
 import { defineDomainOperation, defineDomainOperationsForEntity } from './domain-operations.js';
-import { failOperation } from './failures.js';
+import { createOperationFailure } from './failures.js';
+import { withServiceResourceAttempt } from './service/resource-attempt.js';
+import {
+  ResourceQuota,
+  ServiceResourceQuotaExhaustedError,
+  withServiceResourceQuota,
+} from './service/resource-quota.js';
 
 describe('declared Entity variant', () => {
   it('uses the declared Operation and the captured revision for guarded publication', async () => {
@@ -65,15 +71,31 @@ describe('declared Entity variant', () => {
 
   it('preserves publication when the Operation fails or returns no output', async () => {
     const owner = { name: 'VariantFailureProofItem' };
+    const resourceId = 'translation';
+    const subjectId = 'workspace';
+    const provider = vi.fn(async () => 'Translated');
+    const quotaStorage = createInMemoryDataGraphStorage({
+      entities: [ResourceQuota],
+      dataset: {
+        ResourceQuota: [{ id: 'empty-quota', resourceId, subjectId, remaining: 0 }],
+      },
+    });
     const { derive } = defineDomainOperationsForEntity(
       owner,
       {
         derive: defineDomainOperation({
           input: graphSchema.object({ locale: field.string() }),
           run: ({ locale }) =>
-            locale === 'en'
-              ? failOperation('service_resource_quota_exhausted', 'Quota exhausted.')
-              : Effect.succeed(locale === 'fr' ? undefined : 'Translated'),
+            Effect.gen(function* () {
+              if (locale !== 'en') return undefined;
+              return yield* Effect.tryPromise({
+                try: () => withServiceResourceAttempt({ resourceId }, provider),
+                catch: error =>
+                  error instanceof ServiceResourceQuotaExhaustedError
+                    ? createOperationFailure(error.code, error.message)
+                    : createOperationFailure('translation_failed', 'Translation failed.'),
+              });
+            }),
         }),
       },
       { exposure: 'server-only', layer: 'tests.variants' },
@@ -87,10 +109,15 @@ describe('declared Entity variant', () => {
       storage: { load: async () => ({ source, published: previous }), publishIfCurrent },
     });
 
-    await expect(variant.refresh('en')).resolves.toEqual({
+    await expect(
+      withServiceResourceQuota({ storage: quotaStorage, resourceId, subjectId }, () =>
+        variant.refresh('en'),
+      ),
+    ).resolves.toEqual({
       status: 'failed',
       reason: 'service_resource_quota_exhausted',
     });
+    expect(provider).not.toHaveBeenCalled();
     await expect(variant.refresh('fr')).resolves.toEqual({
       status: 'failed',
       reason: 'variant-output-missing',

@@ -26,7 +26,11 @@ export type DerivedEntityVariantStorage<TKey, TSource, TValue> = {
   publishIfCurrent(key: TKey, candidate: PublishedVariant<TValue>): Promise<boolean>;
 };
 
-/** Declare how a persisted Entity variant reads, derives, and publishes its value. */
+/**
+ * Declare how a persisted Entity variant reads, derives, and publishes its value.
+ * Refresh carries the Operation's failure reason through to its result. Derivation Operations
+ * map adapter errors, including Resource quota exhaustion, to domain failures at their boundary.
+ */
 export const defineDerivedEntityVariant = <
   TEntity extends { readonly name: string },
   TKey,
