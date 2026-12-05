@@ -234,13 +234,17 @@ it.each([
 );
 
 it.each([
-  'before submission',
-  'response lost',
-  'recorded before send',
-  'recorded response lost',
+  { crashPoint: 'before submission' },
+  { crashPoint: 'response lost' },
+  { crashPoint: 'recorded before send' },
+  { crashPoint: 'recorded response lost' },
+  { crashPoint: 'recorded before send', killOwnerAt: 'claimed' },
+  { crashPoint: 'recorded before send', killOwnerAt: 'before linkage' },
 ] as const)(
-  'checks competing dispatchers after a process crash: %s',
-  async crashPoint => {
+  'checks competing dispatchers after $crashPoint (kill claim owner at $killOwnerAt)',
+  async scenario => {
+    const { crashPoint } = scenario;
+    const killOwnerAt = 'killOwnerAt' in scenario ? scenario.killOwnerAt : undefined;
     const accepted = crashPoint.endsWith('response lost');
     const recorded = crashPoint.startsWith('recorded');
     const canRecover = recorded || !accepted;
@@ -252,15 +256,21 @@ it.each([
       ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
       ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
     };
+    let claimPort: number;
     const workers: ReturnType<typeof launch>[] = [];
     const start = async (options: NodeJS.ProcessEnv = {}) => {
-      const worker = launch(directory, { ...env, ...options });
+      const worker = launch(directory, {
+        ...env,
+        FIXTURE_CLAIM_PORT: String(claimPort),
+        ...options,
+      });
       workers.push(worker);
       return { ...worker, origin: await worker.ready };
     };
     const ref = { taskId: 'Fixture.recover', runId: 'original-task-run' };
     try {
       await buildFixture(directory, env);
+      claimPort = await reserveClaimPort();
       const first = await start({ FIXTURE_SUBMISSION_CRASH: crashPoint });
       // The gate withholds the response until this process is killed.
       const interrupted = fetch(new URL('/admit', first.origin), {
@@ -298,7 +308,9 @@ it.each([
       await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
       await expect(interrupted).resolves.toBe('response lost');
 
-      const replacement = await start({ FIXTURE_PAUSE_RECOVERY: canRecover ? '1' : undefined });
+      const replacement = await start({
+        FIXTURE_PAUSE_RECOVERY: canRecover ? (killOwnerAt ?? 'claimed') : undefined,
+      });
       const competitor = canRecover ? await start({ FIXTURE_DISPATCH_ONLY: '1' }) : undefined;
       const retry = (origin = replacement.origin) =>
         request(origin, '/admit', { runId: 'replacement-proposal' });
@@ -346,22 +358,51 @@ it.each([
             { timeout: 8_000 },
           );
         const compete = async () => {
-          await expectRecoveryState(replacement.origin, 'claimed');
+          await expectRecoveryState(replacement.origin, killOwnerAt ?? 'claimed');
           const pending = recover(competitor.origin);
           const release = async () => {
             await expectRecoveryState(competitor.origin, 'contended');
-            await request(replacement.origin, '/recovery-gate', ref);
+            if (!killOwnerAt) {
+              await request(replacement.origin, '/recovery-gate', ref);
+              return;
+            }
+            await vi.waitFor(
+              async () => {
+                const submission = await request(replacement.origin, '/submission', ref);
+                const dispatched = killOwnerAt === 'before linkage';
+                expect(submission).toMatchObject({
+                  hookReady: dispatched,
+                  runs: dispatched ? [{ runId: beforeKill.recordedWorkflowRunId }] : [],
+                });
+                expect(submission).not.toHaveProperty('task.runtime.runId');
+              },
+              { timeout: 8_000 },
+            );
+            expect(replacement.child.kill('SIGKILL')).toBe(true);
+            await expect(replacement.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
           };
           const [result] = await Promise.all([pending, release()]);
           return result;
         };
         expect(competitor.child.pid).not.toBe(replacement.child.pid);
-        const [winner, follower] = await Promise.all([recover(replacement.origin), compete()]);
-        expect(winner).toMatchObject({ task: ref, action: accepted ? 'linked' : 'dispatched' });
-        if (recorded) expect(winner.runId).toBe(beforeKill.recordedWorkflowRunId);
-        else expect(winner.runId).toEqual(expect.any(String));
-        workflowRunId = winner.runId;
-        expect(follower).toEqual({ task: ref, runId: workflowRunId, action: 'reused' });
+        const owner = recover(replacement.origin);
+        if (killOwnerAt) {
+          const [interrupted, successor] = await Promise.all([owner.catch(() => null), compete()]);
+          expect(interrupted).toBeNull();
+          expect(successor).toEqual({
+            task: ref,
+            runId: beforeKill.recordedWorkflowRunId,
+            action: killOwnerAt === 'claimed' ? 'dispatched' : 'linked',
+          });
+          workflowRunId = successor.runId;
+        } else {
+          const [winner, follower] = await Promise.all([owner, compete()]);
+          expect(winner).toMatchObject({ task: ref, action: accepted ? 'linked' : 'dispatched' });
+          if (recorded) expect(winner.runId).toBe(beforeKill.recordedWorkflowRunId);
+          else expect(winner.runId).toEqual(expect.any(String));
+          workflowRunId = winner.runId;
+          expect(follower).toEqual({ task: ref, runId: workflowRunId, action: 'reused' });
+        }
       } else {
         const blocked = await fetch(new URL('/recover-submission', replacement.origin), {
           method: 'POST',
@@ -371,9 +412,10 @@ it.each([
         expect(blocked.status).toBe(409);
         expect(await blocked.json()).toEqual({ reason: 'submission_identity_unknown' });
       }
+      const finisher = killOwnerAt ? competitor! : replacement;
       await vi.waitFor(
         async () => {
-          expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
+          expect(await request(finisher.origin, '/submission', ref)).toMatchObject({
             hookReady: true,
             task: {
               status: 'waiting',
@@ -384,17 +426,20 @@ it.each([
         },
         { timeout: 15_000 },
       );
-      await request(replacement.origin, '/resume', ref);
+      await request(finisher.origin, '/resume', ref);
       await vi.waitFor(
         async () => {
-          expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
+          expect(await request(finisher.origin, '/submission', ref)).toMatchObject({
             task: { status: 'completed' },
             runs: [{ runId: workflowRunId, status: 'completed' }],
           });
         },
         { timeout: 15_000 },
       );
-      expect(await retry()).toMatchObject({ ...ref, admission: 'already-completed' });
+      expect(await retry(finisher.origin)).toMatchObject({
+        ...ref,
+        admission: 'already-completed',
+      });
     } finally {
       await Promise.all(
         workers.map(worker => {
@@ -407,6 +452,20 @@ it.each([
   },
   75_000,
 );
+
+const reserveClaimPort = async () => {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  await new Promise<void>((resolve, reject) =>
+    server.close(error => (error ? reject(error) : resolve())),
+  );
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP claim address.');
+  return address.port;
+};
 
 const buildFixture = async (directory: string, env: NodeJS.ProcessEnv) => {
   await cp(join(packageRoot, 'test/fixtures/worker-restart'), directory, { recursive: true });

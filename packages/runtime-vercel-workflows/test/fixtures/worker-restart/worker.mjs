@@ -140,16 +140,19 @@ const handle = async request => {
     releaseRecovery?.();
     return Response.json({ ok: true });
   }
+  const pauseRecovery = async boundary => {
+    recoveryState = boundary;
+    if (process.env.FIXTURE_PAUSE_RECOVERY !== boundary) return;
+    await new Promise(resolve => {
+      releaseRecovery = resolve;
+    });
+    releaseRecovery = undefined;
+  };
   if (pathname === '/recover-submission') {
     return withSubmissionClaim(
+      Number(process.env.FIXTURE_CLAIM_PORT),
       async () => {
-        recoveryState = 'claimed';
-        if (process.env.FIXTURE_PAUSE_RECOVERY === '1') {
-          await new Promise(resolve => {
-            releaseRecovery = resolve;
-          });
-          releaseRecovery = undefined;
-        }
+        await pauseRecovery('claimed');
         const source = await Effect.runPromise(storage.loadSource(ref));
         if (source.runtime.runId)
           return Response.json({ task: ref, runId: source.runtime.runId, action: 'reused' });
@@ -164,6 +167,7 @@ const handle = async request => {
             return { runId: run.runId, action: 'dispatched' };
           },
         );
+        await pauseRecovery('before linkage');
         await Effect.runPromise(
           storage.attachRuntimeRef(ref, {
             name: 'vercel-workflow',

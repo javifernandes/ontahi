@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { open, unlink } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deserialize, serialize } from 'node:v8';
 
@@ -74,22 +74,41 @@ export const createSubmissionJournal = world => {
   return { track, recover, read };
 };
 
-// Fixture-only mutual exclusion for the single persisted submission in this directory.
-export const withSubmissionClaim = async (recover, onContention) => {
-  const lock = 'workflow-submission.lock';
+// Local fixture claim. The OS releases the loopback listener when its owner dies.
+export const withSubmissionClaim = async (port, recover, onContention) => {
   const signal = AbortSignal.timeout(15_000);
-  let claim;
-  while (!claim) {
-    claim = await open(lock, 'wx').catch(error => {
-      if (error.code !== 'EEXIST') throw error;
-      onContention();
+  const claim = createServer(socket => socket.destroy());
+  const listen = () =>
+    new Promise((resolve, reject) => {
+      const onError = error => {
+        claim.off('listening', onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        claim.off('error', onError);
+        resolve();
+      };
+      claim.once('error', onError);
+      claim.once('listening', onListening);
+      claim.listen(port, '127.0.0.1');
     });
-    if (!claim) await delay(20, undefined, { signal });
+
+  for (;;) {
+    try {
+      await listen();
+      break;
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      onContention();
+      await delay(20, undefined, { signal });
+    }
   }
+
   try {
     return await recover();
   } finally {
-    await claim.close();
-    await unlink(lock);
+    await new Promise((resolve, reject) =>
+      claim.close(error => (error ? reject(error) : resolve())),
+    );
   }
 };

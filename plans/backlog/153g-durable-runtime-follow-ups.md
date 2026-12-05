@@ -84,9 +84,15 @@ Task and Workflow identities. When the send never happened, the provider run cou
 from zero to one. After acceptance with a lost response, the count stays at one. Both
 cases complete the original Task, and the fixture also covers admission before any journal exists.
 
-The fixture coordinates with an exclusive file claim. Recovery after the claim holder dies,
-multi-host storage, and managed World's lookup, conflict, and enqueue semantics still need
-evidence before this can ship in the adapter.
+The claim uses an exclusive loopback listener that the operating system releases on process
+death. The takeover cases wait for the second process to report contention, then kill the
+claim holder either before it sends to Local World or after the Workflow parks on its hook
+and before the Task has its provider reference. The same contender takes the claim. It
+dispatches the recorded ID in the first case and links the existing ID in the second.
+Both cases verify one Workflow and completion of the original Task.
+
+This claim coordinates processes on one host. A production adapter still needs a recoverable
+claim across hosts and evidence for managed World's lookup, conflict, and enqueue semantics.
 
 ## First slice: a durable timer
 
