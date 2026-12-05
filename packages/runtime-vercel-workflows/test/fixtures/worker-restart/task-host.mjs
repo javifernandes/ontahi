@@ -23,14 +23,36 @@ const unsupported = async () => {
   throw new Error('This fixture only implements single-run persistence.');
 };
 
+const createSource = input =>
+  save({
+    ...input,
+    trigger: input.trigger ?? { cause: 'system' },
+    status: 'queued',
+    updatedAt: new Date().toISOString(),
+  });
+
 export const storage = createTaskStorageAdapter({
-  create: async input =>
-    save({
-      ...input,
-      trigger: input.trigger ?? { cause: 'system' },
-      status: 'queued',
-      updatedAt: new Date().toISOString(),
-    }),
+  create: async input => createSource(input),
+  admit: async (input, admission) => {
+    if (!existsSync(path)) {
+      return {
+        created: true,
+        source: createSource({
+          ...input,
+          admissionKey: admission.key,
+          admissionPolicy: admission.policy,
+        }),
+      };
+    }
+    const source = load();
+    if (
+      source.taskId !== input.taskId ||
+      source.admissionKey !== admission.key ||
+      source.admissionPolicy !== admission.policy
+    )
+      throw new Error('This fixture only supports one Task admission key.');
+    return { created: false, source };
+  },
   load: async ref => {
     const source = load();
     if (source.taskId !== ref.taskId || source.runId !== ref.runId)

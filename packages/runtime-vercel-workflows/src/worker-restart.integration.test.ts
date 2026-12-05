@@ -67,18 +67,7 @@ it.each([
     };
 
     try {
-      await cp(join(packageRoot, 'test/fixtures/worker-restart'), directory, { recursive: true });
-      await writeFile(join(directory, 'package.json'), '{"private":true}');
-      await symlink(join(packageRoot, 'node_modules'), join(directory, 'node_modules'), 'dir');
-      await execute(
-        join(packageRoot, 'node_modules/.bin/workflow'),
-        ['build', '--workflow-manifest', 'manifest.json'],
-        {
-          cwd: directory,
-          env,
-          timeout: 30_000,
-        },
-      );
+      await buildFixture(directory, env);
 
       const first = await start();
       const ref = (await request(first.origin, '/start')) as {
@@ -243,6 +232,128 @@ it.each([
   },
   75_000,
 );
+
+it.each(['before submission', 'response lost'] as const)(
+  'measures admission recovery after a process crash: %s',
+  async crashPoint => {
+    const directory = await mkdtemp(join(tmpdir(), 'ontahi-vercel-admission-'));
+    const env = {
+      ...process.env,
+      WORKFLOW_TARGET_WORLD: 'local',
+      WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
+      ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
+      ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
+    };
+    const workers: ReturnType<typeof launch>[] = [];
+    const start = async (boundary?: typeof crashPoint) => {
+      const worker = launch(directory, { ...env, FIXTURE_SUBMISSION_CRASH: boundary });
+      workers.push(worker);
+      return { ...worker, origin: await worker.ready };
+    };
+    const ref = { taskId: 'Fixture.recover', runId: 'original-task-run' };
+    try {
+      await buildFixture(directory, env);
+      const first = await start(crashPoint);
+      // The gate withholds the response until this process is killed.
+      const interrupted = fetch(new URL('/admit', first.origin), {
+        method: 'POST',
+        body: JSON.stringify({ runId: ref.runId }),
+        signal: AbortSignal.timeout(30_000),
+      }).then(
+        () => 'response received',
+        () => 'response lost',
+      );
+      const beforeKill = await vi.waitFor(
+        async () => {
+          const submission = (await request(first.origin, '/submission', ref)) as {
+            runs: { runId: string; status: string }[];
+          };
+          expect(submission).toMatchObject({
+            reachedBoundary: crashPoint,
+            hookReady: crashPoint === 'response lost',
+            task: {
+              status: crashPoint === 'response lost' ? 'waiting' : 'queued',
+              runtime:
+                crashPoint === 'response lost'
+                  ? { name: 'vercel-workflow', submissionPending: true }
+                  : { name: 'vercel-workflow' },
+            },
+          });
+          expect(submission.runs).toHaveLength(crashPoint === 'response lost' ? 1 : 0);
+          return submission;
+        },
+        { timeout: 15_000 },
+      );
+      expect(first.child.kill('SIGKILL')).toBe(true);
+      await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
+      await expect(interrupted).resolves.toBe('response lost');
+
+      const replacement = await start();
+      const retry = () => request(replacement.origin, '/admit', { runId: 'replacement-proposal' });
+      const repeated = await Promise.all([retry(), retry()]);
+      for (const attempt of repeated) {
+        expect(attempt).toMatchObject({
+          ...ref,
+          admission: 'reused',
+          status: crashPoint === 'response lost' ? 'waiting' : 'queued',
+        });
+      }
+      const afterRetry = await request(replacement.origin, '/submission', ref);
+      if (crashPoint === 'before submission') {
+        expect(afterRetry).toMatchObject({ task: { status: 'queued' }, runs: [] });
+      } else {
+        const originalWorkflow = beforeKill.runs[0]!;
+        expect(afterRetry).toMatchObject({
+          task: {
+            status: 'waiting',
+            runtime: { name: 'vercel-workflow', submissionPending: true },
+          },
+          runs: [{ runId: originalWorkflow.runId }],
+          hookReady: true,
+        });
+        expect(afterRetry).not.toHaveProperty('task.runtime.runId');
+        // Drive the retained Workflow hook independently of the unlinked adapter reference.
+        await request(replacement.origin, '/resume', ref);
+        await vi.waitFor(
+          async () => {
+            expect(await request(replacement.origin, '/submission', ref)).toMatchObject({
+              task: { status: 'completed' },
+              runs: [{ runId: originalWorkflow.runId, status: 'completed' }],
+            });
+          },
+          { timeout: 15_000 },
+        );
+        expect(await retry()).toMatchObject({ ...ref, admission: 'already-completed' });
+        const final = await request(replacement.origin, '/submission', ref);
+        expect(final).not.toHaveProperty('task.runtime.runId');
+      }
+    } finally {
+      await Promise.all(
+        workers.map(worker => {
+          worker.child.kill('SIGKILL');
+          return worker.exited;
+        }),
+      );
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  75_000,
+);
+
+const buildFixture = async (directory: string, env: NodeJS.ProcessEnv) => {
+  await cp(join(packageRoot, 'test/fixtures/worker-restart'), directory, { recursive: true });
+  await writeFile(join(directory, 'package.json'), '{"private":true}');
+  await symlink(join(packageRoot, 'node_modules'), join(directory, 'node_modules'), 'dir');
+  await execute(
+    join(packageRoot, 'node_modules/.bin/workflow'),
+    ['build', '--workflow-manifest', 'manifest.json'],
+    {
+      cwd: directory,
+      env,
+      timeout: 30_000,
+    },
+  );
+};
 
 const createProvider = async () => {
   const committed = new Map<string, object>();

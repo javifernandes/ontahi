@@ -17,9 +17,10 @@ and LangGraph. Each follow-up needs its own host scenario and evidence in the
 - Specify timed scheduling and wake-up semantics before adding delayed dispatch or dead-letter
   behavior. The first slice is described below. Parent and child run coordination needs its own
   semantics.
-- Verify recovery when the host dies between Task admission and Vercel Workflow submission.
-  Verify Ontahí effect reconciliation against a managed deployment if that evidence is needed
-  beyond the engine-only managed probe and the full Local World proof.
+- Recover interrupted Vercel Workflow submissions. The Local World crash probe below confirms
+  that readmission preserves the Task identity while leaving the interrupted submission
+  unresolved. Verify Ontahí effect reconciliation against a managed deployment if that
+  evidence is needed beyond the engine-only managed probe and the full Local World proof.
 - Compare an additional execution engine or broker only when a host requires a distinct guarantee.
   DBOS, Restate, and Temporal are engine candidates. RabbitMQ, Redis/BullMQ, and NATS JetStream
   are transport candidates. Any candidate must pass the shared contract for the guarantees it
@@ -42,6 +43,24 @@ admission policies.
   the Event claim commits and before execution launches.
 - The [BookOps invitation proof](https://github.com/javifernandes/bookops/pull/536) exercised
   worker replacement during retry and ambiguity after a lost provider response.
+
+## Vercel admission crash probe
+
+The [Local World integration](../../packages/runtime-vercel-workflows/src/worker-restart.integration.test.ts)
+uses a fresh client process for readmission after `SIGKILL` and counts actual Local World runs.
+
+- After Task admission commits and before Workflow submission, two equivalent starts both return
+  the original queued Task. Local World still has zero runs. The adapter does not dispatch it.
+- After Local World persists `run_created` and executes the Workflow through its hook, the probe
+  kills the caller with the create response withheld. Two equivalent starts return the original
+  Task and Local World still has one Workflow. The Task has no provider run ID. Delivering the
+  retained fixture hook separately allows that Workflow to complete the original Task, with
+  the provider reference still missing.
+
+The follow-up needs a recoverable submission identity or provider-supported lookup. A durable
+pending flag alone cannot establish whether a previous dispatch committed. A blind resubmission
+can create a second provider run. The SDK version in the probe generates a new run ID for each
+public `start()` call.
 
 ## First slice: a durable timer
 

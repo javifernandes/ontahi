@@ -44,8 +44,37 @@ const workflow = Object.assign(
   },
   { workflowId: manifest.workflows['workflows/recover.ts'][workflowName].workflowId },
 );
+const crashPoint = process.env.FIXTURE_SUBMISSION_CRASH;
+let reachedBoundary;
+const holdUntilKilled = () => new Promise(() => {});
+const world = getWorld();
+
+if (crashPoint === 'response lost') {
+  const createEvent = world.events.create.bind(world.events);
+  world.events.create = async (runId, event, options) => {
+    const accepted = await createEvent(runId, event, options);
+    if (event.eventType === 'run_created') {
+      reachedBoundary = 'response lost';
+      await holdUntilKilled();
+    }
+    return accepted;
+  };
+}
+
 const runtime = createVercelWorkflowTaskRuntime({
-  taskRunStore: storage,
+  taskRunStore:
+    crashPoint === 'before submission'
+      ? {
+          ...storage,
+          admit: (input, admission) =>
+            storage.admit(input, admission).pipe(
+              Effect.tap(() => {
+                reachedBoundary = 'before submission';
+                return Effect.promise(holdUntilKilled);
+              }),
+            ),
+        }
+      : storage,
   resolveWorkflow: () => workflow,
 });
 
@@ -79,7 +108,29 @@ const handle = async request => {
     const source = await Effect.runPromise(storage.loadSource(ref));
     return Response.json({ ...ref, workflowRunId: source.runtime.runId });
   }
+  if (pathname === '/admit') {
+    const { runId } = await request.json();
+    return Response.json(
+      await Effect.runPromise(
+        runtime.start(task, undefined, {
+          runId,
+          admission: { key: 'same-invocation', policy: 'skip-if-completed' },
+        }),
+      ),
+    );
+  }
   const ref = await request.json();
+  if (pathname === '/submission') {
+    const source = await Effect.runPromise(storage.loadSource(ref));
+    const { data } = await world.runs.list({ resolveData: 'none' });
+    const hook = await world.hooks.getByToken(`restart:${ref.runId}`).catch(() => undefined);
+    return Response.json({
+      reachedBoundary,
+      task: { status: source.status, runtime: source.runtime },
+      runs: data.map(run => ({ runId: run.runId, status: run.status })),
+      hookReady: Boolean(hook),
+    });
+  }
   if (pathname === '/event') return Response.json(acceptRaceEvent(ref.occurrenceId));
   if (pathname === '/checkpoint') return inspectCheckpoint(ref);
   if (pathname === '/resume') {
