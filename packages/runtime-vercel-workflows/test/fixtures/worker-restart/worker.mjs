@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { deserialize, serialize } from 'node:v8';
 
 import { createPostgresSubmissionLease, SubmissionLeaseLost } from './pg-lease.mjs';
 import { createSubmissionJournal, withSubmissionClaim } from './submission.mjs';
@@ -57,6 +58,8 @@ const crashPoint = process.env.FIXTURE_SUBMISSION_CRASH;
 let reachedBoundary;
 let recoveryState;
 let releaseRecovery;
+let delayedCreate;
+let releaseProvider;
 const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
 const journal = createSubmissionJournal(world);
@@ -122,10 +125,54 @@ const inspectCheckpoint = async ref => {
   return Response.json({ checkpoint: source.checkpoint, hookReady: Boolean(hook) });
 };
 
+const createThroughDelayedProvider = async args => {
+  const response = await fetch(process.env.FIXTURE_LATE_PROVIDER_URL, {
+    method: 'POST',
+    body: serialize(args),
+  });
+  if (response.ok) return true;
+  const result = await response.json();
+  if (
+    response.status === 409 &&
+    result.reason === 'EntityConflictError' &&
+    result.runId === args[0]
+  ) {
+    return false;
+  }
+  throw new Error(`Unexpected delayed provider response: ${JSON.stringify(result)}`);
+};
+
 const handle = async request => {
   const { pathname } = new URL(request.url);
   if (pathname.endsWith('/flow')) return flow(request);
   if (pathname.endsWith('/step')) return step(request);
+  if (pathname === '/delayed-provider-create' && process.env.FIXTURE_DELAYED_PROVIDER) {
+    const args = deserialize(Buffer.from(await request.arrayBuffer()));
+    const entry = journal.read();
+    if (args[1]?.eventType !== 'run_created' || args[0] !== entry?.creation[0]) {
+      return new Response(null, { status: 400 });
+    }
+    const hold = outcome =>
+      new Promise(resolve => {
+        releaseProvider = resolve;
+        delayedCreate = { runId: args[0], outcome };
+      });
+    const acceptFirst = process.env.FIXTURE_DELAYED_PROVIDER === 'after-acceptance';
+    if (!acceptFirst) await hold('pending');
+    try {
+      await world.events.create(...args);
+      if (acceptFirst) {
+        await world.queue(...entry.dispatch);
+        await hold('accepted-pending');
+      }
+      delayedCreate.outcome = 'created';
+      return Response.json(delayedCreate);
+    } catch (error) {
+      if (error.name !== 'EntityConflictError') throw error;
+      delayedCreate.outcome = 'conflict';
+      return Response.json({ runId: args[0], reason: error.name }, { status: 409 });
+    }
+  }
   if (pathname === '/start') {
     const ref = await Effect.runPromise(runtime.start(task, undefined));
     const source = await Effect.runPromise(storage.loadSource(ref));
@@ -150,6 +197,10 @@ const handle = async request => {
     );
   }
   const ref = await request.json();
+  if (pathname === '/release-delayed-provider') {
+    releaseProvider?.();
+    return Response.json({ ok: true });
+  }
   if (pathname === '/recovery-gate') {
     releaseRecovery?.();
     return Response.json({ ok: true });
@@ -179,9 +230,16 @@ const handle = async request => {
           const run = await start(workflow, [ref], { world: trackedWorld });
           return { runId: run.runId, action: 'dispatched' };
         },
-        async () => {
-          await pauseRecovery('before dispatch');
-          await lease?.assertOwned();
+        {
+          beforeDispatch: async () => {
+            await pauseRecovery('before dispatch');
+            await lease?.assertOwned();
+          },
+          beforeEnqueue: async () => {
+            recoveryState = 'before enqueue';
+            await lease?.assertOwned();
+          },
+          ...(process.env.FIXTURE_LATE_PROVIDER_URL && { create: createThroughDelayedProvider }),
         },
       );
       await pauseRecovery('before linkage');
@@ -213,6 +271,13 @@ const handle = async request => {
     return Response.json({
       reachedBoundary,
       recoveryState,
+      delayedCreate,
+      createdEvents:
+        delayedCreate && delayedCreate.outcome !== 'pending'
+          ? (await world.events.list({ runId: delayedCreate.runId })).data.filter(
+              event => event.eventType === 'run_created',
+            ).length
+          : undefined,
       lease: await postgresLease?.read(ref),
       recordedWorkflowRunId: journal.read()?.creation[0],
       task: { status: source.status, runtime: source.runtime, updatedAt: source.updatedAt },

@@ -460,6 +460,8 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   { interruption: 'before linkage', ownerStops: 'killed' },
   { interruption: 'before dispatch', ownerStops: 'paused' },
   { interruption: 'before linkage', ownerStops: 'paused' },
+  { interruption: 'before dispatch', ownerStops: 'in-flight' },
+  { interruption: 'accepted response held', ownerStops: 'in-flight' },
 ] as const)(
   'takes over a PostgreSQL submission lease across containers after $interruption ($ownerStops)',
   async ({ interruption, ownerStops }) => {
@@ -497,20 +499,32 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
       await infrastructure.kill(initial);
       expect(await submit).toBeNull();
 
-      const owner = await infrastructure.start('owner', { FIXTURE_PAUSE_RECOVERY: interruption });
-      const successor = await infrastructure.start('successor', { FIXTURE_DISPATCH_ONLY: '1' });
+      const inFlight = ownerStops === 'in-flight';
+      const acceptFirst = interruption === 'accepted response held';
+      const successor = await infrastructure.start('successor', {
+        FIXTURE_DISPATCH_ONLY: '1',
+        ...(inFlight
+          ? { FIXTURE_DELAYED_PROVIDER: acceptFirst ? 'after-acceptance' : 'before-acceptance' }
+          : {}),
+      });
+      const owner = await infrastructure.start(
+        'owner',
+        inFlight
+          ? { FIXTURE_LATE_PROVIDER_URL: `http://${successor.name}:8080/delayed-provider-create` }
+          : { FIXTURE_PAUSE_RECOVERY: interruption },
+      );
       expect(owner.id).not.toBe(successor.id);
       const sending = fetch(new URL('/recover-submission', owner.origin), {
         method: 'POST',
         body: JSON.stringify(ref),
         signal: AbortSignal.timeout(30_000),
       }).catch(() => null);
-      const dispatched = interruption === 'before linkage';
+      const dispatched = interruption === 'before linkage' || acceptFirst;
       await vi.waitFor(
         async () => {
           const state = await request(owner.origin, '/submission', ref);
           expect(state).toMatchObject({
-            recoveryState: interruption,
+            recoveryState: inFlight ? 'before dispatch' : interruption,
             lease: { owner: owner.name, expired: false },
             hookReady: dispatched,
             runs: dispatched ? [{ runId: staged.recordedWorkflowRunId }] : [],
@@ -519,6 +533,21 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         },
         { timeout: 10_000 },
       );
+
+      if (inFlight) {
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              delayedCreate: {
+                runId: staged.recordedWorkflowRunId,
+                outcome: acceptFirst ? 'accepted-pending' : 'pending',
+              },
+              runs: acceptFirst ? [{ runId: staged.recordedWorkflowRunId }] : [],
+            });
+          },
+          { timeout: 10_000 },
+        );
+      }
 
       const pending = request(successor.origin, '/recover-submission', ref, 30_000) as Promise<{
         acquiredAt: string;
@@ -567,14 +596,38 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
         },
         { timeout: 15_000 },
       );
-      if (ownerStops === 'paused') {
-        const linked = await request(successor.origin, '/submission', ref);
+      if (ownerStops !== 'killed') {
+        const linked = (await request(successor.origin, '/submission', ref)) as {
+          task: unknown;
+          runs: unknown;
+        };
         await infrastructure.unpause(owner);
-        await request(owner.origin, '/recovery-gate', ref);
+        if (inFlight) {
+          await request(successor.origin, '/release-delayed-provider', ref);
+        } else {
+          await request(owner.origin, '/recovery-gate', ref);
+        }
         const stale = await sending;
         expect(stale?.status).toBe(409);
         expect(await stale?.json()).toEqual({ reason: 'submission_lease_lost' });
-        expect(await request(successor.origin, '/submission', ref)).toEqual(linked);
+        if (inFlight) {
+          expect(await request(owner.origin, '/submission', ref)).toMatchObject({
+            recoveryState: acceptFirst ? 'before enqueue' : 'before linkage',
+          });
+        }
+        expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+          task: linked.task,
+          runs: linked.runs,
+          ...(inFlight
+            ? {
+                delayedCreate: {
+                  runId: staged.recordedWorkflowRunId,
+                  outcome: acceptFirst ? 'created' : 'conflict',
+                },
+                createdEvents: 1,
+              }
+            : {}),
+        });
       }
 
       await request(successor.origin, '/resume', ref);

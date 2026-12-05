@@ -57,7 +57,7 @@ export const createSubmissionJournal = world => {
     };
   };
 
-  const recover = async (ref, exists, submit, beforeDispatch) => {
+  const recover = async (ref, exists, submit, { beforeDispatch, beforeEnqueue, create } = {}) => {
     const entry = read();
     if (!entry) return submit(track(ref));
     if (entry.ref.taskId !== ref.taskId || entry.ref.runId !== ref.runId) {
@@ -67,7 +67,16 @@ export const createSubmissionJournal = world => {
     if (await exists(runId)) return { runId, action: 'linked' };
 
     await beforeDispatch?.();
-    await createEvent(...entry.creation);
+    if (create) {
+      const created = await create(entry.creation);
+      if (!created) {
+        if (!(await exists(runId))) throw new Error('Workflow conflict has no matching run.');
+        return { runId, action: 'linked' };
+      }
+    } else {
+      await createEvent(...entry.creation);
+    }
+    await beforeEnqueue?.();
     await enqueue(...entry.dispatch);
     return { runId, action: 'dispatched' };
   };

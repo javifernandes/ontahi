@@ -112,9 +112,17 @@ acceptance and before linking. After the lease expires the successor links the o
 to the single Workflow. When the owner resumes, its old lease token fails the check before
 the pending dispatch or linkage and the Task's persisted snapshot is unchanged.
 
-The fixture covers the last explicit ownership checks on these paths. It leaves open
-provider requests already in flight when ownership changes, atomic linkage in production
-Task Storage, and managed World's lookup, conflict, and enqueue semantics.
+Two further cases put a real HTTP request in flight through a fixture endpoint backed by Local
+World. They pause the owner while the provider holds the request or its response. If the
+successor dispatches first, the late create receives an entity conflict for the same Workflow
+ID. If the provider accepted and enqueued the first request, the successor links it and the
+late request returns success. In both cases Local World records one run and one
+`run_created` event. The old lease fences the late enqueue or linkage, the Task snapshot
+stays unchanged after the late reply, and the original Task completes.
+
+These probes use an isolated Local World endpoint and a fixture Task store. Atomic linkage
+in production Task Storage, the gap between create and enqueue, and managed World's lookup,
+conflict, and enqueue semantics still need separate evidence.
 
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 
