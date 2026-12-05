@@ -161,6 +161,11 @@ a `ResourceQuota` Entity in the active Data Graph before contacting the provider
 commits independently of variant publication, so a result that becomes stale in flight can still
 consume quota. The host resolves the quota subject and configures the Resource connection.
 
+`defineDerivedEntityVariant` declares the Operation and the input mapping for a variant.
+A read reports freshness alongside the last published value. A refresh captures the source
+revision and passes it to the publication guard. The storage boundary compares that revision
+atomically with the current source before replacing the visible value.
+
 ## Reconciliation triggers
 
 One server Operation resolves the source inputs for a publication group. The host identifies
