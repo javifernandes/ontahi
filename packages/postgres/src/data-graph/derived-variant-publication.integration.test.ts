@@ -20,7 +20,7 @@ import { createPostgresDataGraphStorage, postgresMapping } from './index.js';
 
 describe('PostgreSQL derived variant publication', () => {
   it('guards publication against an edit made during the Operation and accepts a fresh retry', async () => {
-    const externalConnectionUri = process.env.ONTAHI_POSTGRES_TEST_URL;
+    const externalConnectionUri = process.env.ONTAHI_POSTGRES_TEST_URL || undefined;
     const container = externalConnectionUri
       ? undefined
       : await new PostgreSqlContainer('postgres:17-alpine').start();
@@ -28,13 +28,14 @@ describe('PostgreSQL derived variant publication', () => {
       connectionString: externalConnectionUri ?? container?.getConnectionUri(),
     });
 
+    const sourceTable = 'variant_source_' + randomUUID().replaceAll('-', '');
     try {
       const client = await pool.connect();
       try {
         await client.query(`
-          CREATE TEMP TABLE variant_source (revision text NOT NULL, body text NOT NULL);
+          CREATE TABLE ${sourceTable} (revision text NOT NULL, body text NOT NULL);
           CREATE TEMP TABLE variant_publication (source_revision text NOT NULL, body text NOT NULL);
-          INSERT INTO variant_source VALUES ('en-1', 'Good morning');
+          INSERT INTO ${sourceTable} VALUES ('en-1', 'Good morning');
           INSERT INTO variant_publication VALUES ('en-1', 'Buenos días');
         `);
 
@@ -70,9 +71,9 @@ describe('PostgreSQL derived variant publication', () => {
           { exposure: 'server-only', layer: 'tests.derived-variants' },
         );
 
-        const refresh = async () => {
+        const refresh = async (afterLock?: () => Promise<void>) => {
           const source = await client.query<{ revision: string; body: string }>(
-            'SELECT revision, body FROM variant_source',
+            `SELECT revision, body FROM ${sourceTable}`,
           );
           const original = source.rows[0]!;
           const result = await runServerDomainOperationRaw(translateToSpanish, {
@@ -86,12 +87,13 @@ describe('PostgreSQL derived variant publication', () => {
             // Lock the source revision until publication commits, so a concurrent edit
             // cannot advance it between the check and the write.
             const current = await client.query<{ revision: string }>(
-              'SELECT revision FROM variant_source FOR UPDATE',
+              `SELECT revision FROM ${sourceTable} FOR UPDATE`,
             );
             if (current.rows[0]?.revision !== result.data.sourceRevision) {
               await client.query('ROLLBACK');
               return 'stale';
             }
+            await afterLock?.();
             await client.query('UPDATE variant_publication SET source_revision = $1, body = $2', [
               result.data.sourceRevision,
               result.data.text,
@@ -106,7 +108,7 @@ describe('PostgreSQL derived variant publication', () => {
 
         const pending = refresh();
         await Promise.race([started, pending]);
-        await client.query("UPDATE variant_source SET revision = 'en-2', body = 'Good night'");
+        await client.query(`UPDATE ${sourceTable} SET revision = 'en-2', body = 'Good night'`);
         finishFirstTranslation('Buen día');
 
         await expect(pending).resolves.toBe('stale');
@@ -114,7 +116,14 @@ describe('PostgreSQL derived variant publication', () => {
           (await client.query('SELECT source_revision, body FROM variant_publication')).rows;
         expect(await readPublication()).toEqual([{ source_revision: 'en-1', body: 'Buenos días' }]);
 
-        await expect(refresh()).resolves.toBe('published');
+        const lockSource = () =>
+          pool.query(`SELECT revision FROM ${sourceTable} FOR UPDATE NOWAIT`);
+        await expect(
+          refresh(async () => {
+            await expect(lockSource()).rejects.toMatchObject({ code: '55P03' });
+          }),
+        ).resolves.toBe('published');
+        expect((await lockSource()).rows).toEqual([{ revision: 'en-2' }]);
         expect(await readPublication()).toEqual([
           { source_revision: 'en-2', body: 'Buenas noches' },
         ]);
@@ -123,37 +132,41 @@ describe('PostgreSQL derived variant publication', () => {
         client.release();
       }
     } finally {
-      await pool.end();
-      await container?.stop();
+      try {
+        await pool.query(`DROP TABLE IF EXISTS ${sourceTable}`);
+      } finally {
+        await pool.end();
+        await container?.stop();
+      }
     }
   });
 
   it('admits one Operation instance for the last persisted Workspace unit', async () => {
-    const externalConnectionUri = process.env.ONTAHI_POSTGRES_TEST_URL;
+    const externalConnectionUri = process.env.ONTAHI_POSTGRES_TEST_URL || undefined;
     const container = externalConnectionUri
       ? undefined
       : await new PostgreSqlContainer('postgres:17-alpine').start();
     const pool = new Pool({
       connectionString: externalConnectionUri ?? container?.getConnectionUri(),
     });
-    const schema = 'variant_quota_' + randomUUID().replaceAll('-', '');
+    const tablePrefix = 'variant_' + randomUUID().replaceAll('-', '');
     const workspace = 'customer';
-    const quotaTable = schema + '_quota';
+    const quotaTable = tablePrefix + '_quota';
+    const publicationTable = tablePrefix + '_publication';
     try {
       await pool.query(`
-        CREATE SCHEMA ${schema};
         CREATE TABLE ${quotaTable} (
           id text PRIMARY KEY, subject_id text NOT NULL, resource_id text NOT NULL,
           remaining int NOT NULL CHECK (remaining >= 0), UNIQUE (subject_id, resource_id)
         );
-        CREATE TABLE ${schema}.publication (
+        CREATE TABLE ${publicationTable} (
           workspace_id text PRIMARY KEY, source_revision text NOT NULL, body text NOT NULL
         );
         INSERT INTO ${quotaTable} VALUES
           ('customer-translation', 'customer', 'translation', 1),
           ('platform-translation', 'platform', 'translation', 1),
           ('customer-speech', 'customer', 'speech', 1);
-        INSERT INTO ${schema}.publication VALUES ('customer', 'en-1', 'Buenos días');
+        INSERT INTO ${publicationTable} VALUES ('customer', 'en-1', 'Buenos días');
       `);
 
       const Line = entity('MeteredTranslationProofLine', { id: field.id(), text: field.string() });
@@ -162,6 +175,7 @@ describe('PostgreSQL derived variant publication', () => {
         releaseReservationRace = resolve;
       });
       let reservationAttempts = 0;
+      const reservationAbort = new AbortController();
       let finishTranslation!: (text: string) => void;
       const pendingTranslation = new Promise<string>(resolve => {
         finishTranslation = resolve;
@@ -195,6 +209,7 @@ describe('PostgreSQL derived variant publication', () => {
                 reservationAttempts += 1;
                 if (reservationAttempts === 2) releaseReservationRace();
                 await reservationRace;
+                reservationAbort.signal.throwIfAborted();
               }).pipe(Effect.zipRight(runtime.runEntityMutationCommand(...args))),
           };
         },
@@ -236,7 +251,7 @@ describe('PostgreSQL derived variant publication', () => {
           );
           if (result.success && result.data) {
             await client.query(
-              `UPDATE ${schema}.publication SET source_revision = $2, body = $3 WHERE workspace_id = $1`,
+              `UPDATE ${publicationTable} SET source_revision = $2, body = $3 WHERE workspace_id = $1`,
               [workspace, result.data.sourceRevision, result.data.text],
             );
           }
@@ -249,7 +264,7 @@ describe('PostgreSQL derived variant publication', () => {
       const readPublication = async () =>
         (
           await pool.query(
-            `SELECT source_revision, body FROM ${schema}.publication WHERE workspace_id = $1`,
+            `SELECT source_revision, body FROM ${publicationTable} WHERE workspace_id = $1`,
             [workspace],
           )
         ).rows;
@@ -280,6 +295,8 @@ describe('PostgreSQL derived variant publication', () => {
           { workspace_id: 'platform', resource_id: 'translation', remaining: 1 },
         ]);
       } finally {
+        reservationAbort.abort();
+        releaseReservationRace();
         finishTranslation('Buenas noches');
         await Promise.allSettled(attempts);
       }
@@ -291,9 +308,7 @@ describe('PostgreSQL derived variant publication', () => {
       expect(await readPublication()).toEqual([{ source_revision: 'en-2', body: 'Buenas noches' }]);
     } finally {
       try {
-        await pool.query(
-          `DROP SCHEMA IF EXISTS ${schema} CASCADE; DROP TABLE IF EXISTS ${quotaTable}`,
-        );
+        await pool.query(`DROP TABLE IF EXISTS ${publicationTable}, ${quotaTable}`);
       } finally {
         await pool.end();
         await container?.stop();

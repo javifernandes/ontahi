@@ -157,3 +157,8 @@ subject and active storage. The service attempt boundary performs the reservatio
 conditional Entity Mutation Command and retries a conflicting balance read. Missing balances
 deny admission. Admitted calls reuse the existing service Resource attempt evidence. Quota
 windows and settlement remain open.
+
+Managed Data Graph transactions reject governed service attempts before quota reservation.
+The provider can run before the publication transaction, so quota remains charged if
+publication fails. This also avoids reserving through the root pool while a transaction holds
+a connection.

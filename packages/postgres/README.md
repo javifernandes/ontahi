@@ -23,7 +23,9 @@ mapping conventions.
 The host supplies the root application storage and trusted subject through
 `withServiceResourceQuota`. Governed service calls reserve one unit through a conditional
 Entity mutation before contacting the provider. A committed reservation remains charged if
-the provider fails or the result cannot be published.
+the provider fails or the result cannot be published. Invoke governed service calls outside
+Data Graph transactions. Resource Governance rejects an attempt in a managed transaction before
+reserving quota or contacting the provider.
 
 ## Data Graph
 

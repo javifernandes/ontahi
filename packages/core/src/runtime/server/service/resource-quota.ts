@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { Effect, Either } from 'effect';
+import { Effect } from 'effect';
 
 import { createEntityRef, entity, field, mutateEntity, query } from '../../../data-graph/index.js';
 import type { DataGraphRuntime } from '../../data/runtime.js';
 import type { EntityMutationCommandExecutionRuntime } from '../../entity-mutation/command.js';
+import { hasDataGraphTransactionScope } from '../data-graph.js';
 
 export const ResourceQuota = entity('ResourceQuota', {
   id: field.id(),
@@ -47,6 +48,11 @@ export const withServiceResourceQuota = <TValue>(
 export const reserveServiceResourceQuota = async (resourceId: string): Promise<void> => {
   const binding = bindings.getStore()?.get(resourceId);
   if (!binding) return;
+  if (hasDataGraphTransactionScope()) {
+    throw new Error(
+      'A governed service attempt must reserve quota outside a Data Graph transaction.',
+    );
+  }
 
   const runtime = binding.storage.createRuntime();
   const selection = query(ResourceQuota)
@@ -60,27 +66,27 @@ export const reserveServiceResourceQuota = async (resourceId: string): Promise<v
     const quota = rows[0];
     if (!quota || quota.remaining === 0) throw new ServiceResourceQuotaExhaustedError(resourceId);
 
-    const result = await Effect.runPromise(
-      Effect.either(
-        runtime.runEntityMutationCommand(
+    const reserved = await Effect.runPromise(
+      runtime
+        .runEntityMutationCommand(
           mutateEntity(ResourceQuota).update(
             createEntityRef(ResourceQuota, { id: quota.id }),
             { remaining: quota.remaining - 1 },
             { if: { subjectId: binding.subjectId, resourceId, remaining: quota.remaining } },
           ),
+        )
+        .pipe(
+          Effect.as(true),
+          Effect.catchAll(error =>
+            typeof error === 'object' &&
+            error !== null &&
+            'reason' in error &&
+            error.reason === 'entity_mutation_condition_not_met'
+              ? Effect.succeed(false)
+              : Effect.fail(error),
+          ),
         ),
-      ),
     );
-    if (Either.isRight(result)) return;
-
-    const error = result.left;
-    if (
-      typeof error !== 'object' ||
-      !error ||
-      !('reason' in error) ||
-      error.reason !== 'entity_mutation_condition_not_met'
-    ) {
-      throw error;
-    }
+    if (reserved) return;
   }
 };
