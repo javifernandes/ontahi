@@ -104,8 +104,17 @@ accepts the Workflow, before the provider-reference write. The successor dispatc
 the recorded ID, respectively. Both finish the same Task with one provider Workflow.
 The containers share the Local World data, Task state, and staged submission files through a
 bind mount. The probe verifies coordination through PostgreSQL without using the loopback
-claim. An expired owner still running and managed World's lookup, conflict, and enqueue
-semantics require separate evidence.
+claim.
+
+The same fixture freezes the original owner's container while it remains alive. In one case
+it pauses after finding no Workflow and before dispatch. In the other it pauses after
+acceptance and before linking. After the lease expires the successor links the original Task
+to the single Workflow. When the owner resumes, its old lease token fails the check before
+the pending dispatch or linkage and the Task's persisted snapshot is unchanged.
+
+The fixture covers the last explicit ownership checks on these paths. It leaves open
+provider requests already in flight when ownership changes, atomic linkage in production
+Task Storage, and managed World's lookup, conflict, and enqueue semantics.
 
 Run the proof with Docker, the workspace dependencies installed, and the adapter built.
 

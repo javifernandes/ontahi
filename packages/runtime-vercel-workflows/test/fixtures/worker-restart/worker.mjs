@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
-import { createPostgresSubmissionLease } from './pg-lease.mjs';
+import { createPostgresSubmissionLease, SubmissionLeaseLost } from './pg-lease.mjs';
 import { createSubmissionJournal, withSubmissionClaim } from './submission.mjs';
 
 const server = createServer(async (incoming, outgoing) => {
@@ -164,13 +164,13 @@ const handle = async request => {
   };
   if (pathname === '/recover-submission') {
     const recover = async lease => {
-      await pauseRecovery('claimed');
       const source = await Effect.runPromise(storage.loadSource(ref));
       if (source.runtime.runId)
         return Response.json({ task: ref, runId: source.runtime.runId, action: 'reused' });
       if (!journal.read() && (source.status !== 'queued' || source.runtime.submissionPending)) {
         return Response.json({ reason: 'submission_identity_unknown' }, { status: 409 });
       }
+      await pauseRecovery('claimed');
       await lease?.assertOwned();
       const result = await journal.recover(
         ref,
@@ -178,6 +178,10 @@ const handle = async request => {
         async trackedWorld => {
           const run = await start(workflow, [ref], { world: trackedWorld });
           return { runId: run.runId, action: 'dispatched' };
+        },
+        async () => {
+          await pauseRecovery('before dispatch');
+          await lease?.assertOwned();
         },
       );
       await pauseRecovery('before linkage');
@@ -194,7 +198,12 @@ const handle = async request => {
       recoveryState = 'contended';
     };
     return postgresLease
-      ? postgresLease.claim(ref, recover, onContention)
+      ? postgresLease.claim(ref, recover, onContention).catch(error => {
+          if (error instanceof SubmissionLeaseLost) {
+            return Response.json({ reason: 'submission_lease_lost' }, { status: 409 });
+          }
+          throw error;
+        })
       : withSubmissionClaim(Number(process.env.FIXTURE_CLAIM_PORT), recover, onContention);
   }
   if (pathname === '/submission') {
@@ -206,7 +215,7 @@ const handle = async request => {
       recoveryState,
       lease: await postgresLease?.read(ref),
       recordedWorkflowRunId: journal.read()?.creation[0],
-      task: { status: source.status, runtime: source.runtime },
+      task: { status: source.status, runtime: source.runtime, updatedAt: source.updatedAt },
       runs: data.map(run => ({ runId: run.runId, status: run.status })),
       hookReady: Boolean(hook),
     });

@@ -455,11 +455,14 @@ it.each([
   75_000,
 );
 
-it
-  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
-  .each(['claimed', 'before linkage'] as const)(
-  'takes over a PostgreSQL submission lease across containers after %s',
-  async interruption => {
+it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
+  { interruption: 'claimed', ownerStops: 'killed' },
+  { interruption: 'before linkage', ownerStops: 'killed' },
+  { interruption: 'before dispatch', ownerStops: 'paused' },
+  { interruption: 'before linkage', ownerStops: 'paused' },
+] as const)(
+  'takes over a PostgreSQL submission lease across containers after $interruption ($ownerStops)',
+  async ({ interruption, ownerStops }) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-pg-lease-')));
     const ref = { taskId: 'Fixture.recover', runId: 'original-task-run' };
     const env = {
@@ -497,7 +500,11 @@ it
       const owner = await infrastructure.start('owner', { FIXTURE_PAUSE_RECOVERY: interruption });
       const successor = await infrastructure.start('successor', { FIXTURE_DISPATCH_ONLY: '1' });
       expect(owner.id).not.toBe(successor.id);
-      const sending = request(owner.origin, '/recover-submission', ref, 30_000).catch(() => null);
+      const sending = fetch(new URL('/recover-submission', owner.origin), {
+        method: 'POST',
+        body: JSON.stringify(ref),
+        signal: AbortSignal.timeout(30_000),
+      }).catch(() => null);
       const dispatched = interruption === 'before linkage';
       await vi.waitFor(
         async () => {
@@ -526,8 +533,12 @@ it
           },
           { timeout: 8_000 },
         );
-        await infrastructure.kill(owner);
-        expect(await sending).toBeNull();
+        if (ownerStops === 'killed') {
+          await infrastructure.kill(owner);
+          expect(await sending).toBeNull();
+        } else {
+          await infrastructure.pause(owner);
+        }
         const state = (await request(successor.origin, '/submission', ref)) as {
           lease: { expiresAt: string };
         };
@@ -556,6 +567,16 @@ it
         },
         { timeout: 15_000 },
       );
+      if (ownerStops === 'paused') {
+        const linked = await request(successor.origin, '/submission', ref);
+        await infrastructure.unpause(owner);
+        await request(owner.origin, '/recovery-gate', ref);
+        const stale = await sending;
+        expect(stale?.status).toBe(409);
+        expect(await stale?.json()).toEqual({ reason: 'submission_lease_lost' });
+        expect(await request(successor.origin, '/submission', ref)).toEqual(linked);
+      }
+
       await request(successor.origin, '/resume', ref);
       await vi.waitFor(
         async () => {
@@ -586,10 +607,12 @@ const createDockerLeaseHosts = async (directory: string, env: Record<string, str
   const network = `ontahi-lease-${randomUUID().slice(0, 10)}`;
   const database = `${network}-db`;
   const containers = new Set<string>();
+  const paused = new Set<string>();
   const root = resolve(packageRoot, '../..');
   const depsRoot = resolve(await realpath(join(packageRoot, 'node_modules')), '../../..');
   const pgModule = createRequire(join(depsRoot, 'packages/postgres/package.json')).resolve('pg');
   const close = async () => {
+    await Promise.allSettled([...paused].map(container => docker('unpause', container)));
     await Promise.allSettled([...containers].map(container => docker('rm', '-f', container)));
     await docker('network', 'rm', network);
   };
@@ -677,7 +700,18 @@ const createDockerLeaseHosts = async (directory: string, env: Record<string, str
       await docker('kill', '--signal', 'KILL', name);
       expect(await docker('inspect', '--format', '{{.State.ExitCode}}', name)).toBe('137');
     };
-    return { start, kill, close };
+    const pause = async ({ name }: { name: string }) => {
+      await docker('pause', name);
+      paused.add(name);
+      expect(
+        await docker('inspect', '--format', '{{.State.Running}} {{.State.Paused}}', name),
+      ).toBe('true true');
+    };
+    const unpause = async ({ name }: { name: string }) => {
+      await docker('unpause', name);
+      paused.delete(name);
+    };
+    return { start, kill, pause, unpause, close };
   } catch (error) {
     await close();
     throw error;

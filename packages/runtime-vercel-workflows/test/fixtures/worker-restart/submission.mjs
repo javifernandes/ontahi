@@ -57,7 +57,7 @@ export const createSubmissionJournal = world => {
     };
   };
 
-  const recover = async (ref, exists, submit) => {
+  const recover = async (ref, exists, submit, beforeDispatch) => {
     const entry = read();
     if (!entry) return submit(track(ref));
     if (entry.ref.taskId !== ref.taskId || entry.ref.runId !== ref.runId) {
@@ -66,6 +66,7 @@ export const createSubmissionJournal = world => {
     const [runId] = entry.creation;
     if (await exists(runId)) return { runId, action: 'linked' };
 
+    await beforeDispatch?.();
     await createEvent(...entry.creation);
     await enqueue(...entry.dispatch);
     return { runId, action: 'dispatched' };

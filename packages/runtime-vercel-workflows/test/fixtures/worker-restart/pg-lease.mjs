@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 
+export class SubmissionLeaseLost extends Error {
+  constructor() {
+    super('Submission lease lost.');
+  }
+}
+
 export const createPostgresSubmissionLease = ({ connectionString, pgModule, owner }) => {
   const require = createRequire(import.meta.url);
   const { Pool } = require(pgModule);
@@ -46,7 +52,7 @@ export const createPostgresSubmissionLease = ({ connectionString, pgModule, owne
          WHERE task_id = $1 AND run_id = $2 AND token = $3 AND expires_at > clock_timestamp()`,
         [...key, token, leaseMs],
       );
-      if (rowCount !== 1) throw new Error('Submission lease lost.');
+      if (rowCount !== 1) throw new SubmissionLeaseLost();
     };
     const stop = new AbortController();
     const heartbeat = (async () => {
