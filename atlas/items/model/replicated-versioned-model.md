@@ -12,6 +12,7 @@ relatedPlans:
   - ontahi://plans/164-derived-models-projections-and-provenance
   - ontahi://plans/169-replicated-versioned-models-kernel-and-materializer-spi
   - ontahi://plans/172-replicated-collection-observer-and-acceptance-runner
+  - ontahi://plans/176-derived-variants-and-resource-governance
   - atlas://plans/153-replication-and-adaptive-materialization
   - atlas://plans/156-adaptive-materialization-policy
 ---
@@ -150,3 +151,11 @@ its projection orchestration.
   deletion. Plan 174 protects rows with newer accepted positive events and applies the writes
   and revision claim in the active Entity transaction. A failed write rolls back the batch and
   its claim. A rebuild serves as the equivalence check.
+
+## Derived variants that consume Resources
+
+A derivation Operation can produce a candidate from a known source revision. Publication checks
+that revision again before replacing the visible variant. A governed service call reserves from
+a `ResourceQuota` Entity in the active Data Graph before contacting the provider. The reservation
+commits independently of variant publication, so a result that becomes stale in flight can still
+consume quota. The host resolves the quota subject and configures the Resource connection.

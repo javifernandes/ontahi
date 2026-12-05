@@ -189,6 +189,12 @@ export {
   type ServiceResourceLimits,
 } from './service/resource-governance.js';
 export {
+  ResourceQuota,
+  ServiceResourceQuotaExhaustedError,
+  withServiceResourceQuota,
+  type ServiceResourceQuotaBinding,
+} from './service/resource-quota.js';
+export {
   getCurrentResourceEvidenceDisclosure,
   projectCurrentResourceEvidence,
   projectResourceEvidence,
