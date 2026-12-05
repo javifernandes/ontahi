@@ -608,7 +608,9 @@ export {
   createReplicatedEntitySourceRunner,
   orderReplicatedEntityPublications,
   prepareReplicatedEntityPublication,
+  prepareReplicatedEntityPublicationGroup,
   readReplicatedEntityDependencies,
   type ReplicatedEntityCollectionSource,
   type ReplicatedEntityDeclaration,
 } from './replicated-entity.js';
+export { createReplicatedEntityReconciliationOperation } from './replicated-reconciliation.js';

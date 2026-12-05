@@ -4,7 +4,7 @@ Status: research
 
 Related plans:
 
-- [175. Replicated Entity Reconciliation Operation](../next/175-replicated-entity-reconciliation-operation.md)
+- [175. Replicated Entity Reconciliation Operation](../current/175-replicated-entity-reconciliation-operation.md)
 - [164. Derived Models, Projections And Provenance](164-derived-models-projections-and-provenance.md)
 - [165. Contextual Resource Bindings](../current/165-contextual-resource-bindings-and-reusable-configuration-modules.md)
 - [125a. Model Execution Resource Governance](../current/125a-model-execution-resource-governance.md)
