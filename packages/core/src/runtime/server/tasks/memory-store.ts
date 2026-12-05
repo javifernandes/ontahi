@@ -42,10 +42,15 @@ export const projectTaskSnapshot = (source: TaskRunSource): TaskSnapshot => ({
 export const projectTaskRunListItem = (source: TaskRunSource): TaskRunListItem => {
   const { result: _result, ...snapshot } = projectTaskSnapshot(source);
 
+  let runtime = source.runtime;
+  if (runtime?.submissionJournal) {
+    const { submissionJournal: _journal, ...visible } = runtime;
+    runtime = visible;
+  }
   return {
     ...snapshot,
     trigger: source.trigger,
-    runtime: source.runtime,
+    runtime,
   };
 };
 
@@ -101,6 +106,11 @@ export const createInMemoryTaskStorage = (): TaskStorage => {
         (current.runtime?.name !== expected.runtime?.name ||
           current.runtime?.runId !== expected.runtime?.runId ||
           current.runtime?.submissionPending !== expected.runtime?.submissionPending ||
+          current.runtime?.submissionProtocol !== expected.runtime?.submissionProtocol ||
+          current.runtime?.submissionJournal?.runId !==
+            expected.runtime?.submissionJournal?.runId ||
+          current.runtime?.submissionJournal?.payload !==
+            expected.runtime?.submissionJournal?.payload ||
           current.runtime?.executionLease?.token !== expected.runtime?.executionLease?.token ||
           current.runtime?.executionLease?.expiresAt !==
             expected.runtime?.executionLease?.expiresAt)

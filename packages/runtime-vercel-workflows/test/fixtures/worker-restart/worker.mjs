@@ -68,6 +68,29 @@ let releaseDelivery;
 const holdUntilKilled = () => new Promise(() => {});
 const world = getWorld();
 const journal = createSubmissionJournal(world);
+const adapterCrash = process.env.FIXTURE_ADAPTER_CRASH;
+if (adapterCrash === 'before provider create') {
+  const create = world.events.create.bind(world.events);
+  world.events.create = async (...args) => {
+    if (args[1].eventType === 'run_created') {
+      reachedBoundary = adapterCrash;
+      await holdUntilKilled();
+    }
+    return create(...args);
+  };
+}
+if (adapterCrash === 'after queue accepted') {
+  const enqueue = world.queue.bind(world);
+  world.queue = async (...args) => {
+    const receipt = await enqueue(...args);
+    if (args[1].runInput) {
+      reachedBoundary = adapterCrash;
+      await holdUntilKilled();
+    }
+    return receipt;
+  };
+}
+
 const postgresLease = process.env.FIXTURE_CLAIM_DATABASE_URL
   ? createVercelWorkflowSubmission(storage, 6_000)
   : undefined;
@@ -135,6 +158,7 @@ const runtime = createVercelWorkflowTaskRuntime({
       : storage,
   resolveWorkflow: () => workflow,
   ...(postgresLease ? { submissionLeaseMs: 6_000 } : {}),
+  ...(process.env.FIXTURE_ADAPTER_RECOVERY ? { submissionRecovery: true } : {}),
 });
 
 const inspectCheckpoint = async ref => {
@@ -173,6 +197,15 @@ const createThroughDelayedProvider = async args => {
     return false;
   }
   throw new Error(`Unexpected delayed provider response: ${JSON.stringify(result)}`);
+};
+
+let pollingSubmissions = false;
+const pollSubmissions = async () => {
+  for (;;) {
+    const report = await Effect.runPromise(runtime.runSubmissionsOnce([task.id]));
+    if (report.failures.length) throw new Error(JSON.stringify(report.failures));
+    await delay(50);
+  }
 };
 
 const handle = async request => {
@@ -241,6 +274,17 @@ const handle = async request => {
     );
   }
   const ref = await request.json();
+  if (pathname === '/start-submission-worker' && process.env.FIXTURE_ADAPTER_RECOVERY) {
+    if (!pollingSubmissions) {
+      pollingSubmissions = true;
+      void pollSubmissions().catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+        server.close();
+      });
+    }
+    return Response.json({ ok: true });
+  }
   if (pathname === '/release-delayed-provider') {
     releaseProvider?.();
     return Response.json({ ok: true });
@@ -344,7 +388,9 @@ const handle = async request => {
     const source = await Effect.runPromise(storage.loadSource(ref));
     const { data } = await world.runs.list({ resolveData: 'none' });
     const hook = await world.hooks.getByToken(`restart:${ref.runId}`).catch(() => undefined);
-    const auditedRunId = ref.audit ? journal.read()?.creation[0] : undefined;
+    const recordedWorkflowRunId =
+      source.runtime?.submissionJournal?.runId ?? journal.read()?.creation[0];
+    const auditedRunId = ref.audit ? (source.runtime?.runId ?? recordedWorkflowRunId) : undefined;
     const countedRunId =
       auditedRunId ?? (delayedCreate?.outcome !== 'pending' ? delayedCreate?.runId : undefined);
     return Response.json({
@@ -366,7 +412,7 @@ const handle = async request => {
                 (await Effect.runPromise(storage.readTimerClock())),
             }
           : undefined,
-      recordedWorkflowRunId: journal.read()?.creation[0],
+      recordedWorkflowRunId,
       task: { status: source.status, runtime: source.runtime, updatedAt: source.updatedAt },
       runs: data.map(run => ({ runId: run.runId, status: run.status })),
       hookReady: Boolean(hook),

@@ -53,6 +53,10 @@ export const discoverableTaskEventPredicate = `((status = 'waiting'
     AND checkpoint ? 'eventWait' AND checkpoint -> 'eventWait' ->> 'onTimeout' IS DISTINCT FROM 'continue')
     OR (status = 'running' AND checkpoint ? 'eventResume'))`;
 
+export const runnableTaskSubmissionPredicate = `runtime ->> 'submissionProtocol' = 'journal-v1'
+  AND runtime ->> 'runId' IS NULL
+  AND (status = 'queued' OR (status IN ('running', 'waiting') AND runtime ? 'submissionJournal'))`;
+
 export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): readonly string[] => {
   const runs = `"${resolvePostgresTaskTableName(tables)}"`;
   const observations = `"${resolveTaskObservationTableName(tables)}"`;
@@ -95,6 +99,8 @@ export const createPostgresTaskSchemaSql = (tables?: PostgresTaskTableNames): re
       ON ${runs} ((runtime ->> 'name'), task_id, updated_at, run_id) WHERE ${discoverableTaskTimerPredicate}`,
     `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'event_wait_discovery_idx')}"
       ON ${runs} ((runtime ->> 'name'), task_id, updated_at, run_id) WHERE ${discoverableTaskEventPredicate}`,
+    `CREATE INDEX IF NOT EXISTS "${derivedName(resolvePostgresTaskTableName(tables), 'submission_discovery_idx')}"
+      ON ${runs} ((runtime ->> 'name'), task_id, updated_at, run_id) WHERE ${runnableTaskSubmissionPredicate}`,
     `CREATE TABLE IF NOT EXISTS ${observations} (
       task_id text NOT NULL,
       run_id text NOT NULL,

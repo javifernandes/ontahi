@@ -32,6 +32,7 @@ export type VercelWorkflowTaskStorage = Pick<
   | 'observeSnapshots'
   | 'updateIfStatus'
   | 'readTimerClock'
+  | 'listRunnableSubmissions'
   | 'create'
   | 'attachRuntimeRef'
   | 'update'
@@ -49,6 +50,8 @@ export type VercelWorkflowTaskRuntimeOptions = {
   createRunId?: () => string;
   /** Opt into a database-clock lease for Workflow submission and attachment. */
   submissionLeaseMs?: number;
+  /** Journal provider requests and let a worker recover unlinked submissions. */
+  submissionRecovery?: boolean;
 };
 
 export type VercelWorkflowTaskExecutorStore = Pick<

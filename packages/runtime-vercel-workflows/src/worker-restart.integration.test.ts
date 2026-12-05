@@ -722,6 +722,127 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   120_000,
 );
 
+it
+  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
+  .each(['before provider create', 'after queue accepted'] as const)(
+  'recovers the PostgreSQL journal automatically after %s',
+  async boundary => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-journal-')));
+    const ref = { taskId: 'Fixture.recover', runId: 'journaled-task-run' };
+    const env = {
+      WORKFLOW_TARGET_WORLD: 'local',
+      WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
+      ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
+      ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
+      FIXTURE_ADAPTER_RECOVERY: '1',
+    };
+    const infrastructure = await createDockerLeaseHosts(directory, env);
+    try {
+      await buildFixture(directory, { ...process.env, ...env });
+      const accepted = boundary === 'after queue accepted';
+      const successor = await infrastructure.start('successor', {
+        FIXTURE_DISPATCH_ONLY: '1',
+        ...(accepted ? { FIXTURE_HOLD_FIRST_FLOW: '1' } : {}),
+      });
+      const owner = await infrastructure.start('initial', {
+        FIXTURE_ADAPTER_CRASH: boundary,
+        FIXTURE_INIT_TASK_STORAGE: '1',
+        ...(accepted ? { FIXTURE_FLOW_RELAY: `http://${successor.name}:8080` } : {}),
+      });
+      const submission = fetch(new URL('/admit', owner.origin), {
+        method: 'POST',
+        body: JSON.stringify({ runId: ref.runId }),
+        signal: AbortSignal.timeout(30_000),
+      }).catch(() => null);
+      const staged = await vi.waitFor(
+        async () => {
+          const state = (await request(owner.origin, '/submission', ref)) as {
+            recordedWorkflowRunId: string;
+          };
+          expect(state).toMatchObject({
+            reachedBoundary: boundary,
+            recordedWorkflowRunId: expect.any(String),
+            lease: { expired: false },
+            runs: accepted ? [{ status: 'pending' }] : [],
+          });
+          expect(state).not.toHaveProperty('task.runtime.runId');
+          return state.recordedWorkflowRunId;
+        },
+        { timeout: 10_000 },
+      );
+      if (accepted) {
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              heldDelivery: { outcome: 'pending' },
+            });
+          },
+          { timeout: 10_000 },
+        );
+      }
+      await infrastructure.kill(owner);
+      expect(await submission).toBeNull();
+
+      await request(successor.origin, '/start-submission-worker', {});
+      await vi.waitFor(
+        async () => {
+          expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+            task: { runtime: { name: 'vercel-workflow', runId: staged } },
+            hookReady: true,
+            runs: [{ runId: staged }],
+          });
+        },
+        { timeout: 20_000 },
+      );
+
+      if (accepted) {
+        await request(successor.origin, '/release-first-flow', ref);
+        await vi.waitFor(
+          async () => {
+            expect(await request(successor.origin, '/submission', ref)).toMatchObject({
+              heldDelivery: { outcome: 'handled', status: 200 },
+            });
+          },
+          { timeout: 10_000 },
+        );
+      }
+
+      await request(successor.origin, '/resume', ref);
+      await vi.waitFor(
+        async () => {
+          const completed = await request(successor.origin, '/submission', { ...ref, audit: true });
+          expect(completed).toMatchObject({
+            createdEvents: 1,
+            task: { status: 'completed', runtime: { name: 'vercel-workflow', runId: staged } },
+            runs: [{ runId: staged, status: 'completed' }],
+          });
+          expect(completed).not.toHaveProperty('task.runtime.submissionJournal');
+        },
+        { timeout: 15_000 },
+      );
+      expect(
+        await request(successor.origin, '/admit', { runId: 'replacement-proposal' }),
+      ).toMatchObject({
+        ...ref,
+        admission: 'already-completed',
+      });
+      if (accepted) {
+        const audit = await readFile(join(directory, 'queue-continuations.jsonl'), 'utf8');
+        expect(
+          audit
+            .trim()
+            .split('\n')
+            .map(line => JSON.parse(line)),
+        ).toEqual([ref]);
+      }
+    } finally {
+      await infrastructure.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
 const createDockerLeaseHosts = async (directory: string, env: Record<string, string>) => {
   const docker = async (...args: string[]) =>
     (await execute('docker', args, { timeout: 45_000 })).stdout.trim();

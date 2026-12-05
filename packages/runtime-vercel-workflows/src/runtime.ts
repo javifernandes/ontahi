@@ -20,6 +20,7 @@ import type { VercelTaskWorkflowInput, VercelWorkflowTaskRuntimeOptions } from '
 import { vercelInteractionHookToken } from './interactions.js';
 import { isActiveVercelTask, updateVercelTask } from './lifecycle.js';
 import { mapVercelWorkflowStatus, reconcileTaskSnapshot } from './reconciliation.js';
+import { createVercelSubmissionRecovery } from './submission-recovery.js';
 import {
   createVercelWorkflowSubmission,
   submissionLeaseLost,
@@ -58,14 +59,15 @@ const defaultCreateRunId = () =>
   globalThis.crypto?.randomUUID?.() ??
   `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 
-export const createVercelWorkflowTaskRuntime = (
-  options: VercelWorkflowTaskRuntimeOptions,
-): TaskRuntime =>
+export const createVercelWorkflowTaskRuntime = (options: VercelWorkflowTaskRuntimeOptions) =>
   createRuntime(
     options,
-    options.submissionLeaseMs === undefined
+    options.submissionRecovery || options.submissionLeaseMs === undefined
       ? undefined
       : createVercelWorkflowSubmission(options.taskRunStore, options.submissionLeaseMs),
+    options.submissionRecovery
+      ? createVercelSubmissionRecovery(options, options.submissionLeaseMs ?? 60_000, cancelWorkflow)
+      : undefined,
   );
 
 const createRuntime = (
@@ -76,7 +78,11 @@ const createRuntime = (
     submissionLeaseMs,
   }: VercelWorkflowTaskRuntimeOptions,
   submission: ReturnType<typeof createVercelWorkflowSubmission> | undefined,
-): TaskRuntime => ({
+  recovery: ReturnType<typeof createVercelSubmissionRecovery> | undefined,
+): TaskRuntime & {
+  runSubmissionsOnce?: ReturnType<typeof createVercelSubmissionRecovery>['runOnce'];
+} => ({
+  ...(recovery && { runSubmissionsOnce: recovery.runOnce }),
   supportsAtomicAdmission: taskRunStore.admit !== undefined,
   ...(taskRunStore.observeSnapshots && {
     observe: (ref: VercelTaskWorkflowInput) =>
@@ -145,7 +151,12 @@ const createRuntime = (
         trigger: options?.trigger,
         subject: options?.subject,
         ...(taskRunStore.updateIfStatus || taskRunStore.observeSnapshots
-          ? { runtime: { name: 'vercel-workflow' } }
+          ? {
+              runtime: {
+                name: 'vercel-workflow',
+                ...(recovery ? { submissionProtocol: 'journal-v1' as const } : {}),
+              },
+            }
           : {}),
       };
       const admission = options?.admission;
@@ -173,6 +184,16 @@ const createRuntime = (
               : source.status === 'completed'
                 ? ('already-completed' as const)
                 : ('reused' as const),
+        };
+      }
+      if (recovery) {
+        const linked = yield* recovery.recover(source);
+        return {
+          taskId: source.taskId,
+          runId: source.runId,
+          status: linked?.status ?? (yield* taskRunStore.loadSource(source)).status,
+          ...(source.subject ? { subject: source.subject } : {}),
+          ...(admission ? { admission: 'created' as const } : {}),
         };
       }
       const guarded = taskRunStore.updateIfStatus !== undefined;

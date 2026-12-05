@@ -74,3 +74,30 @@ provider work, then call `attach(claim, workflowRunId)`. An undefined attachment
 caller lost ownership or the reference was already attached. Reload the Task to obtain its
 current reference. The host supplies a persisted provider identity and determines whether
 to dispatch, requeue, or link based on its journal and the provider result.
+
+### Recover journaled submissions
+
+With PostgreSQL Task Storage, apply the current Task schema and enable
+`submissionRecovery: true` on the same runtime. The lease defaults to 60 seconds.
+The adapter records the Workflow SDK's generated run ID and encoded requests in the
+Task row before it creates or enqueues the Workflow. A worker can discover and recover
+unlinked runs without reading snapshots or repeating the original invocation.
+
+```ts
+const runtime = createVercelWorkflowTaskRuntime({
+  taskRunStore,
+  resolveWorkflow,
+  submissionRecovery: true,
+});
+
+const { attached, failures } = await Effect.runPromise(
+  runtime.runSubmissionsOnce!(['Todo.export']),
+);
+```
+
+Call the poll from a recurring worker loop with the Task IDs owned by the host. Report the
+per-Task failures to the host supervisor. The worker uses the persisted deployment and
+Workflow IDs. It creates a missing Workflow, requeues a pending Workflow with the original
+arguments, or links an already-started Workflow. The PostgreSQL attachment clears the
+pending journal and lease atomically. Submissions admitted without journaling keep their
+previous recovery behavior.

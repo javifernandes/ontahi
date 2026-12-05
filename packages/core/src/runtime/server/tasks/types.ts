@@ -213,6 +213,12 @@ export type TaskStorageEngine = {
     checkpoint: TaskExecutionCheckpoint,
   ): Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
   readTimerClock?(): Effect.Effect<number, TaskFailure>;
+  /** Lists recoverable provider submissions for the registered Tasks. */
+  listRunnableSubmissions?(
+    runtimeName: string,
+    taskIds: readonly string[],
+    limit: number,
+  ): Effect.Effect<TaskRunIdentity[], TaskFailure>;
   /** Lists due timer waits and recoverable timer continuations for the registered Tasks. */
   listRunnableTimers?(
     runtimeName: string,

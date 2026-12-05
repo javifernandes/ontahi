@@ -4,6 +4,7 @@ import type {
   TaskFailure,
   TaskRunIdentity,
   TaskRunSource,
+  TaskRuntimeRef,
   TaskStorage,
 } from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
@@ -116,7 +117,26 @@ export const createVercelWorkflowSubmission = (storage: SubmissionStorage, lease
         },
         updatedAt: source.updatedAt,
       })),
+    record: (
+      owner: VercelWorkflowSubmissionClaim,
+      journal: NonNullable<TaskRuntimeRef['submissionJournal']>,
+    ) =>
+      updateOwned(owner, source =>
+        source.runtime?.submissionProtocol === 'journal-v1' &&
+        !source.runtime.submissionJournal &&
+        isActiveVercelTask(source)
+          ? {
+              runtime: { ...source.runtime, submissionJournal: journal },
+              updatedAt: source.updatedAt,
+            }
+          : undefined,
+      ),
     attach: (owner: VercelWorkflowSubmissionClaim, workflowRunId: string) =>
-      updateOwned(owner, () => ({ runtime: { name: 'vercel-workflow', runId: workflowRunId } })),
+      updateOwned(owner, source =>
+        !source.runtime?.submissionJournal ||
+        source.runtime.submissionJournal.runId === workflowRunId
+          ? { runtime: { name: 'vercel-workflow', runId: workflowRunId } }
+          : undefined,
+      ),
   };
 };

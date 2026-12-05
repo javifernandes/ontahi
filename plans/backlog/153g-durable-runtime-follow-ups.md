@@ -17,10 +17,11 @@ and LangGraph. Each follow-up needs its own host scenario and evidence in the
 - Specify timed scheduling and wake-up semantics before adding delayed dispatch or dead-letter
   behavior. The first slice is described below. Parent and child run coordination needs its own
   semantics.
-- Recover interrupted Vercel Workflow submissions. The Local World crash probe below confirms
-  that readmission preserves the Task identity while leaving the interrupted submission
-  unresolved. Verify Ontahí effect reconciliation against a managed deployment if that
-  evidence is needed beyond the engine-only managed probe and the full Local World proof.
+- Verify the production Vercel submission recovery loop in a managed deployment with
+  PostgreSQL Task Storage. Local World covers the shipped coordinator and the managed preview
+  covers the corresponding provider behavior using a fixture Task store. Verify Ontahí effect
+  reconciliation against a managed deployment if that evidence is needed beyond the
+  engine-only managed probe and the full Local World proof.
 - Compare an additional execution engine or broker only when a host requires a distinct guarantee.
   DBOS, Restate, and Temporal are engine candidates. RabbitMQ, Redis/BullMQ, and NATS JetStream
   are transport candidates. Any candidate must pass the shared contract for the guarantees it
@@ -176,9 +177,23 @@ it reads its lease and before its conditional attachment executes. Its replaceme
 the original Workflow ID. PostgreSQL rejects the stale write carrying a different ID.
 The original Workflow and Task complete with that reference.
 
-The host still supplies durable submission journaling and provider recovery. The managed
-preview exercises provider delivery and replay, and the Local World proof exercises leased
-attachment against PostgreSQL.
+The managed preview exercises provider delivery and replay, and the Local World proof
+exercises leased attachment against PostgreSQL.
+
+### Automatic recovery from the PostgreSQL submission journal
+
+The Vercel adapter opts into journaling with `submissionRecovery: true`. It stores the
+prepared SDK request on the Task row under the submission lease before any provider create
+or enqueue. The PostgreSQL discovery index lets a host run
+`runSubmissionsOnce(taskIds)` without observing runs or repeating their invocation. The
+worker recreates a missing provider run using the recorded ID, requeues a pending run, or
+links an already-started run. The conditional attachment clears the journal and lease.
+
+The Local World process probe kills the initial adapter host before provider create and again
+in a separate case after queue acceptance while the first delivery is held. A replacement
+worker polls PostgreSQL and resumes the original identity. Local World records one Workflow
+and one create event. In the queue case the retained original delivery also reaches the
+handler and the continuation audit records one execution.
 
 ## First slice: a durable timer
 
