@@ -20,6 +20,7 @@
       "@ontahi/runtime-nextjs",
       "@ontahi/runtime-vercel-workflows",
       "@ontahi/sql",
+      "@ontahi/sqlite",
       "@ontahi/supabase"
     ]
   ],

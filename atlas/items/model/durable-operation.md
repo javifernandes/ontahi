@@ -67,6 +67,11 @@ The native executor, Vercel Workflow and LangGraph enforce `reuse-running` and
 `replace-running` and `queue-after-current` remain separate coordination work. A runtime reports
 its configured enforcement capabilities through reflection.
 
+The [SQLite Task Storage adapter](../../../packages/sqlite/README.md) lets a local app retain
+checkpoints in a file. The in-process executor can resume a waiting Interaction after reopening
+the database and registering the same Task definition. SQLite serializes claims and admission
+without providing execution leases.
+
 The [Durable Operation conformance contract](../../../docs/durable-operation-conformance.md)
 defines runnable cases for admission, waits, checkpoint recovery, fencing, cancellation, effect
 reconciliation, and observation. Evidence applies to the tested combination of executor, Task
