@@ -1,5 +1,13 @@
 # @ontahi/runtime-express
 
+## 1.0.0-alpha.30
+
+### Patch Changes
+
+- @ontahi/core@1.0.0-alpha.30
+  - @ontahi/explorer-react@1.0.0-alpha.30
+  - @ontahi/runtime-http@1.0.0-alpha.30
+
 ## 1.0.0-alpha.29
 
 ### Patch Changes
