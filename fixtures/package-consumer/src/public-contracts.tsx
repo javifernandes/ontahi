@@ -44,6 +44,8 @@ type PublicModules = [
   typeof import('@ontahi/supabase'),
   typeof import('@ontahi/supabase/data-graph'),
   typeof import('@ontahi/supabase/tasks'),
+  typeof import('@ontahi/sqlite'),
+  typeof import('@ontahi/sqlite/tasks'),
   typeof import('@ontahi/sql'),
   typeof import('@ontahi/sql/data-graph'),
   typeof import('@ontahi/mysql'),
