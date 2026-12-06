@@ -82,10 +82,13 @@ export const createSqliteTaskStorage = ({
       .all(...parameters, limit)
       .map(decode);
 
+  const defer = <T>(work: () => T) => Promise.resolve().then(work);
+  const write = <T>(work: () => T) => defer(() => transact(database, work));
+
   return createTaskStorageAdapter({
-    create: async input => transact(database, () => create(input)),
-    admit: async (input, admission) =>
-      transact(database, () => {
+    create: input => write(() => create(input)),
+    admit: (input, admission) =>
+      write(() => {
         const parameters = [input.taskId, admission.policy, admission.key] as const;
         const row = admitted.get(...parameters);
         if (row) {
@@ -103,17 +106,17 @@ export const createSqliteTaskStorage = ({
         setAdmission.run(...parameters, source.runId);
         return { source, created: true };
       }),
-    load: async ref => load(ref),
-    update: async (ref, changes) => transact(database, () => patch(load(ref), changes)),
-    claim: async (ref, kind, waitId, checkpoint) =>
-      transact(database, () => {
+    load: ref => defer(() => load(ref)),
+    update: (ref, changes) => write(() => patch(load(ref), changes)),
+    claim: (ref, kind, waitId, checkpoint) =>
+      write(() => {
         const source = load(ref);
         if (source.status !== 'waiting' || source.checkpoint?.[kind]?.id !== waitId)
           return undefined;
         return patch(source, { status: 'running', checkpoint });
       }),
-    cancelEvent: async (ref, waitId, status, error) =>
-      transact(database, () => {
+    cancelEvent: (ref, waitId, status, error) =>
+      write(() => {
         const source = load(ref);
         if (source.status !== 'waiting' || source.checkpoint?.eventWait?.id !== waitId)
           return undefined;
@@ -128,20 +131,27 @@ export const createSqliteTaskStorage = ({
           },
         );
       }),
-    listRecent: async limit => list('1', [], limit),
-    listRecentForActor: async (actor, limit) =>
-      list(
-        `json_extract(source, '$.trigger.actor.kind') = ?
-       AND (? IS NULL OR json_extract(source, '$.trigger.actor.id') = ?)`,
-        [actor.kind, actor.id ?? null, actor.id ?? null],
-        limit,
+    listRecent: limit => defer(() => list('1', [], limit)),
+    listRecentForActor: (actor, limit) =>
+      defer(() =>
+        list(
+          `json_extract(source, '$.trigger.actor.kind') = ?
+          AND (? IS NULL OR json_extract(source, '$.trigger.actor.id') = ?)`,
+          [actor.kind, actor.id ?? null, actor.id ?? null],
+          limit,
+        ),
       ),
-    listBySubject: async ({ subject, statuses, limit }) =>
-      list(
-        `json_extract(source, '$.subject.type') = ? AND json_extract(source, '$.subject.id') = ?
-       ${statuses?.length ? `AND json_extract(source, '$.status') IN (${statuses.map(() => '?').join(', ')})` : ''}`,
-        [subject.type, subject.id, ...(statuses ?? [])],
-        limit,
-      ),
+    listBySubject: ({ subject, statuses, limit }) =>
+      defer(() => {
+        const statusFilter = statuses?.length
+          ? `AND json_extract(source, '$.status') IN (${statuses.map(() => '?').join(', ')})`
+          : '';
+        return list(
+          `json_extract(source, '$.subject.type') = ? AND json_extract(source, '$.subject.id') = ?
+          ${statusFilter}`,
+          [subject.type, subject.id, ...(statuses ?? [])],
+          limit,
+        );
+      }),
   });
 };

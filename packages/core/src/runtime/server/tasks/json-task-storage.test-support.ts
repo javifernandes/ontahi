@@ -86,22 +86,18 @@ export const createJsonTaskStorage = (filename: string) => {
     update: (ref, patch) =>
       mutate(runs => {
         const index = findRun(runs, ref);
-        return (runs[index] = applyTaskRunSourcePatch(
-          runs[index]!,
-          patch,
-          patch.updatedAt ?? now(),
-        ));
+        const next = applyTaskRunSourcePatch(runs[index]!, patch, patch.updatedAt ?? now());
+        runs[index] = next;
+        return next;
       }),
     claim: (ref, kind, waitId, checkpoint) =>
       mutate(runs => {
         const index = findRun(runs, ref);
         const run = runs[index]!;
         if (run.status !== 'waiting' || run.checkpoint?.[kind]?.id !== waitId) return undefined;
-        return (runs[index] = applyTaskRunSourcePatch(
-          run,
-          { status: 'running', checkpoint },
-          now(),
-        ));
+        const next = applyTaskRunSourcePatch(run, { status: 'running', checkpoint }, now());
+        runs[index] = next;
+        return next;
       }),
     cancelEvent: (ref, waitId, status, error) =>
       mutate(runs => {
@@ -109,14 +105,16 @@ export const createJsonTaskStorage = (filename: string) => {
         const run = runs[index]!;
         if (run.status !== 'waiting' || run.checkpoint?.eventWait?.id !== waitId) return undefined;
         const completedAt = now();
-        return (runs[index] = {
+        const next: TaskRunSource = {
           ...run,
           checkpoint: undefined,
           status,
           error,
           completedAt,
           updatedAt: completedAt,
-        });
+        };
+        runs[index] = next;
+        return next;
       }),
     load: async ref => {
       const { runs } = await load();

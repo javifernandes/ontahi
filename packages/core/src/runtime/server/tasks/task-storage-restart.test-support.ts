@@ -33,8 +33,8 @@ export const verifyTaskStorageRestart = (
           dirname(createRequire(import.meta.url).resolve('vitest/package.json')),
           'vitest.mjs',
         );
-        for (const childPhase of ['ask', 'answer', 'verify']) {
-          await execute(
+        const runPhase = (childPhase: string) =>
+          execute(
             process.execPath,
             [
               vitest,
@@ -53,7 +53,9 @@ export const verifyTaskStorageRestart = (
               timeout: 15_000,
             },
           );
-        }
+        await runPhase('ask');
+        await runPhase('answer');
+        await runPhase('verify');
         expect(await readFile(join(root, 'completions.txt'), 'utf8')).toBe('Pepita\n');
       } finally {
         await rm(root, { recursive: true, force: true });
@@ -127,10 +129,10 @@ export const verifyTaskStorageRestart = (
     if (phase === 'answer') {
       expect(await inspect()).toMatchObject({ status: 'waiting', interaction: { id: 'name' } });
       const responses = await Promise.allSettled([respond(), respond()]);
-      expect(responses.map(response => response.status).sort(), JSON.stringify(responses)).toEqual([
-        'fulfilled',
-        'rejected',
-      ]);
+      expect(
+        responses.filter(response => response.status === 'fulfilled'),
+        JSON.stringify(responses),
+      ).toHaveLength(1);
       await vi.waitFor(async () => {
         expect(await inspect()).toMatchObject({ status: 'completed', result: 'Pepita' });
       });
