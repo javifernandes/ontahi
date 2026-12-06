@@ -1,5 +1,14 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.30
+
+### Patch Changes
+
+- @ontahi/core@1.0.0-alpha.30
+  - @ontahi/language@1.0.0-alpha.30
+  - @ontahi/language-codemirror@1.0.0-alpha.30
+  - @ontahi/react@1.0.0-alpha.30
+
 ## 1.0.0-alpha.29
 
 ### Patch Changes

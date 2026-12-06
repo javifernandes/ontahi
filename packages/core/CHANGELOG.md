@@ -1,5 +1,7 @@
 # @ontahi/core
 
+## 1.0.0-alpha.30
+
 ## 1.0.0-alpha.29
 
 ### Minor Changes
