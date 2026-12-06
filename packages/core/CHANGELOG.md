@@ -1,5 +1,23 @@
 # @ontahi/core
 
+## 1.0.0-alpha.29
+
+### Minor Changes
+
+- 2320402: Support one-shot durable Task timers in LangGraph. A worker can discover and resume due PostgreSQL Task checkpoints independently of snapshot reads and observation. An Event wait can opt into continuing on timeout using the same polling entry point. Provider-idempotent retries compose with that timer to preserve the provider key and attempt budget across restart.
+- 1c4801c: Expose LangGraph's `runEventsOnce()` for workers to discover retained Event waits and recover claimed Event continuations through PostgreSQL without client observation. Apply the updated Task schema for the Event discovery index.
+- e177728: Journal Vercel Workflow submissions on the PostgreSQL Task and recover unlinked submissions through a host worker. Apply the updated Task schema for the submission discovery index.
+- 9db4e3f: Support explicit Task timer transitions and opt-in Event timeout continuation with Workflow sleeps and persisted Task checkpoints. Timer waits require Task Storage with conditional updates and atomic timer claims by identity. Verify that provider-idempotent retry backoff preserves the run, provider key, and attempt budget after a Local World worker restart.
+
+### Patch Changes
+
+- 51e2178: Add a declarative derived Entity variant with revision-aware reads and guarded publication.
+
+  Expose ResourceQuota as a server Entity declaration so it can be registered in the active application storage.
+
+- 5a4c187: Add a ResourceQuota Entity and admit governed service calls through atomic quota reservations in the active Data Graph storage.
+- 299d0e2: Add a server Operation for reconciling declared collection inputs by observation or accepted snapshot reuse.
+
 ## 1.0.0-alpha.28
 
 ### Minor Changes

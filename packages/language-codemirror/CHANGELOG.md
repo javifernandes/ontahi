@@ -1,5 +1,11 @@
 # @ontahi/language-codemirror
 
+## 1.0.0-alpha.29
+
+### Patch Changes
+
+- @ontahi/language@1.0.0-alpha.29
+
 ## 1.0.0-alpha.28
 
 ### Patch Changes
