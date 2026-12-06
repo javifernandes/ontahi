@@ -1,5 +1,24 @@
 # @ontahi/runtime-vercel-workflows
 
+## 1.0.0-alpha.29
+
+### Minor Changes
+
+- e177728: Journal Vercel Workflow submissions on the PostgreSQL Task and recover unlinked submissions through a host worker. Apply the updated Task schema for the submission discovery index.
+- e177728: Add opt-in submission leases and atomic Workflow reference attachment with a compatible Task Storage clock and fenced writes. Hosts with a durable submission journal can reuse the same claim and attachment API for recovery.
+- 9db4e3f: Support explicit Task timer transitions and opt-in Event timeout continuation with Workflow sleeps and persisted Task checkpoints. Timer waits require Task Storage with conditional updates and atomic timer claims by identity. Verify that provider-idempotent retry backoff preserves the run, provider key, and attempt budget after a Local World worker restart.
+
+### Patch Changes
+
+- Updated dependencies [51e2178]
+- Updated dependencies [2320402]
+- Updated dependencies [1c4801c]
+- Updated dependencies [5a4c187]
+- Updated dependencies [299d0e2]
+- Updated dependencies [e177728]
+- Updated dependencies [9db4e3f]
+  - @ontahi/core@1.0.0-alpha.29
+
 ## 1.0.0-alpha.28
 
 ### Patch Changes
