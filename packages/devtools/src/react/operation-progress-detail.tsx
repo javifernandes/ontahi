@@ -81,6 +81,7 @@ export const OperationProgressDetail = ({
   const state = operationProgressState(activity);
   const initialInteraction = exchange ? exchangeInteractionState(exchange) : undefined;
   const latestSnapshot = activity.snapshots[activity.snapshots.length - 1]?.snapshot;
+  const resourceEvidence = latestSnapshot?.progress?.resourceEvidence;
   const mutationCommitId =
     correlatedMutationCommitId ??
     activity.snapshots
@@ -143,7 +144,11 @@ export const OperationProgressDetail = ({
         </span>
       </header>
       <div style={styles.runBody}>
-        <ResourceEvidenceVisual evidence={latestSnapshot?.progress?.resourceEvidence} />
+        {resourceEvidence ? (
+          <div style={styles.operationResourceEvidence}>
+            <ResourceEvidenceVisual evidence={resourceEvidence} />
+          </div>
+        ) : null}
         <nav style={styles.operationTabs} role='tablist' aria-label='Operation detail sections'>
           <button
             type='button'

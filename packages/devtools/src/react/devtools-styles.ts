@@ -252,10 +252,11 @@ export const styles: Record<string, CSSProperties> = {
     gridTemplateRows: 'auto minmax(0, 1fr) auto',
     overflow: 'auto',
   },
-  exchangeEffects: { padding: '14px 14px 0' },
-  exchangeTrace: { padding: '0 14px 14px' },
+  exchangeEffects: { gridRow: 1, padding: '14px 14px 0' },
+  exchangeTrace: { gridRow: 3, padding: '0 14px 14px' },
   payloadGrid: {
     display: 'grid',
+    gridRow: 2,
     minWidth: 0,
     minHeight: 0,
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -427,6 +428,7 @@ export const styles: Record<string, CSSProperties> = {
     background: '#09100d',
     scrollbarGutter: 'stable',
   },
+  operationResourceEvidence: { marginBottom: 14 },
   operationTabs: {
     display: 'flex',
     gap: 4,

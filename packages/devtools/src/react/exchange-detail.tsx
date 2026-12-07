@@ -118,12 +118,14 @@ export const ExchangeDetail = ({
             envelope={responseEnvelope ?? activity.settled?.error}
           />
         </div>
-        <div style={styles.exchangeTrace}>
-          <RuntimeTrace
-            exchanges={internalExchanges}
-            graphObservations={internalGraphObservations}
-          />
-        </div>
+        {internalExchanges.length > 0 || internalGraphObservations.length > 0 ? (
+          <div style={styles.exchangeTrace}>
+            <RuntimeTrace
+              exchanges={internalExchanges}
+              graphObservations={internalGraphObservations}
+            />
+          </div>
+        ) : null}
       </div>
     </section>
   );
