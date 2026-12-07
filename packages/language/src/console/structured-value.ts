@@ -269,7 +269,9 @@ export const validateStructuredInput = (
 
 const placeholderCursorOffset = (value: string): number | undefined => {
   const emptyString = value.indexOf('""');
-  return emptyString < 0 ? undefined : emptyString + 1;
+  if (emptyString >= 0) return emptyString + 1;
+  const emptyObject = value.indexOf('{}');
+  return emptyObject < 0 ? undefined : emptyObject + 1;
 };
 
 const rootObjectSegment = (source: string) => {
@@ -290,7 +292,7 @@ const rootObjectSegment = (source: string) => {
     else if (character === '}' || character === ']') depth -= 1;
     else if (character === ',' && depth === 0) segmentStart = index + 1;
   }
-  return depth === 0 && !quoted ? { segment: source.slice(segmentStart), segmentStart } : undefined;
+  return depth >= 0 ? { segment: source.slice(segmentStart), segmentStart } : undefined;
 };
 
 export const completeStructuredInput = (
@@ -300,17 +302,41 @@ export const completeStructuredInput = (
   descriptor: GraphSchemaDescriptor,
 ): ConsoleLanguageCompletionResult | undefined => {
   const object = unwrapDescriptor(descriptor);
-  if (object.kind !== 'object' || document[inputFrom] !== '{' || position <= inputFrom) return;
+  if (
+    (object.kind !== 'object' && object.kind !== 'entity-ref') ||
+    document[inputFrom] !== '{' ||
+    position <= inputFrom
+  )
+    return;
   const beforeCursor = document.slice(inputFrom + 1, position);
   const current = rootObjectSegment(beforeCursor);
   if (!current) return;
   const segment = current.segment;
-  const fieldValue = /^\s*([A-Za-z_]\w*)\s*:\s*([^,]*)$/.exec(segment);
+  const fieldValue = /^\s*(?:([A-Za-z_]\w*)|"([^"]+)")\s*:\s*([\s\S]*)$/.exec(segment);
   if (fieldValue) {
-    const field = object.fields[fieldValue[1]!];
-    if (!field) return;
-    const prefix = fieldValue[2]!.trimStart();
+    const name = (fieldValue[1] ?? fieldValue[2])!;
+    const prefix = fieldValue[3]!.trimStart();
     const from = position - prefix.length;
+    if (object.kind === 'entity-ref') {
+      if (!object.identity?.fields.includes(name)) return;
+      const quoted = prefix.startsWith('"');
+      if (!(quoted ? /^"(?:[^"\\\r\n]|\\.)*$/ : /^[\w -]*$/).test(prefix)) return;
+      const query = quoted ? prefix.slice(1) : prefix;
+      const tail = document.slice(position);
+      const suffix = quoted
+        ? (/^(?:[^"\\\r\n]|\\.)*"/.exec(tail)?.[0] ?? /^[^,}\r\n]*/.exec(tail)?.[0]?.trimEnd())
+        : /^[\w -]*/.exec(tail)?.[0]?.trimEnd();
+      return {
+        from,
+        to: position + (suffix?.length ?? 0),
+        items: [],
+        referenceValue: { entityName: object.entityName, locatorField: name, query },
+      };
+    }
+    const field = object.fields[name];
+    if (!field) return;
+    if (prefix.startsWith('{')) return completeStructuredInput(document, position, from, field);
+    if (prefix.startsWith('"')) return;
     const candidate = descriptorValue(field);
     return {
       from,
@@ -336,23 +362,26 @@ export const completeStructuredInput = (
   const used = new Set(
     [...beforeCursor.matchAll(/(?:^|,)\s*([A-Za-z_]\w*)\s*:/g)].map(match => match[1]),
   );
+  const fields: readonly (readonly [string, GraphSchemaDescriptor | undefined])[] =
+    object.kind === 'object'
+      ? Object.entries(object.fields)
+      : (object.identity?.fields ?? []).map(name => [name, undefined]);
   return {
     from: position - prefix.length,
     to: position,
-    items: Object.entries(object.fields)
+    items: fields
       .filter(([name]) => !used.has(name) && name.startsWith(prefix))
-      .map(
-        ([name, field]): ConsoleLanguageCompletionItem => ({
+      .map(([name, field]): ConsoleLanguageCompletionItem => {
+        const key = /^[A-Za-z_]\w*$/.test(name) ? name : JSON.stringify(name);
+        const apply = `${key}: ${field ? descriptorValue(field) : ''}`;
+        const cursorOffset = placeholderCursorOffset(apply);
+        return {
           label: name,
-          apply: `${name}: ${descriptorValue(field)}`,
-          ...(placeholderCursorOffset(`${name}: ${descriptorValue(field)}`) === undefined
-            ? {}
-            : {
-                cursorOffset: placeholderCursorOffset(`${name}: ${descriptorValue(field)}`),
-              }),
+          apply,
+          ...(cursorOffset === undefined ? {} : { cursorOffset }),
           kind: 'field',
-          detail: descriptorDetail(field),
-        }),
-      ),
+          detail: field ? descriptorDetail(field) : 'Reference locator field',
+        };
+      }),
   };
 };

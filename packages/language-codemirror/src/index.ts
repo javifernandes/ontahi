@@ -1,5 +1,6 @@
 import {
   autocompletion,
+  startCompletion,
   type Completion,
   type CompletionResult,
   type CompletionSource,
@@ -36,6 +37,7 @@ import {
   type ConsoleLanguageApplicationReflection,
   type ConsoleLanguageCompletionItem,
   type ConsoleLanguageCompletionOptions,
+  type ConsoleLanguageCompletionResult,
   type SelectionDocumentAnalysis,
   type SelectionLanguageCompletionItem,
   type SelectionLanguageEntityReflection,
@@ -190,10 +192,23 @@ export const selectionExpressionCompletionSource: CompletionSource = context => 
   return entity ? completionResult(context.state.doc.toString(), context.pos, entity) : null;
 };
 
+const consoleReferenceSearches = () =>
+  ViewPlugin.fromClass(
+    class {
+      readonly pending = new Set<AbortController>();
+
+      destroy() {
+        for (const controller of this.pending) controller.abort();
+        this.pending.clear();
+      }
+    },
+  );
+
 const consoleCompletionSource =
   (
     application: ConsoleLanguageApplicationReflection,
-    options: ConsoleLanguageCompletionOptions,
+    options: ConsoleExpressionExtensionOptions,
+    referenceSearches: ReturnType<typeof consoleReferenceSearches>,
   ): CompletionSource =>
   context => {
     const completion = completeConsoleDocument(
@@ -202,6 +217,36 @@ const consoleCompletionSource =
       application,
       options,
     );
+    if (completion.referenceValue && options.searchReferenceValues) {
+      const controller = new AbortController();
+      const pending = context.view?.plugin(referenceSearches)?.pending;
+      pending?.add(controller);
+      context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
+      return options
+        .searchReferenceValues(completion.referenceValue, controller.signal)
+        .then(
+          values =>
+            controller.signal.aborted || values.length === 0
+              ? null
+              : {
+                  from: completion.from,
+                  to: completion.to,
+                  filter: false,
+                  options: values.map(value => ({
+                    label: value.label,
+                    apply: JSON.stringify(value.value),
+                    detail: value.detail,
+                    type: 'constant',
+                  })),
+                  map: () => null,
+                },
+          (error: unknown) => {
+            if (!controller.signal.aborted) options.onReferenceSearchError?.(error);
+            return null;
+          },
+        )
+        .finally(() => pending?.delete(controller));
+    }
     if (completion.items.length === 0) return null;
     return {
       from: completion.from,
@@ -216,6 +261,9 @@ const consoleCompletionSource =
                   changes: { from: completion.from, to: completion.to, insert: item.apply },
                   selection: { anchor: completion.from + item.cursorOffset! },
                 });
+                if (item.apply.slice(item.cursorOffset! - 1, item.cursorOffset! + 1) === '{}') {
+                  startCompletion(view);
+                }
               },
         type: completionType(item.kind),
         detail: item.detail,
@@ -436,6 +484,11 @@ export const selectionExpressionExtensions = (
 export type ConsoleExpressionExtensionOptions = ConsoleLanguageCompletionOptions & {
   readonly colorScheme?: 'light' | 'dark';
   readonly finiteValueProjections?: boolean;
+  readonly searchReferenceValues?: (
+    reference: NonNullable<ConsoleLanguageCompletionResult['referenceValue']>,
+    signal: AbortSignal,
+  ) => Promise<readonly { value: string | number; label: string; detail?: string }[]>;
+  readonly onReferenceSearchError?: (error: unknown) => void;
   readonly limit?: number;
   readonly run?: () => void;
 };
@@ -453,66 +506,75 @@ export const consoleExpressionLinter =
 const consoleDialectExtensions = (
   application: ConsoleLanguageApplicationReflection,
   options: ConsoleExpressionExtensionOptions = {},
-): readonly Extension[] => [
-  consoleExpressionLanguageSupport(options.dialect),
-  ontahiSyntaxHighlighting(options.colorScheme),
-  keymap.of([
-    {
-      key: 'Backspace',
-      run: deleteCharBackward,
-      shift: deleteCharBackward,
-      preventDefault: true,
-    },
-  ]),
-  ...(options.run
-    ? [
-        keymap.of([
-          {
-            key: 'Mod-Enter',
-            run: () => {
-              options.run?.();
-              return true;
+): readonly Extension[] => {
+  const referenceSearches = consoleReferenceSearches();
+  return [
+    referenceSearches,
+    consoleExpressionLanguageSupport(options.dialect),
+    ontahiSyntaxHighlighting(options.colorScheme),
+    keymap.of([
+      {
+        key: 'Backspace',
+        run: deleteCharBackward,
+        shift: deleteCharBackward,
+        preventDefault: true,
+      },
+    ]),
+    ...(options.run
+      ? [
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                options.run?.();
+                return true;
+              },
             },
-          },
-        ]),
-      ]
-    : []),
-  autocompletion({
-    override: [consoleCompletionSource(application, options)],
-    activateOnCompletion: completion =>
-      [
-        'where',
-        'order by',
-        'by',
-        'and by',
-        'orderBy',
-        'create',
-        'update',
-        'delete',
-        'invoke',
-        'attach',
-        'detach',
-        'move',
-        'before',
-        'after',
-      ].includes(completion.label) ||
-      completion.detail?.startsWith('Relationship source Entity') === true ||
-      completion.detail?.startsWith('Relationship target Entity') === true ||
-      completion.detail?.startsWith('Ordered anchor Entity') === true ||
-      completion.detail?.endsWith('Relationship') === true ||
-      completion.detail?.startsWith('Selection factory') === true ||
-      (completion.detail?.startsWith('Contextual Selection') === true &&
-        options.dialect === 'declarative') ||
-      (completion.detail?.startsWith('Operation') === true && options.dialect === 'declarative') ||
-      (typeof completion.apply === 'string' && completion.apply.endsWith(': ')),
-    icons: false,
-  }),
-  ...(options.finiteValueProjections
-    ? consoleFiniteValueProjectionExtensions(application, options.dialect, options.orderableFields)
-    : []),
-  selectionExpressionAssistanceTheme,
-  linter(consoleExpressionLinter(application, options), { delay: 0 }),
-];
+          ]),
+        ]
+      : []),
+    autocompletion({
+      override: [consoleCompletionSource(application, options, referenceSearches)],
+      activateOnCompletion: completion =>
+        [
+          'where',
+          'order by',
+          'by',
+          'and by',
+          'orderBy',
+          'create',
+          'update',
+          'delete',
+          'invoke',
+          'attach',
+          'detach',
+          'move',
+          'before',
+          'after',
+        ].includes(completion.label) ||
+        completion.detail?.startsWith('Relationship source Entity') === true ||
+        completion.detail?.startsWith('Relationship target Entity') === true ||
+        completion.detail?.startsWith('Ordered anchor Entity') === true ||
+        completion.detail?.endsWith('Relationship') === true ||
+        completion.detail?.startsWith('Selection factory') === true ||
+        (completion.detail?.startsWith('Contextual Selection') === true &&
+          options.dialect === 'declarative') ||
+        (completion.detail?.startsWith('Operation') === true &&
+          options.dialect === 'declarative') ||
+        (typeof completion.apply === 'string' && completion.apply.endsWith(': ')),
+      icons: false,
+    }),
+    ...(options.finiteValueProjections
+      ? consoleFiniteValueProjectionExtensions(
+          application,
+          options.dialect,
+          options.orderableFields,
+        )
+      : []),
+    selectionExpressionAssistanceTheme,
+    linter(consoleExpressionLinter(application, options), { delay: 0 }),
+  ];
+};
 
 export const consoleExpressionExtensions = (
   application: ConsoleLanguageApplicationReflection,

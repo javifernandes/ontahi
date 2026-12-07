@@ -16,6 +16,7 @@ import type { TaskStorage } from './types.js';
 
 const run = Effect.runPromise;
 const execute = promisify(execFile);
+const restartPhaseTimeoutMs = 30_000;
 const phase = process.env.ONTAHI_TASK_RESTART_PHASE;
 const directory = process.env.ONTAHI_TASK_RESTART_DIRECTORY;
 
@@ -50,7 +51,8 @@ export const verifyTaskStorageRestart = (
                 ONTAHI_TASK_RESTART_PHASE: childPhase,
                 ONTAHI_TASK_RESTART_DIRECTORY: root,
               },
-              timeout: 15_000,
+              // A fresh Vitest process must load the suite while CI runs package coverage.
+              timeout: restartPhaseTimeoutMs,
             },
           );
         await runPhase('ask');
@@ -61,7 +63,7 @@ export const verifyTaskStorageRestart = (
         await rm(root, { recursive: true, force: true });
       }
     },
-    50_000,
+    3 * restartPhaseTimeoutMs + 10_000,
   );
 
   it.skipIf(!phase || !directory || !enabled)('TaskStorage restart child', async () => {

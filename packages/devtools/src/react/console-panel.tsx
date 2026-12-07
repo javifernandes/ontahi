@@ -66,6 +66,7 @@ import {
   consoleExpressionExtensions,
   consoleExpressionDialect,
   setConsoleExpressionDialect,
+  type ConsoleExpressionExtensionOptions,
 } from '@ontahi/language-codemirror';
 import {
   useEffect,
@@ -428,6 +429,54 @@ type ConsoleReferenceCandidate = {
   readonly detail?: string;
 };
 
+const readConsoleReferenceCandidates = async (
+  reference: ConsoleReferenceHole,
+  runtimeTransport: RuntimeTransport<any>,
+  signal: AbortSignal,
+): Promise<readonly ConsoleReferenceCandidate[]> => {
+  const exchange = createRuntimeProtocolExchange({ transport: runtimeTransport });
+  const response = await exchange(
+    {
+      family: 'graph.read',
+      body: {
+        version: 1,
+        kind: 'graph-read',
+        mode: 'run',
+        cardinality: 'many',
+        selection: {
+          kind: 'selection',
+          entityName: reference.target.name,
+          expression: selectionAll(),
+        },
+        orderBy: [],
+        limit: 25,
+      },
+    },
+    { signal },
+  );
+  const result = graphReadResult(response);
+  if (!Array.isArray(result.value)) throw new Error('Reference discovery expected a list.');
+  const primary = reference.target.displayMetadata?.primary;
+  const secondary = reference.target.displayMetadata?.secondary ?? [];
+  return result.value.flatMap(row => {
+    if (!isRecord(row)) return [];
+    const identity = row[reference.identityField];
+    if (typeof identity !== 'string' && typeof identity !== 'number') return [];
+    const label = primary && row[primary] != null ? String(row[primary]) : String(identity);
+    const detail = secondary
+      .flatMap(fieldName => (row[fieldName] == null ? [] : [String(row[fieldName])]))
+      .join(' · ');
+    return [{ value: identity, label, ...(detail ? { detail } : {}) }];
+  });
+};
+
+const matchesConsoleReference = (option: ConsoleReferenceCandidate, query: string) =>
+  [option.label, option.detail, option.value].some(text =>
+    String(text ?? '')
+      .toLocaleLowerCase()
+      .includes(query),
+  );
+
 const ConsoleReferenceHoleInput = ({
   holeId,
   reference,
@@ -457,42 +506,9 @@ const ConsoleReferenceHoleInput = ({
     }
     let active = true;
     const controller = new AbortController();
-    const exchange = createRuntimeProtocolExchange({ transport: runtimeTransport });
     setState({ loading: true, options: [] });
-    void exchange(
-      {
-        family: 'graph.read',
-        body: {
-          version: 1,
-          kind: 'graph-read',
-          mode: 'run',
-          cardinality: 'many',
-          selection: {
-            kind: 'selection',
-            entityName: reference.target.name,
-            expression: selectionAll(),
-          },
-          orderBy: [],
-          limit: 25,
-        },
-      },
-      { signal: controller.signal },
-    )
-      .then(response => {
-        const result = graphReadResult(response);
-        if (!Array.isArray(result.value)) throw new Error('Reference discovery expected a list.');
-        const primary = reference.target.displayMetadata?.primary;
-        const secondary = reference.target.displayMetadata?.secondary ?? [];
-        const options = result.value.flatMap(row => {
-          if (!isRecord(row)) return [];
-          const identity = row[reference.identityField];
-          if (typeof identity !== 'string' && typeof identity !== 'number') return [];
-          const label = primary && row[primary] != null ? String(row[primary]) : String(identity);
-          const detail = secondary
-            .flatMap(fieldName => (row[fieldName] == null ? [] : [String(row[fieldName])]))
-            .join(' · ');
-          return [{ value: identity, label, ...(detail ? { detail } : {}) }];
-        });
+    void readConsoleReferenceCandidates(reference, runtimeTransport, controller.signal)
+      .then(options => {
         if (active) setState({ loading: false, options });
       })
       .catch((error: unknown) => {
@@ -509,13 +525,7 @@ const ConsoleReferenceHoleInput = ({
     };
   }, [identityKey, reference.identityField, reference.target.name, runtimeTransport]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const options = state.options.filter(option =>
-    [option.label, option.detail, option.value].some(text =>
-      String(text ?? '')
-        .toLocaleLowerCase()
-        .includes(normalizedQuery),
-    ),
-  );
+  const options = state.options.filter(option => matchesConsoleReference(option, normalizedQuery));
   return (
     <div style={styles.consoleReferenceHole}>
       <input
@@ -679,6 +689,8 @@ type ConsoleEditorProps = {
   readonly onChange: (document: string, dialect: ConsoleDialect) => void;
   readonly orderableFields: (entityName: string) => readonly string[];
   readonly run: () => void;
+  readonly onReferenceSearchError?: ConsoleExpressionExtensionOptions['onReferenceSearchError'];
+  readonly searchReferenceValues?: ConsoleExpressionExtensionOptions['searchReferenceValues'];
   readonly value: string;
   readonly viewRef: MutableRefObject<EditorView | undefined>;
 };
@@ -722,7 +734,9 @@ const ConsoleEditor = ({
   label,
   limit,
   onChange,
+  onReferenceSearchError,
   orderableFields,
+  searchReferenceValues,
   run,
   value,
   viewRef,
@@ -751,6 +765,8 @@ const ConsoleEditor = ({
               dialect,
               finiteValueProjections: true,
               orderableFields,
+              searchReferenceValues,
+              onReferenceSearchError,
               limit,
               run: () => runRef.current(),
             }),
@@ -791,12 +807,14 @@ const ConsoleEditor = ({
           dialect: viewRef.current?.state.field(consoleExpressionDialect) ?? dialect,
           finiteValueProjections: true,
           orderableFields,
+          searchReferenceValues,
+          onReferenceSearchError,
           limit,
           run: () => runRef.current(),
         }),
       ),
     });
-  }, [application, limit, orderableFields]);
+  }, [application, limit, onReferenceSearchError, orderableFields, searchReferenceValues]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -961,10 +979,30 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
     authoringDialectPreference.getServerSnapshot,
   );
   const [preferenceNotice, setPreferenceNotice] = useState('');
+  const [referenceSearchError, setReferenceSearchError] = useState<unknown>();
   const limit = options.limit ?? 25;
   const entityDefinitions = useMemo(
     () => options.entities.map(consoleEntityDefinition),
     [options.entities],
+  );
+  const searchReferenceValues = useMemo<ConsoleExpressionExtensionOptions['searchReferenceValues']>(
+    () =>
+      runtimeTransport
+        ? async ({ entityName, locatorField, query }, signal) => {
+            setReferenceSearchError(undefined);
+            const target = entityDefinitions.find(entity => entity.name === entityName);
+            if (!target) return [];
+            const candidates = await readConsoleReferenceCandidates(
+              { target, identityField: locatorField },
+              runtimeTransport,
+              signal,
+            );
+            return candidates.filter(option =>
+              matchesConsoleReference(option, query.toLocaleLowerCase()),
+            );
+          }
+        : undefined,
+    [entityDefinitions, runtimeTransport],
   );
   const baseEntities = useMemo(
     () => entityDefinitions.map(entity => reflectSelectionLanguageEntity(entity)),
@@ -1671,10 +1709,19 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
           limit={limit}
           onChange={(document, dialect) => setDraft({ document, dialect })}
           orderableFields={orderableFields}
+          onReferenceSearchError={setReferenceSearchError}
+          searchReferenceValues={searchReferenceValues}
           run={run}
           value={document}
           viewRef={viewRef}
         />
+        {referenceSearchError !== undefined ? (
+          <div role='alert'>
+            {referenceSearchError instanceof Error
+              ? referenceSearchError.message
+              : String(referenceSearchError)}
+          </div>
+        ) : null}
         {holeIds.length > 0 ? (
           <div style={styles.consoleHoleBindings} aria-label='Application Hole values'>
             {holeIds.map(holeId => {
