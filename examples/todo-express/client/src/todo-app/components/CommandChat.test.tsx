@@ -223,7 +223,7 @@ it('collects a durable string Hole and continues the same exchange', async () =>
   expect(container.textContent).toContain('Item added.');
 });
 
-it('collects a typed finite-choice Hole', async () => {
+it('resumes a typed finite-choice Hole after hiding and reopening the chat', async () => {
   respond.mockResolvedValue({
     ok: true,
     value: { status: 'executed', message: 'Item updated.' },
@@ -246,6 +246,12 @@ it('collects a typed finite-choice Hole', async () => {
   await act(async () => root.render(<CommandChat />));
   await write();
   await submit();
+
+  await act(async () => root.render(<CommandChat hidden />));
+  expect(container.querySelector('[aria-label="List assistant"]')?.hasAttribute('hidden')).toBe(
+    true,
+  );
+  await act(async () => root.render(<CommandChat />));
 
   const select = container.querySelector('[aria-label="Completed?"]') as HTMLSelectElement;
   await act(async () => {

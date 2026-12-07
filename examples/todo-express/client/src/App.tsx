@@ -12,7 +12,7 @@ export const App = ({ authentication, setAuthentication, assistantVisible = true
     <main className='todo-app'>
       <AppHeader {...app.header} />
       <TodoBoard {...app.dashboard} showSuggestion={assistantVisible} />
-      {assistantVisible && app.commandChat.enabled && <CommandChat />}
+      {app.commandChat.enabled && <CommandChat hidden={!assistantVisible} />}
     </main>
   );
 };
