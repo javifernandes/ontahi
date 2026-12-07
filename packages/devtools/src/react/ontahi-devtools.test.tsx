@@ -599,13 +599,19 @@ describe('OntahiDevtools', () => {
   it(
     'correlates Operation progress into the unified Activity detail',
     async () => {
+      let observationCount = 0;
       const diagnostics = createOntahiDiagnostics({
         capturePayloads: true,
         redact: value => value,
-        createId: () => 'observation-1',
+        createId: () => `observation-${++observationCount}`,
         projectDurableText: snapshot => ({
           id: snapshot.updatedAt,
-          text: snapshot.status === 'completed' ? 'Finished\nwith a second line' : 'Starting',
+          text:
+            snapshot.progress?.phase === 'preparing'
+              ? 'Before reconnecting'
+              : snapshot.status === 'completed'
+                ? 'Finished\nwith a second line'
+                : 'Starting',
         }),
       });
       const runtimeRequest = createRuntimeProtocolRequest({
@@ -693,7 +699,16 @@ describe('OntahiDevtools', () => {
             }),
           ),
           durableOperation: {
-            observe: async function* <TResult>(_run: TaskRunIdentity) {
+            observe: async function* <TResult>(run: TaskRunIdentity) {
+              if (observationCount === 1) {
+                yield {
+                  ...run,
+                  status: 'running',
+                  updatedAt: '2025-12-31T23:59:59.000Z',
+                  progress: { phase: 'preparing' },
+                } as TaskSnapshot<TResult>;
+                return;
+              }
               for (const snapshot of snapshots) yield snapshot as TaskSnapshot<TResult>;
             },
           },
@@ -701,11 +716,13 @@ describe('OntahiDevtools', () => {
       });
 
       await transport.request(runtimeRequest);
-      for await (const _snapshot of transport.durableOperation.observe({
-        taskId: 'TodoList.completeAll',
-        runId: 'run-1',
-      })) {
-        // Consume the progress stream so Devtools receives the complete timeline.
+      for (let observation = 0; observation < 2; observation++) {
+        for await (const _snapshot of transport.durableOperation.observe({
+          taskId: 'TodoList.completeAll',
+          runId: 'run-1',
+        })) {
+          // Consume the interrupted observation and its replacement.
+        }
       }
       render(<OntahiDevtools diagnostics={diagnostics} initiallyOpen />);
 
@@ -729,6 +746,7 @@ describe('OntahiDevtools', () => {
       expect(screen.getByText('running · Updating todos')).toBeTruthy();
       const fragments = screen.getAllByLabelText('Incremental response text');
       expect(fragments.map(fragment => fragment.textContent)).toEqual([
+        'Before reconnecting',
         'Starting',
         'Finished\nwith a second line',
       ]);

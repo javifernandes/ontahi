@@ -6,10 +6,12 @@ import {
   runtimeProtocolError,
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { createOntahiDiagnostics } from './diagnostics.js';
 import { instrumentRuntimeTransport } from './instrument-runtime-transport.js';
+
+import type { DurableTextFragment, OntahiDiagnosticsOptions } from './index.js';
 
 const request = (id: string) =>
   createRuntimeProtocolRequest({ id, family: 'graph.read', body: { query: 'todos' } });
@@ -272,6 +274,14 @@ describe('instrumentRuntimeTransport', () => {
   });
 
   it('projects host-selected text once per retained run and leaves transport snapshots intact', async () => {
+    type Projection = NonNullable<OntahiDiagnosticsOptions['projectDurableText']>;
+    expectTypeOf<Projection>().toEqualTypeOf<
+      (snapshot: TaskSnapshot) => DurableTextFragment | undefined
+    >();
+    expectTypeOf<DurableTextFragment>().toEqualTypeOf<{
+      readonly id: string;
+      readonly text: string;
+    }>();
     const run = { taskId: 'task-1', runId: 'run-1' };
     const snapshot: TaskSnapshot = {
       ...run,

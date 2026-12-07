@@ -239,7 +239,7 @@ export const OperationProgressDetail = ({
                 {responseError}
               </span>
             ) : null}
-            {activity.textBySequence?.size ? (
+            {activity.textBySequence?.size || activity.relatedText?.length ? (
               <label>
                 <input
                   type='checkbox'
@@ -248,6 +248,24 @@ export const OperationProgressDetail = ({
                 />
                 Show incremental text
               </label>
+            ) : null}
+            {showText && activity.relatedText?.length ? (
+              <ol style={styles.messageList} aria-label='Text from other observations'>
+                {activity.relatedText.map(event => (
+                  <ActivityMessage
+                    key={event.fragment.id}
+                    direction='←'
+                    outcome='success'
+                    title='Text from another observation'
+                    time={formatClock(event.at)}
+                    transport={event.transportId}
+                    detail={`update #${event.sequence}`}
+                    incrementalText={event.fragment.text}
+                    value={event}
+                    label={`Text from observation ${event.observationId}, update ${event.sequence}`}
+                  />
+                ))}
+              </ol>
             ) : null}
             <ol style={styles.messageList} aria-label='Operation progress messages'>
               {exchange?.started ? (
@@ -310,7 +328,9 @@ export const OperationProgressDetail = ({
                       typeof progress?.percent === 'number' ? ` · ${progress.percent}%` : ''
                     }`}
                     incrementalText={
-                      showText ? activity.textBySequence?.get(snapshot.sequence) : undefined
+                      showText
+                        ? activity.textBySequence?.get(snapshot.sequence)?.fragment.text
+                        : undefined
                     }
                     value={snapshot.snapshot}
                     label={`Progress update ${snapshot.sequence} JSON`}
