@@ -25,6 +25,7 @@ export type ObservationSnapshot = Extract<
   ObservationDiagnosticEvent,
   { kind: 'observation.snapshot' }
 >;
+type ObservationText = Extract<ObservationDiagnosticEvent, { kind: 'observation.text' }>;
 export type ObservationSettled = Extract<
   ObservationDiagnosticEvent,
   { kind: 'observation.settled' }
@@ -54,6 +55,8 @@ export type OperationProgressActivity = {
   readonly id: string;
   readonly started?: ObservationStarted;
   readonly snapshots: readonly ObservationSnapshot[];
+  readonly textBySequence?: ReadonlyMap<number, ObservationText>;
+  readonly relatedText?: readonly ObservationText[];
   readonly settled?: ObservationSettled;
   readonly at: number;
 };
@@ -559,6 +562,7 @@ const buildOperationProgressActivities = (
     id: string;
     started?: ObservationStarted;
     snapshots: ObservationSnapshot[];
+    textBySequence?: Map<number, ObservationText>;
     settled?: ObservationSettled;
     at: number;
   };
@@ -573,7 +577,10 @@ const buildOperationProgressActivities = (
     current.at = Math.max(current.at, event.at);
     if (event.kind === 'observation.started') current.started = event;
     else if (event.kind === 'observation.snapshot') current.snapshots.push(event);
-    else current.settled = event;
+    else if (event.kind === 'observation.text') {
+      current.textBySequence ??= new Map();
+      current.textBySequence.set(event.sequence, event);
+    } else current.settled = event;
   });
   return [...activities.values()].sort((left, right) => right.at - left.at);
 };
@@ -669,13 +676,34 @@ const graphReadRefreshCause = (activity: ExchangeActivity) => {
   };
 };
 
+const hasObservationTimeline = ({ started, snapshots, settled }: OperationProgressActivity) =>
+  (started ?? snapshots[0] ?? settled) !== undefined;
+
+const preferredRunActivity = (
+  observations: readonly OperationProgressActivity[],
+): OperationProgressActivity => {
+  const timelines = observations.filter(hasObservationTimeline);
+  const preferred = (timelines.length ? timelines : observations).reduce((current, candidate) =>
+    preferredRunObservation(current, candidate),
+  );
+  const relatedText = observations
+    .filter(observation => observation.id !== preferred.id)
+    .flatMap(observation => [...(observation.textBySequence?.values() ?? [])])
+    .sort((left, right) => left.at - right.at || left.sequence - right.sequence);
+  return relatedText.length ? { ...preferred, relatedText } : preferred;
+};
+
 const correlateActivity = (
   exchanges: readonly ExchangeActivity[],
   observations: readonly OperationProgressActivity[],
 ): ActivityEntry[] => {
   const observationsByRun = new Map<string, OperationProgressActivity[]>();
   observations.forEach(observation => {
-    const event = observation.started ?? observation.snapshots[0] ?? observation.settled;
+    const event =
+      observation.started ??
+      observation.snapshots[0] ??
+      observation.settled ??
+      observation.textBySequence?.values().next().value;
     if (!event) return;
     const key = runKey(event.run);
     const grouped = observationsByRun.get(key);
@@ -686,7 +714,7 @@ const correlateActivity = (
   const exchangeEntries = exchanges.map<ActivityEntry>(exchange => {
     const run = exchangeTaskRun(exchange);
     const runObservations = run ? observationsByRun.get(runKey(run)) : undefined;
-    const observation = runObservations?.reduce(preferredRunObservation);
+    const observation = runObservations ? preferredRunActivity(runObservations) : undefined;
     runObservations?.forEach(candidate => attached.add(candidate.id));
     return {
       kind: 'exchange',
@@ -696,25 +724,19 @@ const correlateActivity = (
       ...(observation ? { observation } : {}),
     };
   });
-  const standaloneByRun = new Map<string, OperationProgressActivity>();
-  observations
-    .filter(observation => !attached.has(observation.id))
-    .forEach(observation => {
-      const event = observation.started ?? observation.snapshots[0] ?? observation.settled;
-      if (!event) return;
-      const key = runKey(event.run);
-      const current = standaloneByRun.get(key);
-      standaloneByRun.set(
-        key,
-        current ? preferredRunObservation(current, observation) : observation,
-      );
-    });
-  const observationEntries = [...standaloneByRun.values()].map<ActivityEntry>(observation => ({
-    kind: 'observation',
-    id: `observation:${observation.id}`,
-    at: observation.at,
-    observation,
-  }));
+  const observationEntries = [...observationsByRun.values()]
+    .filter(
+      group =>
+        group.some(hasObservationTimeline) &&
+        !group.some(observation => attached.has(observation.id)),
+    )
+    .map(preferredRunActivity)
+    .map<ActivityEntry>(observation => ({
+      kind: 'observation',
+      id: `observation:${observation.id}`,
+      at: observation.at,
+      observation,
+    }));
   return [...exchangeEntries, ...observationEntries].sort((left, right) => right.at - left.at);
 };
 

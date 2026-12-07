@@ -771,6 +771,83 @@ describe('Devtools activity model', () => {
     expect(activityEntryTitle(standaloneEntry)).toBe('Todo.other()');
   });
 
+  it.each([false, true])(
+    'keeps fragments from a replaced observer (correlated: %s)',
+    correlated => {
+      const first = {
+        observationId: 'first',
+        family: 'durable.operation.observe',
+        run: { taskId: 'Todo.complete', runId: 'run-1' },
+        transportId: 'socket',
+        transportKind: 'websocket',
+        startedAt: 10,
+      } as const;
+      const fragment: ObservationDiagnosticEvent = {
+        ...first,
+        kind: 'observation.text',
+        at: 11,
+        sequence: 1,
+        fragment: { id: 'part-1', text: 'Original fragment' },
+      };
+      const completed: ObservationDiagnosticEvent = {
+        ...first,
+        observationId: 'second',
+        startedAt: 12,
+        at: 13,
+        kind: 'observation.snapshot',
+        sequence: 1,
+        snapshot: { ...first.run, status: 'completed', updatedAt: '2026-01-01T00:00:01.000Z' },
+      };
+      const exchange: ExchangeDiagnosticEvent = {
+        kind: 'exchange.settled',
+        family: 'operation',
+        exchangeId: 'exchange-1',
+        requestId: 'request-1',
+        transportId: 'socket',
+        transportKind: 'websocket',
+        at: 9,
+        startedAt: 8,
+        durationMs: 1,
+        outcome: 'success',
+        response: {
+          protocol: 'ontahi.runtime',
+          version: 1,
+          kind: 'response',
+          family: 'operation',
+          body: {
+            kind: 'invocation-result',
+            result: { ok: true, kind: 'success', value: first.run },
+          },
+        },
+      };
+
+      const entries = buildActivityEntries([
+        ...(correlated ? [exchange] : []),
+        fragment,
+        {
+          ...first,
+          kind: 'observation.snapshot',
+          at: 11,
+          sequence: 1,
+          snapshot: {
+            ...first.run,
+            status: 'running',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+        completed,
+      ]);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.kind).toBe(correlated ? 'exchange' : 'observation');
+      expect(entries[0]?.observation).toMatchObject({
+        id: 'second',
+        snapshots: [completed],
+        relatedText: [fragment],
+      });
+      expect(entries[0]?.observation?.textBySequence).toBeUndefined();
+    },
+  );
+
   it('projects a model approval lifecycle as one evolving semantic activity', () => {
     const modelIdentity = {
       exchangeId: 'ask-model',

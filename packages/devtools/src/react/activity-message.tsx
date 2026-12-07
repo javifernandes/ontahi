@@ -14,6 +14,7 @@ export const ActivityMessage = ({
   value,
   label,
   response,
+  incrementalText,
 }: {
   readonly direction: string;
   readonly outcome: RuntimeDiagnosticOutcome | 'pending';
@@ -23,6 +24,7 @@ export const ActivityMessage = ({
   readonly detail?: string;
   readonly value: unknown;
   readonly label: string;
+  readonly incrementalText?: string;
   readonly response?: { readonly value: unknown; readonly label: string };
 }) => (
   <li style={styles.message}>
@@ -54,5 +56,10 @@ export const ActivityMessage = ({
         )}
       </div>
     </details>
+    {incrementalText === undefined ? null : (
+      <pre style={styles.incrementalText} aria-label='Incremental response text'>
+        {incrementalText}
+      </pre>
+    )}
   </li>
 );

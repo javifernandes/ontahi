@@ -214,6 +214,13 @@ drops old metadata and ignores late replies. A failed base lookup does not hide 
 from other bases. Changing the draft between known roots does not issue another metadata lookup.
 The provider makes identity changes visible to Devtools without separate synchronization.
 
+Durable operation text capture is opt-in through `diagnostics.projectDurableText(snapshot)`.
+Return `{ id, text }` for a fragment the application is willing to show in Activity, or
+`undefined` to omit it. Supply an incremental fragment with an ID stable within its run.
+Devtools suppresses duplicate IDs while their events are retained. This projection has its own
+capture policy. It is independent of the general payload redactor and leaves the runtime
+snapshot and progress message intact. Activity preserves whitespace and lets users hide the text.
+
 Payload capture is disabled by default. Enabling it requires a host-owned redactor:
 
 ```ts

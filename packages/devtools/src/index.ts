@@ -3,6 +3,7 @@ export {
   type DiagnosticError,
   type DiagnosticProtocolEnvelope,
   type DiagnosticTaskSnapshot,
+  type DurableTextFragment,
   type ExchangeDiagnosticEvent,
   type GraphObservationDiagnosticEvent,
   type ObservationDiagnosticEvent,

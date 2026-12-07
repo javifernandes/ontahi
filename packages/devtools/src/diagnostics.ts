@@ -103,6 +103,12 @@ export type ObservationDiagnosticEvent =
       readonly snapshot: DiagnosticTaskSnapshot;
     })
   | (ObservationDiagnosticIdentity & {
+      readonly kind: 'observation.text';
+      readonly at: number;
+      readonly sequence: number;
+      readonly fragment: DurableTextFragment;
+    })
+  | (ObservationDiagnosticIdentity & {
       readonly kind: 'observation.settled';
       readonly at: number;
       readonly durationMs: number;
@@ -194,7 +200,12 @@ export type OntahiDiagnostics = {
   clear(): void;
 };
 
+/** A host-selected fragment, identified consistently within a durable run. */
+export type DurableTextFragment = { readonly id: string; readonly text: string };
+
 export type OntahiDiagnosticsOptions = {
+  /** Opt in with text safe to show in Activity. This projection is independent of payload capture. */
+  readonly projectDurableText?: (snapshot: TaskSnapshot) => DurableTextFragment | undefined;
   readonly capacity?: number;
   readonly capturePayloads?: boolean;
   readonly redact?: (value: unknown) => unknown;
@@ -205,6 +216,7 @@ export type OntahiDiagnosticsOptions = {
 type OntahiDiagnosticsInternals = {
   readonly now: () => number;
   readonly createId: (kind: 'observation') => string;
+  readonly projectDurableText: NonNullable<OntahiDiagnosticsOptions['projectDurableText']>;
   readonly projectPayload: (value: unknown) => unknown | undefined;
   readonly publish: (event: OntahiDiagnosticEvent) => void;
 };
@@ -256,6 +268,7 @@ const projectDiagnosticPayload = (
 export const createOntahiDiagnostics = ({
   capacity = 500,
   capturePayloads = false,
+  projectDurableText,
   redact,
   now = Date.now,
   createId = defaultCreateId,
@@ -301,6 +314,23 @@ export const createOntahiDiagnostics = ({
   internalsByDiagnostics.set(diagnostics, {
     now,
     createId,
+    projectDurableText: snapshot => {
+      try {
+        const fragment = projectDurableText?.(snapshot);
+        if (
+          !fragment ||
+          typeof fragment.id !== 'string' ||
+          !fragment.id ||
+          typeof fragment.text !== 'string' ||
+          !fragment.text
+        )
+          return undefined;
+        return { id: fragment.id, text: fragment.text };
+      } catch {
+        // Diagnostic projections must not interrupt the durable observer.
+        return undefined;
+      }
+    },
     projectPayload: capturePayloads
       ? value => projectDiagnosticPayload(value, redact!)
       : () => undefined,

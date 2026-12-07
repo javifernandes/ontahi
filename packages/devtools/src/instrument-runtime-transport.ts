@@ -161,7 +161,8 @@ export const instrumentRuntimeTransport = <TTransport extends AnyRuntimeTranspor
   kind: transportKind,
   transport,
 }: InstrumentRuntimeTransportOptions<TTransport>): TTransport => {
-  const { createId, now, projectPayload, publish } = getOntahiDiagnosticsInternals(diagnostics);
+  const { createId, now, projectDurableText, projectPayload, publish } =
+    getOntahiDiagnosticsInternals(diagnostics);
   const pendingGraphReadRefreshes: Array<{
     readonly requestKey: string;
     readonly causedBy: RuntimeProtocolGraphRefreshCause;
@@ -302,9 +303,25 @@ export const instrumentRuntimeTransport = <TTransport extends AnyRuntimeTranspor
             )) {
               sequence += 1;
               lastStatus = snapshot.status;
+              const at = now();
+              const fragment = projectDurableText(snapshot);
+              if (
+                fragment &&
+                !diagnostics
+                  .inspect()
+                  .events.some(
+                    event =>
+                      event.kind === 'observation.text' &&
+                      event.run.taskId === run.taskId &&
+                      event.run.runId === run.runId &&
+                      event.fragment.id === fragment.id,
+                  )
+              ) {
+                publish({ kind: 'observation.text', at, ...identity, sequence, fragment });
+              }
               publish({
                 kind: 'observation.snapshot',
-                at: now(),
+                at,
                 ...identity,
                 sequence,
                 snapshot: projectTaskSnapshot(snapshot, projectPayload),
