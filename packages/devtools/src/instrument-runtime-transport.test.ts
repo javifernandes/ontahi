@@ -288,7 +288,8 @@ describe('instrumentRuntimeTransport', () => {
       transport: {
         request: vi.fn(),
         durableOperation: {
-          observe: async function* <TResult>() {
+          observe: async function* <TResult>(observedRun: TaskRunIdentity) {
+            expect(observedRun).toEqual(run);
             yield snapshot as TaskSnapshot<TResult>;
           },
         },
