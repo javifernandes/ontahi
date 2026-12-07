@@ -1,5 +1,9 @@
 # AI Operations
 
+[Models and Intent](../02-core-concepts/11-models-and-intent.md) introduces the two roles a model can
+play. [Resources and Governance](../02-core-concepts/12-resources-and-governance.md) explains how the runtime
+controls and accounts for provider use. This chapter follows the longer design trajectory.
+
 An operation has an identity, typed input and output, authority, contracts, Capabilities, and
 effects. None of that requires its implementation to remain an ordinary function forever.
 
@@ -54,10 +58,11 @@ lifecycle, not accidental Entity state and not invisible global process state. A
 domain facts still belong to Entities; an agent workspace belongs to the runtime carrying the
 work.
 
-This direction needs more than a provider adapter. Ontahí must make allowed graph sources, tool
-access, context assembly, budgets, progress, audit, evaluation, idempotency, replay, and human
-approval visible enough to operate safely. Durable operations and reflected Capabilities provide
-much of the vocabulary, but the model-backed execution contract is not yet defined.
+This direction needs more than a provider adapter. Ontahí must continue making allowed graph
+sources, tool access, context assembly, budgets, progress, audit, evaluation, idempotency, replay,
+and human approval visible enough to operate safely. The current alpha proves model-backed
+Operation bindings, Intent Resolution, Resource-attempt attribution, bounded limits, and usage
+visibility; richer agentic execution and durable governance remain active work.
 
 > [!MARGIN] **“Actor” is overloaded.** A stateful LLM agent may behave like an actor, but it should
 > not be confused with the actor in an authorization decision. The durable concept is an operation
