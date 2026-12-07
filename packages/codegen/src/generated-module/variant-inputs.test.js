@@ -75,7 +75,7 @@ describe('classified Operation input browser projection', () => {
     expect(analysis.diagnostics[0]).toContain(diagnostic);
   });
 
-  it('discovers imported variants and preserves runtime reflection and canonical client input types', async () => {
+  it('projects imported variant field maps with canonical client input types', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'ontahi-variant-inputs-'));
     try {
       await writeFile(
@@ -102,10 +102,10 @@ describe('classified Operation input browser projection', () => {
         `
         import { entity } from '@ontahi/core/entity';
         import { Chapter as Section } from './nodes';
-        const input = graphSchema.object({
+        const input = {
           chapter: graphSchema.existingRef(Section).resolveWith(serverOnlyLoader),
           other: graphSchema.nullable(graphSchema.existingRef(Section)),
-        });
+        };
         export const Book = entity({ name: 'Book', fields: { id: field.id() },
           domainOperationDefaults: { authority: 'server', exposure: 'bridge', layer: 'books' },
           operations: ({ operation }) => ({ inspect: operation({ input, run: () => secretServerCode() }) }),
