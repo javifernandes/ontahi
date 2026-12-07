@@ -1,5 +1,12 @@
 # @ontahi/sqlite
 
+## 1.0.0-alpha.31
+
+### Patch Changes
+
+- Updated dependencies [f12e263]
+  - @ontahi/core@1.0.0-alpha.31
+
 ## 1.0.0-alpha.30
 
 ### Minor Changes

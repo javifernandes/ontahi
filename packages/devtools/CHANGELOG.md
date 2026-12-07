@@ -1,5 +1,23 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.31
+
+### Minor Changes
+
+- 828167b: Allow host applications to render their own controls in the Devtools Settings view.
+- f12e263: Allow durable operation progress to carry resource usage summaries. Show the latest
+  summary on the operation run in Devtools, including reported input and output tokens.
+
+### Patch Changes
+
+- 5d2808c: Suggest existing entities by display name while filling operation reference locators in Console.
+- Updated dependencies [5d2808c]
+- Updated dependencies [f12e263]
+  - @ontahi/language@1.0.0-alpha.31
+  - @ontahi/language-codemirror@1.0.0-alpha.31
+  - @ontahi/core@1.0.0-alpha.31
+  - @ontahi/react@1.0.0-alpha.31
+
 ## 1.0.0-alpha.30
 
 ### Patch Changes
