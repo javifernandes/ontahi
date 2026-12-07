@@ -166,6 +166,14 @@ const summarizeModel = (
 ): ResourceEvidenceSummary => {
   const reported = attempts.filter(attempt => attempt.usageReported);
   const complete = !hasSuppressedAttempts && reported.length === attempts.length;
+  const inputTokens = sumIfComplete(
+    reported.map(attempt => attempt.usage?.inputTokens),
+    complete,
+  );
+  const outputTokens = sumIfComplete(
+    reported.map(attempt => attempt.usage?.outputTokens),
+    complete,
+  );
   const totalTokens = sumIfComplete(
     reported.map(attempt => attempt.usage?.totalTokens),
     complete,
@@ -181,6 +189,8 @@ const summarizeModel = (
     attempts: attempts.length,
     reportedAttempts: reported.length,
     ...(failedAttempts === 0 ? {} : { failedAttempts }),
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
     ...(totalTokens === undefined ? {} : { totalTokens }),
     ...(durationMs === undefined ? {} : { durationMs }),
   };

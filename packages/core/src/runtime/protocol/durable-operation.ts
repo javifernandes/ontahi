@@ -84,7 +84,7 @@ const snapshotKeys = new Set([
   'result',
 ]);
 const subjectKeys = new Set(['type', 'id']);
-const progressKeys = new Set(['phase', 'message', 'percent']);
+const progressKeys = new Set(['phase', 'message', 'percent', 'resourceEvidence']);
 const choiceInteractionKeys = new Set(['id', 'kind', 'prompt', 'options', 'createdAt']);
 const inputInteractionKeys = new Set(['id', 'kind', 'prompt', 'input', 'createdAt']);
 const inputDescriptorKeys = new Set(['type', 'values', 'nullable']);
@@ -307,6 +307,58 @@ const parseSubject = (value: unknown): TaskSnapshot['subject'] | undefined => {
   return { type: value.type, id: value.id };
 };
 
+const parseResourceSummary = (
+  value: unknown,
+): NonNullable<TaskSnapshot['progress']>['resourceEvidence'] => {
+  if (
+    !isRecord(value) ||
+    value.visibility !== 'summary' ||
+    !hasOnlyKeys(value, new Set(['visibility', 'resources'])) ||
+    !Array.isArray(value.resources) ||
+    value.resources.length === 0
+  )
+    return undefined;
+  const common = ['kind', 'resourceId', 'attempts', 'failedAttempts', 'durationMs'];
+  const valid = value.resources.every(resource => {
+    if (
+      !isRecord(resource) ||
+      typeof resource.resourceId !== 'string' ||
+      !resource.resourceId ||
+      typeof resource.attempts !== 'number' ||
+      !Number.isInteger(resource.attempts) ||
+      resource.attempts < 1
+    )
+      return false;
+    const { attempts } = resource;
+    for (const count of [resource.reportedAttempts, resource.failedAttempts]) {
+      if (
+        count !== undefined &&
+        (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > attempts)
+      )
+        return false;
+    }
+    const model = resource.kind === 'model' && resource.resourceId === 'model';
+    if (!model && resource.kind !== 'service') return false;
+    const keys = new Set(
+      model
+        ? [...common, 'reportedAttempts', 'inputTokens', 'outputTokens', 'totalTokens']
+        : common,
+    );
+    return (
+      hasOnlyKeys(resource, keys) &&
+      Object.entries(resource).every(
+        ([key, metric]) =>
+          key === 'kind' ||
+          key === 'resourceId' ||
+          (typeof metric === 'number' && Number.isFinite(metric) && metric >= 0),
+      )
+    );
+  });
+  return valid
+    ? (cloneJson(value) as NonNullable<TaskSnapshot['progress']>['resourceEvidence'])
+    : undefined;
+};
+
 const parseProgress = (value: unknown): TaskSnapshot['progress'] | undefined => {
   if (value === undefined) return undefined;
   if (
@@ -319,7 +371,10 @@ const parseProgress = (value: unknown): TaskSnapshot['progress'] | undefined => 
   ) {
     return undefined;
   }
+  const resourceEvidence = parseResourceSummary(value.resourceEvidence);
+  if (value.resourceEvidence !== undefined && resourceEvidence === undefined) return undefined;
   return {
+    ...(resourceEvidence === undefined ? {} : { resourceEvidence }),
     ...(value.phase === undefined ? {} : { phase: value.phase }),
     ...(value.message === undefined ? {} : { message: value.message }),
     ...(value.percent === undefined ? {} : { percent: value.percent }),

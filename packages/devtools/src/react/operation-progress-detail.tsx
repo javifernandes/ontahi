@@ -29,6 +29,7 @@ import { EventDeliveryDetail } from './event-delivery-detail.js';
 import type { GraphObservationActivity } from './graph-observation-model.js';
 import { OperationInteraction } from './operation-interaction.js';
 import { RuntimeTrace } from './runtime-trace.js';
+import { ResourceEvidenceVisual } from './semantic-payload.js';
 
 const snapshotOutcome = (
   status: ObservationSnapshot['snapshot']['status'],
@@ -142,6 +143,7 @@ export const OperationProgressDetail = ({
         </span>
       </header>
       <div style={styles.runBody}>
+        <ResourceEvidenceVisual evidence={latestSnapshot?.progress?.resourceEvidence} />
         <nav style={styles.operationTabs} role='tablist' aria-label='Operation detail sections'>
           <button
             type='button'

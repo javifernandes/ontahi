@@ -232,7 +232,7 @@ const ServiceResourceEvidence = ({ value }: { readonly value: unknown }) => {
   );
 };
 
-const ResourceEvidenceVisual = ({ evidence }: { readonly evidence: unknown }) => {
+export const ResourceEvidenceVisual = ({ evidence }: { readonly evidence: unknown }) => {
   if (!isRecord(evidence)) return null;
   if (evidence.visibility === 'summary') {
     const resources = isRecord(evidence.model)
@@ -256,6 +256,15 @@ const ResourceEvidenceVisual = ({ evidence }: { readonly evidence: unknown }) =>
                 )}
                 {resource.failedAttempts === undefined ? null : (
                   <ResourceMetric label='Failed attempts' value={String(resource.failedAttempts)} />
+                )}
+                {resource.inputTokens === undefined ? null : (
+                  <ResourceMetric label='Input' value={`${String(resource.inputTokens)} tokens`} />
+                )}
+                {resource.outputTokens === undefined ? null : (
+                  <ResourceMetric
+                    label='Output'
+                    value={`${String(resource.outputTokens)} tokens`}
+                  />
                 )}
                 {resource.totalTokens === undefined ? null : (
                   <ResourceMetric label='Total' value={`${String(resource.totalTokens)} tokens`} />

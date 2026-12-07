@@ -524,6 +524,56 @@ describe('Runtime Protocol Durable Operation family', () => {
     });
   });
 
+  it('round-trips metering summaries in durable progress', () => {
+    const response = toDurableOperationSnapshotResponse({
+      ...run,
+      status: 'running',
+      updatedAt: '2026-08-30T23:50:02.000Z',
+      progress: {
+        resourceEvidence: {
+          visibility: 'summary',
+          resources: [
+            { kind: 'model', resourceId: 'model', attempts: 2, inputTokens: 195, outputTokens: 55 },
+          ],
+        },
+      },
+    });
+    expect(parseDurableOperationProtocolResponse(JSON.parse(JSON.stringify(response)))).toEqual({
+      success: true,
+      response,
+    });
+
+    type ProgressEvidence = NonNullable<TaskSnapshot['progress']>['resourceEvidence'];
+    expectTypeOf<Extract<ProgressEvidence, { visibility: 'debug' }>>().toBeNever();
+
+    for (const invalidMetrics of [
+      { attempts: 0 },
+      { attempts: 1.5 },
+      { attempts: '2' },
+      { kind: 'unknown' },
+      { resourceId: '' },
+      { resourceId: 'other-model' },
+      { unexpected: 1 },
+      { reportedAttempts: 3 },
+      { reportedAttempts: -1 },
+      { failedAttempts: 0.5 },
+      { failedAttempts: 3 },
+      { inputTokens: -1 },
+    ]) {
+      const invalid = JSON.parse(JSON.stringify(response));
+      Object.assign(invalid.snapshot.progress.resourceEvidence.resources[0], invalidMetrics);
+      expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+    }
+    for (const resourceEvidence of [
+      { visibility: 'summary', resources: [] },
+      { visibility: 'debug', attempts: [{ kind: 'model' }] },
+    ]) {
+      const invalid = JSON.parse(JSON.stringify(response));
+      invalid.snapshot.progress.resourceEvidence = resourceEvidence;
+      expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+    }
+  });
+
   it('preserves complete result, failure, subject, progress, and lifecycle timestamps', () => {
     const completed = toDurableOperationSnapshotResponse({
       ...run,

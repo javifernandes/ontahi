@@ -122,6 +122,9 @@ const projectTaskSnapshot = (
     ...(snapshot.progress
       ? {
           progress: {
+            ...(snapshot.progress.resourceEvidence
+              ? { resourceEvidence: snapshot.progress.resourceEvidence }
+              : {}),
             ...(snapshot.progress.phase ? { phase: snapshot.progress.phase } : {}),
             ...(snapshot.progress.message ? { message: snapshot.progress.message } : {}),
             ...(snapshot.progress.percent === undefined

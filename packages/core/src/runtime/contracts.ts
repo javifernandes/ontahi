@@ -362,6 +362,7 @@ export type TaskSnapshot<TResult = unknown> = {
     phase?: string;
     message?: string;
     percent?: number;
+    resourceEvidence?: Extract<ResourceEvidence, { visibility: 'summary' }>;
   };
   interaction?: TaskPendingInteraction;
   waitingOn?: TaskWaitingOn;
@@ -461,6 +462,8 @@ export type ModelResourceEvidenceSummary = {
   readonly attempts: number;
   /** Admitted attempts for which the provider returned metering evidence. */
   readonly reportedAttempts?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
   /** Admitted attempts whose provider call rejected. */
   readonly failedAttempts?: number;
   readonly totalTokens?: number;
