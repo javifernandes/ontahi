@@ -524,6 +524,30 @@ describe('Runtime Protocol Durable Operation family', () => {
     });
   });
 
+  it('round-trips metering summaries in durable progress', () => {
+    const response = toDurableOperationSnapshotResponse({
+      ...run,
+      status: 'running',
+      updatedAt: '2026-08-30T23:50:02.000Z',
+      progress: {
+        resourceEvidence: {
+          visibility: 'summary',
+          resources: [
+            { kind: 'model', resourceId: 'model', attempts: 2, inputTokens: 195, outputTokens: 55 },
+          ],
+        },
+      },
+    });
+    expect(parseDurableOperationProtocolResponse(JSON.parse(JSON.stringify(response)))).toEqual({
+      success: true,
+      response,
+    });
+
+    const invalid = JSON.parse(JSON.stringify(response));
+    invalid.snapshot.progress.resourceEvidence.resources[0].inputTokens = -1;
+    expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+  });
+
   it('preserves complete result, failure, subject, progress, and lifecycle timestamps', () => {
     const completed = toDurableOperationSnapshotResponse({
       ...run,

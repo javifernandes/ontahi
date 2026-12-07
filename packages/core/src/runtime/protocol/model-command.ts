@@ -101,6 +101,8 @@ const resourceEvidenceModelKeys = new Set([
   'attempts',
   'reportedAttempts',
   'failedAttempts',
+  'inputTokens',
+  'outputTokens',
   'totalTokens',
   'durationMs',
 ]);
@@ -227,7 +229,7 @@ const parseResourceEvidence = (value: unknown): ModelCommandResourceEvidence | u
     !isPositiveInteger(value.model.attempts)
   )
     return undefined;
-  for (const key of ['totalTokens', 'durationMs'] as const) {
+  for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'durationMs'] as const) {
     const metric = value.model[key];
     if (
       metric !== undefined &&

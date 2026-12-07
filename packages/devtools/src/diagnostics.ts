@@ -1,4 +1,9 @@
-import type { TaskEventResume, TaskRunIdentity, TaskStatus } from '@ontahi/core/runtime/contracts';
+import type {
+  TaskEventResume,
+  TaskRunIdentity,
+  TaskSnapshot,
+  TaskStatus,
+} from '@ontahi/core/runtime/contracts';
 
 export type RuntimeDiagnosticOutcome =
   | 'success'
@@ -34,6 +39,7 @@ export type DiagnosticTaskSnapshot = {
     readonly phase?: string;
     readonly message?: string;
     readonly percent?: number;
+    readonly resourceEvidence?: NonNullable<TaskSnapshot['progress']>['resourceEvidence'];
   };
   /** Redacted diagnostic payload; it is not guaranteed to retain the runtime Interaction shape. */
   readonly interaction?: unknown;
