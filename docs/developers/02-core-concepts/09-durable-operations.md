@@ -185,6 +185,29 @@ request-context factory before mounting that path; it does not expose Task state
 The legacy Task snapshot GET remains only as a bounded compatibility surface during endpoint
 migration.
 
+### Report resource usage with progress
+
+A durable operation can include a resource summary in `snapshot.progress.resourceEvidence`.
+Include the field in the operation's progress schema and publish it with the task context. For
+model usage, `projectResourceEvidence(usage, 'summary')` from
+`@ontahi/core/runtime/server` projects the reported calls into the shared evidence format:
+
+```ts
+const evidence = projectResourceEvidence(reportedUsage, 'summary');
+yield *
+  context.progress({
+    phase: 'generating',
+    ...(evidence?.visibility === 'summary' ? { resourceEvidence: evidence } : {}),
+  });
+```
+
+Report the cumulative usage for the same run with each update. Progress is a snapshot, so Devtools
+Activity displays the latest summary with input and output token counts when available. Deduplicate
+provider reports before projecting them and carry the accumulated usage across interaction
+checkpoints. While a run is waiting, a provider may still owe usage for the call that opened the
+interaction. Include that call once its usage arrives. Durable progress accepts summary evidence;
+keep per-attempt debug details at the execution boundary.
+
 ## Configure the execution runtime
 
 Choose an executor, a Task Storage implementation, and, for Event waits, a durable Event
