@@ -64,6 +64,7 @@ type TodoListCardProps = {
   simulateExportReady: Dashboard['simulateExportReady'];
   createTodo: Dashboard['createTodo'];
   suggestTodo: Dashboard['suggestTodo'];
+  showSuggestion?: boolean;
   setTodoCompleted: Dashboard['setTodoCompleted'];
   renameTodo: Dashboard['renameTodo'];
   deleteTodo: Dashboard['deleteTodo'];
@@ -135,6 +136,7 @@ export const TodoListCard = ({
   simulateExportReady,
   createTodo,
   suggestTodo,
+  showSuggestion = true,
   setTodoCompleted,
   renameTodo,
   deleteTodo,
@@ -674,16 +676,18 @@ export const TodoListCard = ({
                 onChange={event => setTodoTitle(event.target.value)}
                 placeholder='Add a todo…'
               />
-              <button
-                type='button'
-                className='suggest-todo-action'
-                disabled={isSuggestingTodo}
-                onClick={() => void suggestTodoTitle()}
-                title='Run TodoList.suggestNextItem()'
-              >
-                <Sparkles aria-hidden='true' />
-                {isSuggestingTodo ? 'Thinking…' : 'Suggest'}
-              </button>
+              {showSuggestion && (
+                <button
+                  type='button'
+                  className='suggest-todo-action'
+                  disabled={isSuggestingTodo}
+                  onClick={() => void suggestTodoTitle()}
+                  title='Run TodoList.suggestNextItem()'
+                >
+                  <Sparkles aria-hidden='true' />
+                  {isSuggestingTodo ? 'Thinking…' : 'Suggest'}
+                </button>
+              )}
               <button type='submit' disabled={!todoTitle.trim() || isCreatingTodo}>
                 {isCreatingTodo ? 'Adding…' : 'Add'}
               </button>

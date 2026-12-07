@@ -51,7 +51,7 @@ const inputValue = (
   return options.find(option => encodeInputOption(option) === raw);
 };
 
-export const CommandChat = () => {
+export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
   const { submit: execute, respond } = useModelCommand();
   const [text, setText] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -71,12 +71,13 @@ export const CommandChat = () => {
   }, [entries, expanded]);
   useEffect(() => {
     if (
+      !hidden &&
       !pending &&
       entries.length &&
       globalThis.document.activeElement === globalThis.document.body
     )
       prompt.current?.focus();
-  }, [pending, entries.length]);
+  }, [hidden, pending, entries.length]);
   const busy = useRef(false);
   const sequence = useRef(0);
 
@@ -187,7 +188,7 @@ export const CommandChat = () => {
 
   const visibleEntries = expanded ? entries : entries.slice(-1);
   return (
-    <section className='command-chat' aria-label='List assistant'>
+    <section className='command-chat' aria-label='List assistant' hidden={hidden}>
       {entries.length > 0 && (
         <div className='command-chat-conversation'>
           {entries.length > 1 && (

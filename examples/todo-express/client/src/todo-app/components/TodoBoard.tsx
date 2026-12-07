@@ -88,6 +88,7 @@ export const TodoBoard = ({
   exportRun,
   createTodo,
   suggestTodo,
+  showSuggestion = true,
   setTodoCompleted,
   renameTodo,
   deleteTodo,
@@ -95,7 +96,7 @@ export const TodoBoard = ({
   createTagForTodo,
   deleteTag,
   moveTodo,
-}: TodoAppModel['dashboard']) => {
+}: TodoAppModel['dashboard'] & { showSuggestion?: boolean }) => {
   const [isAddingList, setIsAddingList] = useState(false);
   const [listName, setListName] = useState('');
   const [focusTodoForListId, setFocusTodoForListId] = useState<string>();
@@ -366,6 +367,7 @@ export const TodoBoard = ({
                 completeAllDisabled={completeAll.isExecuting}
                 createTodo={createTodo}
                 suggestTodo={suggestTodo}
+                showSuggestion={showSuggestion}
                 setTodoCompleted={setTodoCompleted}
                 renameTodo={renameTodo}
                 deleteTodo={deleteTodo}

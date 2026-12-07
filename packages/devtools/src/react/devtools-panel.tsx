@@ -4,7 +4,7 @@ import {
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
 import { authoringDialectPreference } from '@ontahi/language-codemirror';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import type { OntahiDiagnostics } from '../diagnostics.js';
 import type { EntityHistory } from '../entity-history.js';
@@ -33,6 +33,7 @@ import { PanelResizer } from './panel-resizer.js';
 import { RuntimeTransportSettings } from './runtime-transport-settings.js';
 
 export type DevtoolsPanelProps = {
+  readonly applicationSettings?: ReactNode;
   readonly history?: EntityHistory;
   readonly clientCache?: GraphClientCache;
   readonly consoleOptions?: OntahiDevtoolsConsoleOptions;
@@ -44,6 +45,7 @@ export type DevtoolsPanelProps = {
 };
 
 export const DevtoolsPanel = ({
+  applicationSettings,
   consoleOptions,
   clientCache,
   history,
@@ -121,6 +123,7 @@ export const DevtoolsPanel = ({
     if (view === 'settings')
       return (
         <section style={styles.settingsPage} aria-label='Devtools settings'>
+          {applicationSettings}
           <AuthoringSettings />
           {history ? <EntityHistorySettings history={history} /> : null}
           {configurableRuntimeTransport ? (

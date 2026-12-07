@@ -60,6 +60,8 @@ const devtoolsConsole = {
 };
 
 const TodoClient = () => {
+  const isMicelioDemo = new URLSearchParams(globalThis.location.search).get('demo') === 'micelio';
+  const [assistantVisible, setAssistantVisible] = useState(!isMicelioDemo);
   const [authentication, setAuthentication] = useState<BootstrapState<AuthenticationSession>>({
     status: 'loading',
   });
@@ -100,9 +102,29 @@ const TodoClient = () => {
       {isExplorer ? (
         <Explorer />
       ) : (
-        <App authentication={authentication} setAuthentication={setAuthentication} />
+        <App
+          authentication={authentication}
+          setAuthentication={setAuthentication}
+          assistantVisible={assistantVisible}
+        />
       )}
-      <OntahiDevtools console={devtoolsConsole} />
+      <OntahiDevtools
+        console={devtoolsConsole}
+        applicationSettings={
+          isMicelioDemo && !isExplorer ? (
+            <section style={{ border: '1px solid #475569', borderRadius: 8, padding: 12 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600 }}>
+                <input
+                  type='checkbox'
+                  checked={assistantVisible}
+                  onChange={event => setAssistantVisible(event.target.checked)}
+                />
+                Asistente de Todo
+              </label>
+            </section>
+          ) : undefined
+        }
+      />
     </OntahiGraphProvider>
   );
 };

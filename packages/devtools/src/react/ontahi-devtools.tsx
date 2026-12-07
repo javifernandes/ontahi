@@ -3,7 +3,7 @@
 import type { GraphClientCache } from '@ontahi/core';
 import type { RuntimeTransport } from '@ontahi/core/runtime/protocol';
 import { useOntahiClientContext } from '@ontahi/react/graph';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import type { OntahiDiagnostics } from '../diagnostics.js';
 import { createEntityHistory } from '../entity-history.js';
@@ -23,6 +23,7 @@ export type OntahiDevtoolsProps = {
   readonly console?: OntahiDevtoolsConsoleConfiguration | false;
   readonly diagnostics?: OntahiDiagnostics;
   readonly initiallyOpen?: boolean;
+  readonly applicationSettings?: ReactNode;
   readonly runtimeTransport?: RuntimeTransport<any>;
 };
 
@@ -31,6 +32,7 @@ export const OntahiDevtools = ({
   clientCache,
   diagnostics,
   initiallyOpen = false,
+  applicationSettings,
   runtimeTransport,
 }: OntahiDevtoolsProps) => {
   const clientContext = useOntahiClientContext();
@@ -64,6 +66,7 @@ export const OntahiDevtools = ({
       history={history}
       clientCache={resolvedClientCache}
       consoleOptions={resolvedConsole}
+      applicationSettings={applicationSettings}
       diagnostics={resolvedDiagnostics}
       runtimeTransport={resolvedRuntimeTransport}
       height={height}
