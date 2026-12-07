@@ -387,6 +387,11 @@ export type ConsoleLanguageCompletionItem = {
 
 export type ConsoleLanguageCompletionResult = SelectionLanguageRange & {
   readonly items: readonly ConsoleLanguageCompletionItem[];
+  readonly referenceValue?: {
+    readonly entityName: string;
+    readonly locatorField: string;
+    readonly query: string;
+  };
 };
 
 export type ConsoleLanguageCompletionOptions = {

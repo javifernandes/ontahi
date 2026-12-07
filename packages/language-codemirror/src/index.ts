@@ -1,5 +1,6 @@
 import {
   autocompletion,
+  startCompletion,
   type Completion,
   type CompletionResult,
   type CompletionSource,
@@ -36,6 +37,7 @@ import {
   type ConsoleLanguageApplicationReflection,
   type ConsoleLanguageCompletionItem,
   type ConsoleLanguageCompletionOptions,
+  type ConsoleLanguageCompletionResult,
   type SelectionDocumentAnalysis,
   type SelectionLanguageCompletionItem,
   type SelectionLanguageEntityReflection,
@@ -193,7 +195,7 @@ export const selectionExpressionCompletionSource: CompletionSource = context => 
 const consoleCompletionSource =
   (
     application: ConsoleLanguageApplicationReflection,
-    options: ConsoleLanguageCompletionOptions,
+    options: ConsoleExpressionExtensionOptions,
   ): CompletionSource =>
   context => {
     const completion = completeConsoleDocument(
@@ -202,6 +204,28 @@ const consoleCompletionSource =
       application,
       options,
     );
+    if (completion.referenceValue && options.searchReferenceValues) {
+      const controller = new AbortController();
+      context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
+      return options.searchReferenceValues(completion.referenceValue, controller.signal).then(
+        values =>
+          controller.signal.aborted || values.length === 0
+            ? null
+            : {
+                from: completion.from,
+                to: completion.to,
+                filter: false,
+                options: values.map(value => ({
+                  label: value.label,
+                  apply: JSON.stringify(value.value),
+                  detail: value.detail,
+                  type: 'constant',
+                })),
+                map: () => null,
+              },
+        () => null,
+      );
+    }
     if (completion.items.length === 0) return null;
     return {
       from: completion.from,
@@ -216,6 +240,9 @@ const consoleCompletionSource =
                   changes: { from: completion.from, to: completion.to, insert: item.apply },
                   selection: { anchor: completion.from + item.cursorOffset! },
                 });
+                if (item.apply.slice(item.cursorOffset! - 1, item.cursorOffset! + 1) === '{}') {
+                  startCompletion(view);
+                }
               },
         type: completionType(item.kind),
         detail: item.detail,
@@ -436,6 +463,10 @@ export const selectionExpressionExtensions = (
 export type ConsoleExpressionExtensionOptions = ConsoleLanguageCompletionOptions & {
   readonly colorScheme?: 'light' | 'dark';
   readonly finiteValueProjections?: boolean;
+  readonly searchReferenceValues?: (
+    reference: NonNullable<ConsoleLanguageCompletionResult['referenceValue']>,
+    signal: AbortSignal,
+  ) => Promise<readonly { value: string | number; label: string; detail?: string }[]>;
   readonly limit?: number;
   readonly run?: () => void;
 };

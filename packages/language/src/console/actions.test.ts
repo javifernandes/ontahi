@@ -35,7 +35,11 @@ const application: ConsoleLanguageApplicationReflection = {
         role: 'object',
         fields: {
           name: { kind: 'scalar', type: 'string' },
-          parent: { kind: 'entity-ref', entityName: 'TodoList' },
+          parent: {
+            kind: 'entity-ref',
+            entityName: 'TodoList',
+            identity: { name: 'refById', fields: ['id'] },
+          },
         },
         unknownKeys: 'strip',
       },
@@ -525,6 +529,46 @@ describe('Console actions', () => {
       expect(analysis.execution).toBeUndefined();
     },
   );
+  it('completes reflected TS Operation parameters inside the argument object', () => {
+    const source = 'TodoList.createList({ name: "Inbox", pa })';
+    const cursor = source.indexOf('pa }') + 2;
+    const completion = completeConsoleDocument(source, cursor, application);
+    expect(completion).toEqual({
+      from: cursor - 2,
+      to: cursor,
+      items: [
+        expect.objectContaining({
+          label: 'parent',
+          apply: 'parent: {}',
+          detail: 'TodoList reference',
+        }),
+      ],
+    });
+    const empty = 'TodoList.createList({ })';
+    expect(
+      completeConsoleDocument(empty, empty.indexOf('}'), application).items.map(item => item.label),
+    ).toEqual(['name', 'parent']);
+  });
+
+  it('completes the reflected locator inside an Operation reference parameter', () => {
+    const source = 'TodoList.createList({ name: "Inbox", parent: { i } })';
+    const cursor = source.indexOf('i }') + 1;
+    expect(completeConsoleDocument(source, cursor, application).items).toEqual([
+      expect.objectContaining({ label: 'id', apply: 'id: ' }),
+    ]);
+  });
+
+  it('requests reference candidates for the locator value and replaces the quoted draft', () => {
+    const source = 'TodoList.createList({ name: "Inbox", parent: { id: "Later" } })';
+    const from = source.indexOf('"Later"');
+    expect(completeConsoleDocument(source, from + 3, application)).toEqual({
+      from,
+      to: from + '"Later"'.length,
+      items: [],
+      referenceValue: { entityName: 'TodoList', locatorField: 'id', query: 'La' },
+    });
+  });
+
   it('lowers a reflected TS Operation to the canonical operation family', () => {
     expect(
       analyzeConsoleDocument(

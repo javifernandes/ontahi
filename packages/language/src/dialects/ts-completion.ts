@@ -7,6 +7,7 @@ import {
 import { resolveConsoleContext } from '../console/context.js';
 import { completeConsoleFactory } from '../console/factories.js';
 import { completeRelationshipCommand } from '../console/relationship-completion.js';
+import { completeStructuredInput } from '../console/structured-value.js';
 import type {
   ConsoleLanguageApplicationReflection,
   ConsoleLanguageCompletionResult,
@@ -62,6 +63,22 @@ export const completeTsConsoleDocument = (
     application,
   );
   if (relationshipCompletion) return relationshipCompletion;
+
+  if (syntax?.kind === 'operation' && syntax.input && safePosition <= syntax.input.to) {
+    const operation = application.operations?.find(
+      candidate =>
+        candidate.entityName === syntax.entity?.text && candidate.name === syntax.operation?.text,
+    );
+    if (operation?.input) {
+      const completion = completeStructuredInput(
+        document,
+        safePosition,
+        syntax.input.from,
+        operation.input,
+      );
+      if (completion) return completion;
+    }
+  }
 
   const entity = resolveConsoleContext(syntax, application, safePosition);
   const factoryCompletion = completeConsoleFactory(
@@ -169,12 +186,16 @@ export const completeTsConsoleDocument = (
           : []),
         ...(application.operations ?? [])
           .filter(operation => operation.entityName === context.name)
-          .map(operation => ({
-            label: operation.name,
-            apply: `${operation.name}(${operation.input?.kind === 'void' ? '' : '{}'})`,
-            kind: 'member' as const,
-            detail: operation.description ?? 'Operation',
-          })),
+          .map(operation => {
+            const takesInput = operation.input !== undefined && operation.input.kind !== 'void';
+            return {
+              label: operation.name,
+              apply: `${operation.name}(${takesInput ? '{}' : ''})`,
+              ...(takesInput ? { cursorOffset: operation.name.length + 2 } : {}),
+              kind: 'member' as const,
+              detail: operation.description ?? 'Operation',
+            };
+          }),
       ];
       return {
         ...range,
