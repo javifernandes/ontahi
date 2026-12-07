@@ -74,6 +74,7 @@ pressure test for this model. Atlas preserves the durable distinctions as APIs c
 23. [`Operation Execution Resilience`](./model/operation-execution-resilience.md) (shaping)
 24. [`Operation Implementation Binding`](./model/operation-implementation-binding.md) (shaping)
 25. [`Replicated Versioned Model`](./model/replicated-versioned-model.md) (shaping)
+26. [`System Model Lenses`](./model/system-model-lenses.md) (shaping)
 
 ## Adjacent Runtime Shapes
 
