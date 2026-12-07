@@ -111,9 +111,7 @@ export const TodoList = defineClientEntity(TodoListSchema, {
         requirement: 'portable',
         source: 'declaration',
       },
-      input: graphSchema.object({
-        list: graphSchema.ref(TodoListSchema),
-      }),
+      input: graphSchema.object({ list: graphSchema.ref(TodoListSchema) }),
       output: CompleteAllOutputValue,
       durable: {
         runtime: 'in-process',

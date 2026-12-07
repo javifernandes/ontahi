@@ -494,18 +494,16 @@ const resolveInputRefEntityName = (target, schemaContext, entityContext) => {
 
 const deriveOperationInputSymbols = (inputNode, declarations, schemaContext, entityContext) => {
   const resolvedInput = resolveExpressionInitializer(inputNode, declarations);
-  if (
-    !resolvedInput ||
-    !ts.isCallExpression(resolvedInput) ||
-    graphSchemaCallName(resolvedInput) !== 'object' ||
-    !resolvedInput.arguments[0] ||
-    !ts.isObjectLiteralExpression(resolvedInput.arguments[0])
-  ) {
-    return {};
-  }
+  const fields =
+    resolvedInput &&
+    ts.isCallExpression(resolvedInput) &&
+    graphSchemaCallName(resolvedInput) === 'object'
+      ? resolvedInput.arguments[0]
+      : resolvedInput;
+  if (!fields || !ts.isObjectLiteralExpression(fields)) return {};
 
   return Object.fromEntries(
-    resolvedInput.arguments[0].properties.flatMap(property => {
+    fields.properties.flatMap(property => {
       if (!ts.isPropertyAssignment(property)) return [];
       const input = propertyNameText(property);
       const refCall = unwrapInputRefSchemaCall(property.initializer);
@@ -908,6 +906,8 @@ export const parseOperationDefinition = (
   if (inputNode) {
     const resolvedInput = resolveProjectionValueNode(inputNode, schemaContext);
     const localInputNode = resolvedInput.expression;
+    const inputIsFieldMap = localInputNode && ts.isObjectLiteralExpression(localInputNode);
+    const objectSchema = text => (inputIsFieldMap ? `graphSchema.object(${text})` : text);
     const inputContext = resolvedInput.context;
     resolvedInputNode = localInputNode;
     resolvedInputContext = inputContext;
@@ -923,7 +923,7 @@ export const parseOperationDefinition = (
         const projected = projectVariantInputs(localInputNode, inputContext);
         if (!projected.variants.length)
           throw new Error('Use graphSchema.existingRef for variant inputs.');
-        inputSchemaText = projected.schemaText;
+        inputSchemaText = objectSchema(projected.schemaText);
         variantInputs = projected.variants;
       } catch (cause) {
         return { diagnostics: [`${operationName}.input: ${cause.message}`] };
@@ -949,6 +949,9 @@ export const parseOperationDefinition = (
           context: inputContext,
           fallbackDeclaration: `${operationName}.input`,
         });
+        if (inputSchemaProjection) {
+          inputSchemaProjection.schemaText = objectSchema(inputSchemaProjection.schemaText);
+        }
       }
     } catch (cause) {
       return { diagnostics: [`${operationName}.input: ${cause.message}`] };
@@ -958,9 +961,10 @@ export const parseOperationDefinition = (
       localInputNode &&
       !(ts.isIdentifier(localInputNode) && localInputNode.text === 'undefined')
     ) {
-      const candidateInputSchemaText = getNodeText(unwrapExpression(localInputNode));
+      const expression = unwrapExpression(localInputNode);
+      const candidateInputSchemaText = getNodeText(expression);
       if (candidateInputSchemaText.trim() !== 'undefined') {
-        inputSchemaText ??= candidateInputSchemaText;
+        inputSchemaText ??= objectSchema(candidateInputSchemaText);
       }
     }
   }

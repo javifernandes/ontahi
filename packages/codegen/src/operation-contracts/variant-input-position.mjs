@@ -6,6 +6,7 @@ import {
 } from './entity-schema-projection.mjs';
 
 const inputFields = expression => {
+  if (ts.isObjectLiteralExpression(expression)) return expression;
   if (!ts.isCallExpression(expression)) return undefined;
   const callee = expression.expression;
   if (ts.isIdentifier(callee) && callee.text === 'value') return expression.arguments[1];

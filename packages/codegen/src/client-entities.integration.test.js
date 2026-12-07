@@ -81,7 +81,7 @@ describe('conventional client entity codegen', () => {
     );
   });
 
-  it('generates a conditions-only registry and maps .mts runtime imports', async () => {
+  it('generates a conditions-only registry from field maps and maps .mts imports', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'ontahi-operation-conditions-only-'));
     const sourceDirectory = path.join(directory, 'src');
     const graphApiPath = path.join(sourceDirectory, 'graph.ts');
@@ -120,10 +120,10 @@ describe('conventional client entity codegen', () => {
           },
           operations: ({ operation }) => ({
             transfer: operation({
-              input: graphSchema.object({
+              input: {
                 previousCourse: graphSchema.existingRef(Course),
                 nextCourse: graphSchema.existingRef(Course),
-              }),
+              },
               contracts: {
                 pre: {
                   differentCourses: ({ previousCourse, nextCourse }) =>

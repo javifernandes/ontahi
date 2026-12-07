@@ -12,6 +12,7 @@ import {
   graphSchema,
   type AnyEntityDefinition,
   type GraphSchemaDefinition,
+  type GraphSchemaFields,
   type GraphSchemaLike,
   type GraphSelectionDefinition,
   type InferGraphSchemaValue,
@@ -476,6 +477,10 @@ type DefinedDomainOperation<
   input: OperationInputSchema<InputSchemaLike<TInput>, TInput>;
 } & (TOutput extends OutputSchemaLike<any> ? { output: TOutput } : { output?: undefined });
 
+type AuthoredOperationInput<TInput extends OperationInput> =
+  | InputSchemaLike<TInput>
+  | (GraphSchemaFields & { [TKey in keyof TInput]: GraphSchemaLike<TInput[TKey]> });
+
 type DefineDomainOperationCall = {
   <
     TInput extends OperationInput,
@@ -486,9 +491,10 @@ type DefineDomainOperationCall = {
   >(
     operation: Omit<
       DomainOperationDeclaration<TInput, TResult, TFailure, TInfraError>,
-      'kind' | 'durable' | 'execution' | 'output' | 'implementations' | 'dispatch'
+      'input' | 'kind' | 'durable' | 'execution' | 'output' | 'implementations' | 'dispatch'
     > & {
       durable: DurableOperationDeclarationMetadata<TInput, TResult>;
+      input?: AuthoredOperationInput<TInput>;
       output?: TOutput;
       implementations?: never;
       dispatch?: never;
@@ -505,11 +511,12 @@ type DefineDomainOperationCall = {
   >(
     operation: Omit<
       DomainOperationDeclaration<TInput, TResult, TFailure, TInfraError>,
-      'kind' | 'execution' | 'output' | 'implementations' | 'dispatch'
+      'input' | 'kind' | 'execution' | 'output' | 'implementations' | 'dispatch'
     > & {
       execution?: Omit<DomainOperationExecutionMetadata<TFailure['reason']>, 'atomicity'> & {
         atomicity?: never;
       };
+      input?: AuthoredOperationInput<TInput>;
       output?: TOutput;
       implementations?: never;
       dispatch?: never;
@@ -530,11 +537,12 @@ type DefineDomainOperationCall = {
   >(
     operation: Omit<
       DomainOperationDeclaration<TInput, TResult, TFailure, TInfraError>,
-      'kind' | 'durable' | 'execution' | 'output' | 'run' | 'implementations' | 'dispatch'
+      'input' | 'kind' | 'durable' | 'execution' | 'output' | 'run' | 'implementations' | 'dispatch'
     > & {
       execution?: Omit<DomainOperationExecutionMetadata<TFailure['reason']>, 'atomicity'> & {
         atomicity?: never;
       };
+      input?: AuthoredOperationInput<TInput>;
       output?: TOutput;
       run?: never;
       durable?: never;
@@ -560,11 +568,12 @@ type DefineAtomicDomainOperation = <
 >(
   operation: Omit<
     DomainOperationDeclaration<TInput, TResult, TFailure, TInfraError>,
-    'kind' | 'durable' | 'execution' | 'output' | 'implementations' | 'dispatch'
+    'input' | 'kind' | 'durable' | 'execution' | 'output' | 'implementations' | 'dispatch'
   > & {
     execution?: Omit<DomainOperationExecutionMetadata<TFailure['reason']>, 'atomicity'> & {
       atomicity?: never;
     };
+    input?: AuthoredOperationInput<TInput>;
     output?: TOutput;
     implementations?: never;
     dispatch?: never;
@@ -578,11 +587,16 @@ type DefineDomainOperation = DefineDomainOperationCall & {
 };
 
 const defineDomainOperationImplementation = (
-  operation: Omit<DomainOperationDeclaration<any, any, any, any>, 'kind' | 'run'> & {
+  operation: Omit<DomainOperationDeclaration<any, any, any, any>, 'kind' | 'run' | 'input'> & {
+    input?: InputSchemaLike<any> | GraphSchemaFields;
     run?: DomainOperationRun<any, any, any, any>;
   },
 ) => {
-  const input = (operation.input ?? EmptyInputSchema) as InputSchemaLike<any>;
+  const authoredInput = operation.input ?? EmptyInputSchema;
+  const input =
+    typeof authoredInput.kind === 'string'
+      ? (authoredInput as InputSchemaLike<any>)
+      : graphSchema.object(authoredInput as GraphSchemaFields);
   assertSupportedExistingOperationRefs(input);
   if (operation.durable && hasExistingOperationRefs(input)) {
     throw new Error(
@@ -698,7 +712,11 @@ export const bindDomainOperationImplementation = <
 };
 
 const defineAtomicDomainOperationImplementation = (
-  operation: Omit<DomainOperationDeclaration<any, any, any, any>, 'kind' | 'execution'> & {
+  operation: Omit<
+    DomainOperationDeclaration<any, any, any, any>,
+    'kind' | 'execution' | 'input'
+  > & {
+    input?: InputSchemaLike<any> | GraphSchemaFields;
     execution?: Omit<DomainOperationExecutionMetadata, 'atomicity'>;
   },
 ) =>
