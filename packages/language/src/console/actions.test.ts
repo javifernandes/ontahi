@@ -570,13 +570,14 @@ describe('Console actions', () => {
   });
 
   it.each([
-    ['"La|,ter"', '"La,ter"', 'La'],
-    ['"La|\\"ter"', '"La\\"ter"', 'La'],
-    ['li|st-later', 'list-later', 'li'],
-  ])('replaces the entire reference token in %s', (draft, token, query) => {
-    const sourceWithCursor = `TodoList.createList({ parent: { id: ${draft} }, name: "Inbox" })`;
-    const cursor = sourceWithCursor.indexOf('|');
-    const source = sourceWithCursor.replace('|', '');
+    ['"La', ',ter"', 'La'],
+    ['"La', '\\"ter"', 'La'],
+    ['li', 'st-later', 'li'],
+  ])('replaces the entire reference token %s%s', (beforeCursor, afterCursor, query) => {
+    const prefix = `TodoList.createList({ parent: { id: ${beforeCursor}`;
+    const token = beforeCursor + afterCursor;
+    const source = `${prefix}${afterCursor} }, name: "Inbox" })`;
+    const cursor = prefix.length;
     const completion = completeConsoleDocument(source, cursor, application);
     expect(source.slice(completion.from, completion.to)).toBe(token);
     expect(completion.referenceValue?.query).toBe(query);
