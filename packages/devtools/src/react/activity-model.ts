@@ -676,13 +676,16 @@ const graphReadRefreshCause = (activity: ExchangeActivity) => {
   };
 };
 
+const hasObservationTimeline = ({ started, snapshots, settled }: OperationProgressActivity) =>
+  (started ?? snapshots[0] ?? settled) !== undefined;
+
 const preferredRunActivity = (
   observations: readonly OperationProgressActivity[],
 ): OperationProgressActivity => {
-  const timelines = observations.filter(
-    ({ started, snapshots, settled }) => started || snapshots.length || settled,
+  const timelines = observations.filter(hasObservationTimeline);
+  const preferred = (timelines.length ? timelines : observations).reduce((current, candidate) =>
+    preferredRunObservation(current, candidate),
   );
-  const preferred = (timelines.length ? timelines : observations).reduce(preferredRunObservation);
   const relatedText = observations
     .filter(observation => observation.id !== preferred.id)
     .flatMap(observation => [...(observation.textBySequence?.values() ?? [])])
@@ -724,7 +727,7 @@ const correlateActivity = (
   const observationEntries = [...observationsByRun.values()]
     .filter(
       group =>
-        group.some(({ started, snapshots, settled }) => started || snapshots.length || settled) &&
+        group.some(hasObservationTimeline) &&
         !group.some(observation => attached.has(observation.id)),
     )
     .map(preferredRunActivity)

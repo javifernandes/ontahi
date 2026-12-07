@@ -246,7 +246,7 @@ export const OperationProgressDetail = ({
                   checked={showText}
                   onChange={event => setShowText(event.target.checked)}
                 />
-                Show incremental text
+                <span>Show incremental text</span>
               </label>
             ) : null}
             {showText && activity.relatedText?.length ? (
