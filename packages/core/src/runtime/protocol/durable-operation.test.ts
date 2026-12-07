@@ -543,9 +543,22 @@ describe('Runtime Protocol Durable Operation family', () => {
       response,
     });
 
-    const invalid = JSON.parse(JSON.stringify(response));
-    invalid.snapshot.progress.resourceEvidence.resources[0].inputTokens = -1;
-    expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+    type ProgressEvidence = NonNullable<TaskSnapshot['progress']>['resourceEvidence'];
+    expectTypeOf<Extract<ProgressEvidence, { visibility: 'debug' }>>().toBeNever();
+
+    for (const invalidMetrics of [
+      { attempts: 0 },
+      { attempts: 1.5 },
+      { reportedAttempts: 3 },
+      { reportedAttempts: -1 },
+      { failedAttempts: 0.5 },
+      { failedAttempts: 3 },
+      { inputTokens: -1 },
+    ]) {
+      const invalid = JSON.parse(JSON.stringify(response));
+      Object.assign(invalid.snapshot.progress.resourceEvidence.resources[0], invalidMetrics);
+      expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+    }
   });
 
   it('preserves complete result, failure, subject, progress, and lifecycle timestamps', () => {

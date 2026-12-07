@@ -1,6 +1,6 @@
 ---
-'@ontahi/core': patch
-'@ontahi/devtools': patch
+'@ontahi/core': minor
+'@ontahi/devtools': minor
 ---
 
 Allow durable operation progress to carry resource usage summaries. Show the latest

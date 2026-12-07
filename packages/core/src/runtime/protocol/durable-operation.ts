@@ -324,9 +324,19 @@ const parseResourceSummary = (
       !isRecord(resource) ||
       typeof resource.resourceId !== 'string' ||
       !resource.resourceId ||
-      typeof resource.attempts !== 'number'
+      typeof resource.attempts !== 'number' ||
+      !Number.isInteger(resource.attempts) ||
+      resource.attempts < 1
     )
       return false;
+    const { attempts } = resource;
+    for (const count of [resource.reportedAttempts, resource.failedAttempts]) {
+      if (
+        count !== undefined &&
+        (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > attempts)
+      )
+        return false;
+    }
     const model = resource.kind === 'model' && resource.resourceId === 'model';
     if (!model && resource.kind !== 'service') return false;
     const keys = new Set(
