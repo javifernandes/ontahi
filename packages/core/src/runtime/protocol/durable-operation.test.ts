@@ -549,6 +549,11 @@ describe('Runtime Protocol Durable Operation family', () => {
     for (const invalidMetrics of [
       { attempts: 0 },
       { attempts: 1.5 },
+      { attempts: '2' },
+      { kind: 'unknown' },
+      { resourceId: '' },
+      { resourceId: 'other-model' },
+      { unexpected: 1 },
       { reportedAttempts: 3 },
       { reportedAttempts: -1 },
       { failedAttempts: 0.5 },
@@ -557,6 +562,14 @@ describe('Runtime Protocol Durable Operation family', () => {
     ]) {
       const invalid = JSON.parse(JSON.stringify(response));
       Object.assign(invalid.snapshot.progress.resourceEvidence.resources[0], invalidMetrics);
+      expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
+    }
+    for (const resourceEvidence of [
+      { visibility: 'summary', resources: [] },
+      { visibility: 'debug', attempts: [{ kind: 'model' }] },
+    ]) {
+      const invalid = JSON.parse(JSON.stringify(response));
+      invalid.snapshot.progress.resourceEvidence = resourceEvidence;
       expect(parseDurableOperationProtocolResponse(invalid).success).toBe(false);
     }
   });

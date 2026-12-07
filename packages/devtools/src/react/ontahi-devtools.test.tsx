@@ -620,7 +620,23 @@ describe('OntahiDevtools', () => {
           runId: 'run-1',
           status: 'running',
           updatedAt: '2026-01-01T00:00:00.000Z',
-          progress: { phase: 'updating', message: 'Updating todos', percent: 50 },
+          progress: {
+            phase: 'updating',
+            message: 'Updating todos',
+            percent: 50,
+            resourceEvidence: {
+              visibility: 'summary',
+              resources: [
+                {
+                  kind: 'model',
+                  resourceId: 'model',
+                  attempts: 1,
+                  inputTokens: 120,
+                  outputTokens: 30,
+                },
+              ],
+            },
+          },
         },
         {
           taskId: 'TodoList.completeAll',
@@ -628,7 +644,24 @@ describe('OntahiDevtools', () => {
           status: 'completed',
           updatedAt: '2026-01-01T00:00:01.000Z',
           completedAt: '2026-01-01T00:00:01.000Z',
-          progress: { phase: 'updating', percent: 100 },
+          progress: {
+            phase: 'updating',
+            percent: 100,
+            resourceEvidence: {
+              visibility: 'summary',
+              resources: [
+                {
+                  kind: 'model',
+                  resourceId: 'model',
+                  attempts: 2,
+                  reportedAttempts: 2,
+                  inputTokens: 195,
+                  outputTokens: 55,
+                  totalTokens: 250,
+                },
+              ],
+            },
+          },
           result: { completed: 3 },
           executionMetadata: {
             mutationCommitId: 'commit-complete-all',
@@ -678,6 +711,11 @@ describe('OntahiDevtools', () => {
       ).toBeTruthy();
       expect(screen.getAllByText('2 updates').length).toBeGreaterThan(0);
       expect(screen.getByText('Run run-1').closest('header')).toBeTruthy();
+      const detail = within(screen.getByRole('region', { name: 'Selected diagnostic detail' }));
+      expect(detail.getByRole('group', { name: 'Input · 195 tokens' })).toBeTruthy();
+      expect(detail.getByRole('group', { name: 'Output · 55 tokens' })).toBeTruthy();
+      expect(detail.queryByRole('group', { name: 'Input · 120 tokens' })).toBeNull();
+      expect(detail.queryByRole('group', { name: 'Input · 315 tokens' })).toBeNull();
       expect(screen.getByRole('tab', { name: 'Effects 0' }).getAttribute('aria-selected')).toBe(
         'true',
       );
