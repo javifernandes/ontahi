@@ -689,6 +689,7 @@ type ConsoleEditorProps = {
   readonly onChange: (document: string, dialect: ConsoleDialect) => void;
   readonly orderableFields: (entityName: string) => readonly string[];
   readonly run: () => void;
+  readonly onReferenceSearchError?: ConsoleExpressionExtensionOptions['onReferenceSearchError'];
   readonly searchReferenceValues?: ConsoleExpressionExtensionOptions['searchReferenceValues'];
   readonly value: string;
   readonly viewRef: MutableRefObject<EditorView | undefined>;
@@ -733,6 +734,7 @@ const ConsoleEditor = ({
   label,
   limit,
   onChange,
+  onReferenceSearchError,
   orderableFields,
   searchReferenceValues,
   run,
@@ -764,6 +766,7 @@ const ConsoleEditor = ({
               finiteValueProjections: true,
               orderableFields,
               searchReferenceValues,
+              onReferenceSearchError,
               limit,
               run: () => runRef.current(),
             }),
@@ -805,12 +808,13 @@ const ConsoleEditor = ({
           finiteValueProjections: true,
           orderableFields,
           searchReferenceValues,
+          onReferenceSearchError,
           limit,
           run: () => runRef.current(),
         }),
       ),
     });
-  }, [application, limit, orderableFields, searchReferenceValues]);
+  }, [application, limit, onReferenceSearchError, orderableFields, searchReferenceValues]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -975,6 +979,7 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
     authoringDialectPreference.getServerSnapshot,
   );
   const [preferenceNotice, setPreferenceNotice] = useState('');
+  const [referenceSearchError, setReferenceSearchError] = useState<unknown>();
   const limit = options.limit ?? 25;
   const entityDefinitions = useMemo(
     () => options.entities.map(consoleEntityDefinition),
@@ -984,6 +989,7 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
     () =>
       runtimeTransport
         ? async ({ entityName, locatorField, query }, signal) => {
+            setReferenceSearchError(undefined);
             const target = entityDefinitions.find(entity => entity.name === entityName);
             if (!target) return [];
             const candidates = await readConsoleReferenceCandidates(
@@ -1703,11 +1709,19 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
           limit={limit}
           onChange={(document, dialect) => setDraft({ document, dialect })}
           orderableFields={orderableFields}
+          onReferenceSearchError={setReferenceSearchError}
           searchReferenceValues={searchReferenceValues}
           run={run}
           value={document}
           viewRef={viewRef}
         />
+        {referenceSearchError !== undefined ? (
+          <div role='alert'>
+            {referenceSearchError instanceof Error
+              ? referenceSearchError.message
+              : String(referenceSearchError)}
+          </div>
+        ) : null}
         {holeIds.length > 0 ? (
           <div style={styles.consoleHoleBindings} aria-label='Application Hole values'>
             {holeIds.map(holeId => {

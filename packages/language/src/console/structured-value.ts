@@ -318,12 +318,14 @@ export const completeStructuredInput = (
     const prefix = fieldValue[3]!.trimStart();
     const from = position - prefix.length;
     if (object.kind === 'entity-ref') {
-      if (!object.identity?.fields.includes(name) || !/^(?:"[^"\\]*|[\w -]*)$/.test(prefix)) return;
-      const query = prefix.startsWith('"') ? prefix.slice(1) : prefix;
+      if (!object.identity?.fields.includes(name)) return;
+      const quoted = prefix.startsWith('"');
+      if (!(quoted ? /^"(?:[^"\\\r\n]|\\.)*$/ : /^[\w -]*$/).test(prefix)) return;
+      const query = quoted ? prefix.slice(1) : prefix;
       const tail = document.slice(position);
-      const suffix = prefix.startsWith('"')
-        ? /^[^",}\n]*"/.exec(tail)?.[0]
-        : /^\w*/.exec(tail)?.[0];
+      const suffix = quoted
+        ? (/^(?:[^"\\\r\n]|\\.)*"/.exec(tail)?.[0] ?? /^[^,}\r\n]*/.exec(tail)?.[0]?.trimEnd())
+        : /^[\w -]*/.exec(tail)?.[0]?.trimEnd();
       return {
         from,
         to: position + (suffix?.length ?? 0),
@@ -334,6 +336,7 @@ export const completeStructuredInput = (
     const field = object.fields[name];
     if (!field) return;
     if (prefix.startsWith('{')) return completeStructuredInput(document, position, from, field);
+    if (prefix.startsWith('"')) return;
     const candidate = descriptorValue(field);
     return {
       from,

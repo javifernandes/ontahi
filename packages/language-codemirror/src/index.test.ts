@@ -27,6 +27,7 @@ import {
   selectionReferenceValueCompletionSource,
   toCodeMirrorSemanticRanges,
   toCodeMirrorDiagnostics,
+  type ConsoleExpressionExtensionOptions,
   type SelectionReferenceValueProvider,
 } from './index.js';
 
@@ -1754,5 +1755,97 @@ describe('Selection CodeMirror adapter', () => {
 
     view.destroy();
     parent.remove();
+  });
+});
+
+describe('Console operation reference lookups', () => {
+  const reflection: Parameters<typeof consoleExpressionExtensions>[0] = {
+    entities: [{ name: 'TodoList', fields: [] }],
+    operations: [
+      {
+        id: 'TodoList.completeAll',
+        entityName: 'TodoList',
+        name: 'completeAll',
+        input: {
+          kind: 'object',
+          role: 'object',
+          unknownKeys: 'strip',
+          fields: {
+            list: {
+              kind: 'entity-ref',
+              entityName: 'TodoList',
+              identity: { name: 'id', fields: ['id'] },
+            },
+          },
+        },
+      },
+    ],
+  };
+  const doc = 'TodoList.completeAll({ list: { id: } })';
+  const selection = { anchor: doc.indexOf('id: ') + 4 };
+  const extensions = (options: ConsoleExpressionExtensionOptions) =>
+    consoleExpressionExtensions(reflection, options);
+
+  it('aborts the old lookup on reconfiguration and discards its eventual reply', async () => {
+    const compartment = new Compartment();
+    let resolve!: (choices: { label: string; value: string }[]) => void;
+    const searchReferenceValues = vi.fn<
+      NonNullable<ConsoleExpressionExtensionOptions['searchReferenceValues']>
+    >(
+      () =>
+        new Promise(done => {
+          resolve = done;
+        }),
+    );
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection,
+        extensions: compartment.of(extensions({ searchReferenceValues })),
+      }),
+    });
+    try {
+      startCompletion(view);
+      await vi.waitFor(() => expect(searchReferenceValues).toHaveBeenCalledOnce());
+      const signal = searchReferenceValues.mock.calls[0]![1];
+      view.dispatch({
+        effects: compartment.reconfigure(
+          extensions({
+            searchReferenceValues: async () => [{ label: 'Current', value: 'current' }],
+          }),
+        ),
+      });
+      expect(signal.aborted).toBe(true);
+      resolve([{ label: 'Stale', value: 'stale' }]);
+      startCompletion(view);
+      await vi.waitFor(() =>
+        expect(currentCompletions(view.state).map(item => item.label)).toEqual(['Current']),
+      );
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('reports lookup failures with the original error', async () => {
+    const error = new Error('Reference lookup denied');
+    const onReferenceSearchError = vi.fn();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection,
+        extensions: extensions({
+          searchReferenceValues: async () => {
+            throw error;
+          },
+          onReferenceSearchError,
+        }),
+      }),
+    });
+    try {
+      startCompletion(view);
+      await vi.waitFor(() => expect(onReferenceSearchError).toHaveBeenCalledExactlyOnceWith(error));
+    } finally {
+      view.destroy();
+    }
   });
 });
