@@ -1,5 +1,12 @@
 # @ontahi/core
 
+## 1.0.0-alpha.31
+
+### Minor Changes
+
+- f12e263: Allow durable operation progress to carry resource usage summaries. Show the latest
+  summary on the operation run in Devtools, including reported input and output tokens.
+
 ## 1.0.0-alpha.30
 
 ## 1.0.0-alpha.29

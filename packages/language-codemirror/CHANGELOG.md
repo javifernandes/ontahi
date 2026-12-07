@@ -1,5 +1,13 @@
 # @ontahi/language-codemirror
 
+## 1.0.0-alpha.31
+
+### Patch Changes
+
+- 5d2808c: Suggest existing entities by display name while filling operation reference locators in Console.
+- Updated dependencies [5d2808c]
+  - @ontahi/language@1.0.0-alpha.31
+
 ## 1.0.0-alpha.30
 
 ### Patch Changes
