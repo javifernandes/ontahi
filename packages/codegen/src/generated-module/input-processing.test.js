@@ -61,13 +61,17 @@ const transformedSchema = `
   });`;
 
 describe('Operation wire inputs with server processing', () => {
-  it.each(['ref', 'existingRef'])(
+  it.each([
+    ['ref', "value('Target', { item: graphSchema.ref(self) })"],
+    ['existingRef', "value('Target', { item: graphSchema.existingRef(self) })"],
+    ['field map', '{ item: graphSchema.ref(self) }'],
+  ])(
     'includes %s participants in selection-mode client contracts',
-    async kind => {
+    async (_kind, input) => {
       await withGraph(
         {
           schema: 'export const Input = field.string();',
-          input: `value('Target', { item: graphSchema.${kind}(self) })`,
+          input,
         },
         async (analysis, directory) => {
           expect(analysis.diagnostics).toEqual([]);
@@ -96,7 +100,11 @@ describe('Operation wire inputs with server processing', () => {
     },
     30_000,
   );
-  it.each(['Input', 'graphSchema.union([Input, value("Empty", {})])'])(
+  it.each([
+    'Input',
+    'graphSchema.union([Input, value("Empty", {})])',
+    '{ count: graphSchema.refine(graphSchema.transform(field.string(), Number), count => count > 0, { message: "Positive", rule: "positive" }) }',
+  ])(
     'projects raw input without executing server callbacks: %s',
     async input => {
       await withGraph(
@@ -125,7 +133,7 @@ describe('Operation wire inputs with server processing', () => {
             source: `${source}
           type Input = NonNullable<typeof Item.domain.run.__clientTypes>['input'];
           const accepted: Input = { count: '41' };
-          ${input === 'Input' ? '// @ts-expect-error callers send raw strings, not parsed numbers\nconst transformed: Input = { count: 42 };' : ''}
+          ${!input.startsWith('graphSchema.union') ? '// @ts-expect-error callers send raw strings, not parsed numbers\nconst transformed: Input = { count: 42 };' : ''}
           export const parsed = Item.domain.run.input.safeParse(accepted);
           export const negative = Item.domain.run.input.safeParse({ count: '-3' });
         `,
