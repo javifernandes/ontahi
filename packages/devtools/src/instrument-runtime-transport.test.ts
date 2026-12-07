@@ -271,6 +271,42 @@ describe('instrumentRuntimeTransport', () => {
     expect(diagnostics.inspect().events[1]).not.toHaveProperty('response');
   });
 
+  it('projects host-selected text once per retained run and leaves transport snapshots intact', async () => {
+    const run = { taskId: 'task-1', runId: 'run-1' };
+    const snapshot: TaskSnapshot = {
+      ...run,
+      status: 'completed',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const diagnostics = createOntahiDiagnostics({
+      projectDurableText: () => ({ id: 'fragment-1', text: 'the new text' }),
+    });
+    const transport = instrumentRuntimeTransport({
+      diagnostics,
+      id: 'socket',
+      kind: 'websocket',
+      transport: {
+        request: vi.fn(),
+        durableOperation: {
+          observe: async function* <TResult>() {
+            yield snapshot as TaskSnapshot<TResult>;
+          },
+        },
+      },
+    });
+    for (let observation = 0; observation < 2; observation++) {
+      for await (const value of transport.durableOperation.observe(run)) {
+        expect(value).toBe(snapshot);
+      }
+    }
+    const fragments = diagnostics
+      .inspect()
+      .events.filter(event => event.kind === 'observation.text');
+    expect(fragments).toMatchObject([
+      { run, sequence: 1, fragment: { id: 'fragment-1', text: 'the new text' } },
+    ]);
+  });
+
   it('groups Durable snapshots under one observation and preserves iterator values', async () => {
     const snapshots: TaskSnapshot[] = [
       {

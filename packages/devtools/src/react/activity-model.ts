@@ -25,6 +25,7 @@ export type ObservationSnapshot = Extract<
   ObservationDiagnosticEvent,
   { kind: 'observation.snapshot' }
 >;
+type ObservationText = Extract<ObservationDiagnosticEvent, { kind: 'observation.text' }>;
 export type ObservationSettled = Extract<
   ObservationDiagnosticEvent,
   { kind: 'observation.settled' }
@@ -54,6 +55,7 @@ export type OperationProgressActivity = {
   readonly id: string;
   readonly started?: ObservationStarted;
   readonly snapshots: readonly ObservationSnapshot[];
+  readonly textBySequence?: ReadonlyMap<number, string>;
   readonly settled?: ObservationSettled;
   readonly at: number;
 };
@@ -559,6 +561,7 @@ const buildOperationProgressActivities = (
     id: string;
     started?: ObservationStarted;
     snapshots: ObservationSnapshot[];
+    textBySequence?: Map<number, string>;
     settled?: ObservationSettled;
     at: number;
   };
@@ -573,7 +576,10 @@ const buildOperationProgressActivities = (
     current.at = Math.max(current.at, event.at);
     if (event.kind === 'observation.started') current.started = event;
     else if (event.kind === 'observation.snapshot') current.snapshots.push(event);
-    else current.settled = event;
+    else if (event.kind === 'observation.text') {
+      current.textBySequence ??= new Map();
+      current.textBySequence.set(event.sequence, event.fragment.text);
+    } else current.settled = event;
   });
   return [...activities.values()].sort((left, right) => right.at - left.at);
 };

@@ -57,6 +57,7 @@ export const OperationProgressDetail = ({
   readonly eventDeliveries?: readonly unknown[];
   readonly runtimeTransport?: RuntimeTransport<any>;
 }) => {
+  const [showText, setShowText] = useState(true);
   const dialect = useContext(AuthoringDialectContext);
   const hasCorrelatedEffects = Boolean(
     correlatedMutationCommitId || derivedRefreshes.length > 0 || eventDeliveries.length > 0,
@@ -233,6 +234,16 @@ export const OperationProgressDetail = ({
                 {responseError}
               </span>
             ) : null}
+            {activity.textBySequence?.size ? (
+              <label>
+                <input
+                  type='checkbox'
+                  checked={showText}
+                  onChange={event => setShowText(event.target.checked)}
+                />
+                Show incremental text
+              </label>
+            ) : null}
             <ol style={styles.messageList} aria-label='Operation progress messages'>
               {exchange?.started ? (
                 <ActivityMessage
@@ -293,6 +304,9 @@ export const OperationProgressDetail = ({
                     detail={`update #${snapshot.sequence}${
                       typeof progress?.percent === 'number' ? ` · ${progress.percent}%` : ''
                     }`}
+                    incrementalText={
+                      showText ? activity.textBySequence?.get(snapshot.sequence) : undefined
+                    }
                     value={snapshot.snapshot}
                     label={`Progress update ${snapshot.sequence} JSON`}
                   />

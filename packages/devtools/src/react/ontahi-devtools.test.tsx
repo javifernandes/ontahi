@@ -603,6 +603,10 @@ describe('OntahiDevtools', () => {
         capturePayloads: true,
         redact: value => value,
         createId: () => 'observation-1',
+        projectDurableText: snapshot => ({
+          id: snapshot.updatedAt,
+          text: snapshot.status === 'completed' ? 'Finished\nwith a second line' : 'Starting',
+        }),
       });
       const runtimeRequest = createRuntimeProtocolRequest({
         id: 'complete-all-1',
@@ -722,6 +726,14 @@ describe('OntahiDevtools', () => {
       fireEvent.click(screen.getByText('Technical evidence'));
       expect(screen.getByText('mutation commit commit-complete-all')).toBeTruthy();
       fireEvent.click(screen.getByRole('tab', { name: 'Progress 2' }));
+      expect(screen.getByText('running · Updating todos')).toBeTruthy();
+      const fragments = screen.getAllByLabelText('Incremental response text');
+      expect(fragments.map(fragment => fragment.textContent)).toEqual([
+        'Starting',
+        'Finished\nwith a second line',
+      ]);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Show incremental text' }));
+      expect(screen.queryByLabelText('Incremental response text')).toBeNull();
       expect(screen.getByText('running · Updating todos')).toBeTruthy();
       expect(screen.getByText('completed · updating')).toBeTruthy();
       expect(screen.getByText('update #1 · 50%')).toBeTruthy();

@@ -427,6 +427,14 @@ export const styles: Record<string, CSSProperties> = {
     background: '#09100d',
     scrollbarGutter: 'stable',
   },
+  incrementalText: {
+    margin: '4px 0 8px',
+    padding: '6px 10px',
+    color: '#dffbea',
+    background: '#0e1813',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   operationTabs: {
     display: 'flex',
     gap: 4,
