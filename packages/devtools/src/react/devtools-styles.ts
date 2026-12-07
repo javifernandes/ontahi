@@ -249,11 +249,11 @@ export const styles: Record<string, CSSProperties> = {
     display: 'grid',
     minWidth: 0,
     minHeight: 0,
-    gridTemplateRows: 'auto minmax(0, 1fr) auto',
+    gridTemplateRows: 'auto minmax(0, 1fr) fit-content(40%)',
     overflow: 'auto',
   },
   exchangeEffects: { gridRow: 1, padding: '14px 14px 0' },
-  exchangeTrace: { gridRow: 3, padding: '0 14px 14px' },
+  exchangeTrace: { gridRow: 3, minHeight: 0, overflow: 'auto', padding: '0 14px 14px' },
   payloadGrid: {
     display: 'grid',
     gridRow: 2,
