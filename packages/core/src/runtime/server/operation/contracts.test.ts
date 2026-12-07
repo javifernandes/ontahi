@@ -52,6 +52,23 @@ const assertDomainOperationImplementationContracts = () => {
 };
 void assertDomainOperationImplementationContracts;
 
+it('infers and normalizes an operation input field map', () => {
+  const inspect = defineDomainOperation({
+    input: { kind: graphSchema.string(), count: graphSchema.number() },
+    durable: { runtime: 'in-process' },
+    run: input => {
+      expectTypeOf(input).toEqualTypeOf<{ kind: string; count: number }>();
+      return Effect.succeed({ count: input.count });
+    },
+  });
+
+  expect(inspect.input.safeParse({ kind: 'example', count: 2, extra: true })).toEqual({
+    success: true,
+    data: { kind: 'example', count: 2 },
+  });
+  expect(inspect.input.safeParse({ kind: 'example', count: '2' }).success).toBe(false);
+});
+
 describe('opaque Domain Operation contract concerns', () => {
   it('preserves authored concern order for non-atomic operations', async () => {
     const markerConcern = {

@@ -233,15 +233,13 @@ export const TodoList = entity({
         description:
           'Suggest one useful next item from the selected Todo List and its current items.',
         receiver: { kind: 'input', path: 'list' },
-        input: graphSchema.object({ list: graphSchema.ref(self) }),
+        input: { list: graphSchema.ref(self) },
         output: TodoItemSuggestion,
         run: runSuggestion,
       }),
       completeAll: operation({
         receiver: { kind: 'input', path: 'list' },
-        input: graphSchema.object({
-          list: graphSchema.ref(self),
-        }),
+        input: { list: graphSchema.ref(self) },
         output: CompleteAllOutput,
         ingress: [
           ingress.http({
