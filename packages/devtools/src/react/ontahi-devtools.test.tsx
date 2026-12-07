@@ -711,11 +711,10 @@ describe('OntahiDevtools', () => {
       ).toBeTruthy();
       expect(screen.getAllByText('2 updates').length).toBeGreaterThan(0);
       expect(screen.getByText('Run run-1').closest('header')).toBeTruthy();
-      const detail = within(screen.getByRole('region', { name: 'Selected diagnostic detail' }));
-      expect(detail.getByRole('group', { name: 'Input · 195 tokens' })).toBeTruthy();
-      expect(detail.getByRole('group', { name: 'Output · 55 tokens' })).toBeTruthy();
-      expect(detail.queryByRole('group', { name: 'Input · 120 tokens' })).toBeNull();
-      expect(detail.queryByRole('group', { name: 'Input · 315 tokens' })).toBeNull();
+      expect(screen.getByRole('group', { name: 'Input · 195 tokens' })).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Output · 55 tokens' })).toBeTruthy();
+      expect(screen.queryByRole('group', { name: 'Input · 120 tokens' })).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Input · 315 tokens' })).toBeNull();
       expect(screen.getByRole('tab', { name: 'Effects 0' }).getAttribute('aria-selected')).toBe(
         'true',
       );
