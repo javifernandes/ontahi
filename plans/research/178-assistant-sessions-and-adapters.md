@@ -17,13 +17,16 @@ Related plans:
 4. [153d. LangGraph Task Runtime Comparison](../done/153d-langgraph-task-runtime-comparison.md)
 5. [163. Operation Implementation Bindings and Variants](../current/163-operation-implementation-bindings-and-variants.md)
 6. [170. Model Tool Projection and Agentic Operation Execution](../next/170-model-tool-projection-and-agentic-operation-execution.md)
+7. [177. SQLite Data Graph and Local Runtime](../next/177-sqlite-data-graph-and-local-runtime.md)
 
 ## Summary
 
 Let an Ontahi application compose an Assistant with a local agent engine or a host-owned model
 loop. Reuse durable Operations for turns, typed Interactions for participant replies, and existing
-observation and evidence paths. The application owns presentation, visible conversation history,
-instructions, and its domain artifacts. Wollok.ia is the first consumer and should be able to
+observation and evidence paths. Assistant supplies built-in `Conversation` and `Message` Entities
+on the application's Data Graph. The application owns presentation, instructions, and its domain
+artifacts. In Wollok.ia, the selected engine reads and edits the exercise repository using its
+workspace tools. Application tool grants are optional. Wollok.ia is the first consumer and should be able to
 offer different engine and model configurations, including a student's own connection.
 
 The proposal is open for design review. The first implementation plan should follow the scope and
@@ -62,7 +65,9 @@ can remain an independent composition choice.
 ## Scope
 
 - An app-bound Assistant definition with an identity, instructions, an engine binding, and an
-  explicitly scoped environment for tool grants and workspace access.
+  explicitly scoped workspace and optional application tool grants.
+- Built-in `Conversation` and `Message` Entities with ordinary Data Graph persistence, ordered
+  history and application authorization. An app can extend the model with related domain data.
 - One engine binding per session. Configuration can expose engine and model selection and respect
   provider authentication options. Start a separate session to switch engines in the first slice.
 - One durable turn at a time for the first consumer. Opening and reading the conversation,
@@ -70,7 +75,8 @@ can remain an independent composition choice.
   use existing Ontahi surfaces where possible.
 - Optional read-side capabilities for session context occupancy and provider limits or balance.
   Per-attempt token usage remains operational evidence attached to a turn.
-- A local, app-owned vertical proof before any change to public Ontahi packages.
+- A local vertical proof before promoting the draft API. Migrating persistent local Wollok.ia
+  conversations depends on the SQLite Data Graph deliverables in plan 177.
 
 ## Non-goals
 
@@ -83,15 +89,18 @@ can remain an independent composition choice.
 - Centralized provisioning, credentials shared between students, and promises about the
   availability or size of third-party free tiers.
 - General filesystem or terminal authority for model-backed graph Operations.
+- A separate Assistant storage adapter. Storage selection follows the app's Data Graph setup.
+- Unification of Task Storage or resource evidence with Entity storage, and generic routing
+  of Entities across storage providers. Track those as separate follow-ups.
 
 ## Proposed boundaries
 
 Plan 154 already separates Assistant configuration, Session state, and evaluation state. For this
-slice an Assistant is a configured receiver in trusted composition. An application may store its
-conversation as an Entity or by another persistence strategy. A session associates the visible
-conversation and participants with one engine binding and an opaque engine session reference.
-An Ontahi run identifies one public turn. Engine prompt, request, and tool-call IDs remain private
-to the adapter and may correlate to that run.
+slice an Assistant is a configured receiver in trusted composition. Assistant registers its
+Conversation and Message Entities with the application's Data Graph. A Conversation binds
+participants and ordered visible Messages to one engine binding and an opaque engine session
+reference. An Ontahi run identifies one public turn. Engine prompt, request, and tool-call IDs
+remain private to the adapter and may correlate to that run.
 
 | Owner               | Owns                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -103,7 +112,7 @@ to the adapter and may correlate to that run.
 ```mermaid
 flowchart LR
   Browser["Wollok.ia browser"]
-  App["Conversation entity and app-owned history"]
+  App["Assistant Conversation and Message Entities"]
   Run["Ontahi durable run and Interaction"]
   Bind["Assistant definition and adapter"]
   Engine["Local agent or host-owned model loop"]
@@ -112,14 +121,15 @@ flowchart LR
   App <-->|"Conversation.send"| Run
   Run <-->|"text, interaction and result"| Bind
   Bind <-->|"ACP, SDK or private RPC"| Engine
-  App <-->|"scoped capabilities and snapshots"| Work
-  Bind -->|"authorized tool dispatch"| App
+  Engine <-->|"workspace tools within the engine boundary"| Work
+  App -->|"app snapshots for diffs and tests"| Work
+  Bind -.->|"optional application capability calls"| App
 ```
 
 Persist the session binding and recovery locator before starting a turn that may outlive the
 connection. Persist public Interaction identity and correlation before publishing a wait. Keep
-UI history and any recoverable public text on the app or Operation side. Retain engine history
-separately. Deduplicate progress and usage by stable run, message or attempt identity where
+visible history in Conversation and Message and operational progress in the run. Retain engine
+history separately. Deduplicate progress and usage by stable run, message or attempt identity where
 provided. History replay restores a read model and can be visible without admitting a new turn.
 
 ### Turn and reattachment
@@ -209,78 +219,70 @@ proof remains the read-only Atlas case.
 
 This plan addresses the outside of a turn. It binds an Assistant to a session and a durable
 Operation and normalizes progress, suspension and recovery across engines. A host-owned loop can
-use the plan 170 tool projection. An external engine can use the same grants via an ACP callback
-or an app-supplied MCP tool when the engine supports that boundary. Wollok.ia's temporary file
-tools can remain application capabilities. An engine's own file operations require workspace
-isolation and effect evidence appropriate to that engine. Tool authorization, causation and usage
+use the plan 170 tool projection. An external engine can use optional application grants via an ACP
+callback or an app-supplied MCP tool when the engine supports that boundary. The narrow class-edit
+tools in the spikes were test fixtures. Wollok.ia's normal path uses the selected engine's generic
+workspace tools, while Ontahi can mediate interactions and any granted application calls.
+Engine-owned file operations require workspace isolation and effect evidence appropriate to that engine. Tool authorization, causation and usage
 evidence should converge where the existing Ontahi contracts apply.
 
 ## Draft API for discussion
 
-The proposed example keeps Wollok.ia’s existing client contract. The names
-`assistant`, `assistantBinding`, and `assistantTurn` are placeholders for review. App services
-in this example describe responsibilities Wollok.ia would provide. They carry no framework API
-commitment.
+The proposed example keeps Wollok.ia's existing client contract. The authoring names below
+are placeholders for review. The Assistant module owns its data model and uses the same storage
+configuration mechanism as other Entities.
 
 ### Declare the Assistant in server composition
 
 ```ts
-const student = assistant({
-  id: 'wollok-student',
-  instructions: studentInstructions,
-  engine: assistantBinding('wollok.engine'),
-  grants: [readExercise, addEmptyClass, askForClassName],
-});
-
-const conversationSessions = localConversationSessions(stateDir);
-const workspace = wollokWorkspace(exerciseDirectory);
-
-const app = createWollokia({
-  conversation: { student, sessions: conversationSessions, workspace },
+const app = ontahi({
+  storage: graphStorage,
+  tasks: taskRuntime,
+  assistants: {
+    student: assistant({
+      instructions: studentInstructions,
+      engine: assistantBinding('wollok.engine'),
+      workspace: exerciseWorkspace,
+    }),
+  },
   assistantBindings: {
     'wollok.engine': openCodeEngine(openCodeConnection),
   },
-  taskStorage: createSqliteTaskStorage({ database: taskDatabase }),
 });
 ```
 
-`createWollokia` stands for the application’s server composition. It registers the binding and
-supplies the app services to the Conversation entity. The three grants are application-supplied,
-scoped capabilities. For example, `addEmptyClass` accepts a validated class name and may edit the
-configured exercise’s `solucion.wlk`. The OpenCode adapter can use that tool when it supports the
-host-mediated route. The existing direct-workspace route relies on the engine’s actual
-workspace boundary and app-side Git snapshots. Declaring tool grants is a prerequisite for
-host-mediated dispatch and does not change an external engine’s direct filesystem permissions.
+`exerciseWorkspace` is resolved by the host from the authorized exercise. OpenCode receives the
+scoped directory and uses its own reading and editing tools. Wollok.ia provides the instructions,
+presentation, diff and tests. The Assistant's input Interaction lets the engine ask the student
+for missing information. The example needs no application tool grants. A different app can add
+explicit grants such as an Atlas graph search. A host-owned loop can supply reusable, scoped
+workspace tools and use plan 170 for granted semantic Operations.
 
-### Persist the session in Wollok.ia
+The binding must run the engine with the access policy it claims to support. A workspace path by
+itself gives context. Enforcement comes from the engine or its process boundary. The app may use
+guarded host callbacks with engines that support that alternative.
 
-The local app already keeps `conversation.json` beside its SQLite Task Storage. The first slice
-can evolve that application-owned file and import the existing OpenCode session association.
-A record could look like this after the first turn has been admitted:
+### Persist Conversation and Message in the Data Graph
 
-```ts
-const conversationSession = {
-  conversationId: 'exercise-conversation',
-  exerciseId: 'local-exercise',
-  assistantId: 'wollok-student',
-  engineBindingId: 'wollok.engine',
-  engineSessionRef: 'opaque reference from the adapter',
-  activeRun: { taskId: 'Conversation.send', runId: 'run-42' },
-};
-```
+Register the built-in Entities through the Assistant module. A Conversation belongs to an
+Assistant and represents its participants, engine binding, opaque session reference and run
+association. Messages belong to a Conversation, carry the public role and content, and retain
+their order and turn correlation. Wollok.ia can relate its exercise and artifacts to the
+Conversation or run. App-level authorization applies to both reading messages and answering
+Interactions. An engine session reference stays server-side.
 
-| Store                   | Durable responsibility                                                                                                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wollok.ia session store | Owns the conversation record, exercise association, visible history, engine binding and opaque session reference. The active run is a pointer used to reconnect the UI. Wollok.ia owns saved diffs and tests. |
-| SQLite Task Storage     | Owns the public run state, progress, pending Interaction, claimed reply and terminal outcome. It can retain the adapter’s private recovery correlation in the execution checkpoint.                           |
-| Engine or host loop     | Owns the provider transcript, any live question request and any engine checkpoint. The adapter decides whether the stored reference can reopen that request.                                                  |
+| Store                  | Durable responsibility                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Application Data Graph | Assistant's built-in Conversation and Message Entities and app-owned Entities or relations for exercise artifacts. An active run pointer in the Conversation supports reconnecting the UI. |
+| Existing Task Storage  | Authoritative run state, progress, pending Interaction, claimed reply and terminal outcome. Private adapter correlation may live in the execution checkpoint.                              |
+| Engine or host loop    | Private provider transcript, currently active question and any engine checkpoint. The adapter decides whether the stored reference can reopen that request.                                |
 
-Resolve the conversation from the authorized local exercise before opening the engine session.
-Admission serializes sends for the first slice. Save the adapter reference before starting an
-engine prompt and reconcile the app’s active-run pointer against Task Storage on startup. Treat
-a referenced run missing from the store as a recovery case. The app can still show its visible
-history. A fresh or intentionally changed binding opens a separate conversation for the first
-slice. Credentials stay in server-side connection configuration.
+Wollok.ia currently keeps its session association and artifacts in `conversation.json`, uses
+`tasks.sqlite` for durable runs, and reads the OpenCode transcript for visible chat history. The
+local migration needs the SQLite Data Graph adapter from plan 177. Keep Task Storage and evidence
+on their existing interfaces during this change. The app can use one SQLite database for Entity
+and Task adapters once supported. Verify the consistency contract across those adapters explicitly
+and reconcile the Conversation's run pointer against Task Storage on startup.
 
 ### Keep Conversation.send as the durable Operation
 
@@ -289,7 +291,7 @@ would build the explicit start and respond steps that Wollok.ia currently suppli
 `turnExecution(conversation)`.
 
 ```ts
-// Within the existing Conversation entity's operations declaration.
+// Illustrative override of the built-in Conversation.send operation for Wollok.ia.
 send: operation({
   input: schema.object({ text: schema.nonEmptyString() }),
   durable: {
@@ -298,7 +300,7 @@ send: operation({
     finalOutput: schema.boolean(),
     execution: assistantTurn({
       assistant: student,
-      session: ({ principal }) => sessions.requireForExercise({ principal, exerciseId }),
+      conversation: ({ principal }) => conversationForExercise({ principal, exerciseId }),
       message: ({ input }) => input.text,
       artifacts: workspace.captureTurnDiff,
     }),
@@ -309,14 +311,15 @@ send: operation({
 
 1. The browser sends only `{ text: 'Creá una clase nueva vacía en solucion.wlk.' }` and receives
    the usual durable run reference. The server obtains the Principal and the exercise from its
-   trusted context, resolves the session, and starts one engine prompt.
+   trusted context, resolves or creates the built-in Conversation in the Data Graph, and starts
+   one engine prompt.
 2. The adapter maps the missing-name question to a typed input Interaction on that run.
    `Conversation.answer` can remain the app’s convenience operation. It resolves the run and
    delegates to the existing authenticated Interaction response path. Task Storage validates and
    atomically claims the reply before the adapter delivers it to the corresponding tool call.
 3. The app correlates its before/after workspace snapshots to the run, persists the Git diff and
-   exposes the final state through the existing inspection operation. The UI continues to use
-   its own chat and diff components.
+   exposes the final state through the existing inspection operation. Assistant records the
+   visible messages. The UI continues to use its own chat and diff components.
 4. On reopen, `Conversation.inspect` resolves the saved conversation and the run pointer. A
    recoverable run reattaches to the original wait. If the engine has lost it, the public run
    reports interruption and the app can still show the recorded question and any workspace diff.
@@ -358,15 +361,17 @@ through trusted host setup. A new session can pick another binding when access o
 
 ## Execution slices and acceptance
 
-1. Agree on the public session and operation boundary and write down whether `Assistant` is a
-   first-class receiver in this slice or an app-bound composition resource.
-2. Extract a small seam in Wollok.ia and run the current OpenCode integration through it. Preserve
+1. Agree on the public session and operation boundary and the built-in Conversation and Message
+   schemas, access policies and extension points.
+2. Complete the SQLite Data Graph work in plan 177 before migrating persistent local Wollok.ia
+   conversations. Prove conversation and ordered Message persistence alongside Task Storage.
+3. Extract a small seam in Wollok.ia and run the current OpenCode integration through it. Preserve
    the UI, progress, evidence, question history and diff. Add Antigravity as the first ACP-backed
    comparison, including the MCP input fallback.
-3. Run the same seam against the host-owned LangGraph loop to prove durable pending-turn recovery.
+4. Run the same seam against the host-owned LangGraph loop to prove durable pending-turn recovery.
    Decide how the Task runtime and private checkpoint cooperate. Reuse plan 170 tool projection or
    document the exact dependency before exposing public kit APIs.
-4. Propose the minimal Ontahi API and app migration from that evidence. Update the existing Atlas
+5. Propose the minimal Ontahi API and app migration from that evidence. Update the existing Atlas
    shape and conformance matrix when the contract is agreed and proved.
 
 - [ ] Both canonical prompts run through the same public Operation, with text, question, reply,
@@ -378,13 +383,16 @@ through trusted host setup. A new session can pick another binding when access o
       Recovery never claims an unverified workspace edit was rolled back.
 - [ ] Each adapter proves its actual tool authority boundary. No app credential appears in the
       client protocol, prompt, or evidence.
+- [ ] With SQLite Data Graph, reopen persistent Conversation and ordered Messages through the
+      usual Entity APIs, with no Assistant-specific storage adapter. Reconcile the saved run association
+      against Task Storage. Demonstrate migration of the local JSON state that the app still needs.
 - [ ] Context and provider limits can be absent. Their availability does not affect sending,
       observing or answering an Interaction.
 
 ## Decisions to resolve in review
 
-- Which session record and transcript contract should the kit supply by default, and what should
-  remain application-owned? Can apps start with their existing Entity and storage?
+- What is the minimum built-in Conversation and Message schema? How can apps add related
+  exercise fields without copying the supplied model?
 - What is the minimum checkpoint protocol for a restartable adapter, and who persists the
   private correlation before the public Interaction becomes visible?
 - Does `assistantTurn` belong in an opt-in package or beside durable Operation authoring? Which
