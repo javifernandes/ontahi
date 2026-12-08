@@ -16,6 +16,7 @@ import {
   createRuntimeProtocolExecutionExchange,
   toDurableOperationInteractionResponseRequest,
   toDurableOperationProtocolRequest,
+  toOperationProtocolRequest,
 } from '@ontahi/core/runtime/protocol';
 import {
   createUserTaskTrigger,
@@ -111,6 +112,20 @@ describe('Ontahi todo portability example', () => {
     await closeServer?.();
   });
 
+  const suggestNextItem = () => {
+    const exchange = createRuntimeProtocolExchange({
+      transport: createFetchRuntimeTransport({ endpoint: `${origin}/runtime` }),
+    });
+    return exchange({
+      family: 'operation',
+      body: toOperationProtocolRequest({
+        kind: 'invoke',
+        operationId: ClientTodoList.domain.suggestNextItem.id,
+        input: { list: createEntityRef(ClientTodoListSchema, { id: 'list-1' }) },
+      }),
+    });
+  };
+
   it.runIf(!process.env.TODO_LLM_MODEL)(
     'invokes the contextual Todo item suggestion through the ordinary Operation surface',
     async () => {
@@ -123,17 +138,16 @@ describe('Ontahi todo portability example', () => {
         },
       ];
 
-      await expect(
-        TodoApplication.invokeOperation(
-          TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-          { list: createEntityRef(TodoList, { id: 'list-1' }) },
-        ),
-      ).resolves.toMatchObject({
-        ok: true,
-        kind: 'success',
-        value: {
-          title: 'Plan the next Inbox step',
-          reason: 'Suggested from the current Inbox list.',
+      const response = await suggestNextItem();
+      expect(response).toEqual({
+        kind: 'invocation-result',
+        result: {
+          ok: true,
+          kind: 'success',
+          value: {
+            title: 'Plan the next Inbox step',
+            reason: 'Suggested from the current Inbox list.',
+          },
         },
       });
       expect(getTodoDataset().TodoItem).toHaveLength(1);
@@ -148,15 +162,13 @@ describe('Ontahi todo portability example', () => {
       completed: false,
     }));
 
-    await expect(
-      TodoApplication.invokeOperation(
-        TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-        { list: createEntityRef(TodoList, { id: 'list-1' }) },
-      ),
-    ).resolves.toMatchObject({
-      ok: false,
-      kind: 'failed',
-      failure: { reason: 'suggestion_context_too_large' },
+    await expect(suggestNextItem()).resolves.toMatchObject({
+      kind: 'invocation-result',
+      result: {
+        ok: false,
+        kind: 'failed',
+        failure: { reason: 'suggestion_context_too_large' },
+      },
     });
     expect(getTodoDataset().TodoItem).toHaveLength(51);
   });
@@ -173,16 +185,21 @@ describe('Ontahi todo portability example', () => {
         },
       ];
 
-      const result = await TodoApplication.invokeOperation(
-        TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-        { list: createEntityRef(TodoList, { id: 'list-1' }) },
-      );
+      const response = await suggestNextItem();
 
-      expect(result).toMatchObject({ ok: true, kind: 'success' });
-      if (!result.ok) throw new Error(result.message);
-      const suggestion = result.value as { title: string };
-      expect(suggestion.title.trim()).not.toBe('');
-      expect(suggestion.title.toLocaleLowerCase()).not.toBe('buy vegetables');
+      expect(response).toMatchObject({
+        kind: 'invocation-result',
+        result: { ok: true, kind: 'success', value: { title: expect.stringMatching(/\S/) } },
+        resourceEvidence: {
+          visibility: 'debug',
+          attempts: expect.arrayContaining([
+            expect.objectContaining({ kind: 'model', outcome: 'completed' }),
+          ]),
+        },
+      });
+      expect(response).not.toMatchObject({
+        result: { value: { title: expect.stringMatching(/^buy vegetables$/i) } },
+      });
       expect(getTodoDataset().TodoItem).toHaveLength(1);
     },
     120_000,
