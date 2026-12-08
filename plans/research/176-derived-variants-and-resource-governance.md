@@ -204,3 +204,16 @@ The proof uses a controlled provider and in-memory storage. BookOps still needs 
 revision-checked publication adapter for its existing Supabase translation rows before the
 CLI or reader adopts the same lifecycle. The SQL comparison and upsert must commit together
 to reject a response that finishes after another source edit.
+
+## BookOps Supabase publication checkpoint
+
+BookOps now exercises the guarded publication contract against local Supabase through its
+existing translate runner and repository. A service-only RPC locks the original block and its
+book ownership, compares the captured content hash, and upserts the existing translation row
+in one transaction. Translation sync continues to import existing artifacts.
+
+In the integration fixture, one book has two published Spanish blocks. Editing one block
+schedules only that block. The previous publication stays readable while the response is
+paused. A second edit publishes through a fresh attempt, and release of the older response
+cannot replace that publication. The neighboring block retains its original translation row.
+This validates the storage boundary that a BookOps derived variant can call.
