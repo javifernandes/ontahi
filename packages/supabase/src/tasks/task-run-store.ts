@@ -86,6 +86,42 @@ export type CreateSupabaseTaskStorageOptions = {
 const DEFAULT_TABLE_NAME = 'task_runs';
 const DEFAULT_CLAIM_RPC_NAME = 'ontahi_claim_task_run';
 
+const taskRunColumns = [
+  'task_id',
+  'run_id',
+  'status',
+  'input',
+  'trigger',
+  'subject',
+  'runtime',
+  'progress',
+  'checkpoint',
+  'result',
+  'execution_metadata',
+  'error',
+  'created_at',
+  'started_at',
+  'updated_at',
+  'completed_at',
+] satisfies (keyof TaskRunRow)[];
+
+/** Verify the Task Runs projection through the host's PostgREST client without loading rows. */
+export const verifySupabaseTaskRunSchema = async ({
+  client,
+  tableName = DEFAULT_TABLE_NAME,
+}: Pick<CreateSupabaseTaskStorageOptions, 'client' | 'tableName'>): Promise<void> => {
+  const { error } = await client.from(tableName).select(taskRunColumns.join(',')).limit(0);
+  if (error) {
+    const code = error.code ? ` (${error.code})` : '';
+    throw Object.assign(
+      new Error(
+        `Cannot read Supabase Task Runs schema for "${tableName}"${code}: ${error.message}`,
+      ),
+      { cause: error },
+    );
+  }
+};
+
 const defaultNow = () => new Date().toISOString();
 
 const toPersistenceFailure = (message: string, error: SupabaseErrorLike | null) => ({

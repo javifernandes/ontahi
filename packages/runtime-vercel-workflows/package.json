@@ -63,12 +63,12 @@
     "@ontahi/core": "workspace:*",
     "effect": "^3.21.0",
     "server-only": "^0.0.1",
-    "workflow": "^4.2.6"
+    "workflow": "^4.8.19"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.0.18",
-    "@workflow/builders": "4.1.7",
+    "@workflow/builders": "4.1.24",
     "typescript": "^5.0.0",
     "vitest": "^4.0.18",
     "zod": "^4.3.6"

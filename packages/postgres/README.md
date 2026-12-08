@@ -222,6 +222,18 @@ const tasks = inProcessTasks({
 });
 ```
 
+After applying migrations, run the read-only column check with the same pool and table mapping
+used by Task Storage. It resolves the table using the connection's search path and throws with
+the missing column names if the schema is incomplete.
+
+```ts
+import { verifyPostgresTaskRunSchema } from '@ontahi/postgres/tasks';
+
+await verifyPostgresTaskRunSchema({ pool, tables: { runs: 'task_runs' } });
+```
+
+Omit `tables` if the host uses the default table `ontahi_task_runs`.
+
 The host applies `createPostgresTaskSchemaSql()` through its migration system. Reapply the updated statements to existing Task tables before using durable trace correlation. Construction never
 creates or changes tables. The schema adds the admission columns and partial unique index to
 existing Task tables. Apply it before upgrading the adapter. The index arbitrates concurrent
