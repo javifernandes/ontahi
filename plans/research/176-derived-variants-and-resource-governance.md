@@ -189,3 +189,18 @@ same database transaction. The consumer test recreates both the application and 
 pool and reads the original translation before editing again. It verifies that a newer
 publication survives a late response from the preceding revision. ResourceQuota uses a server
 Entity declaration so application composition and governance queries share the same identity.
+
+## BookOps block translation checkpoint
+
+The BookOps translator proof uses the published Ontahí alpha.32 API and the existing
+`translateContent` function inside an Operation. One fixture book has two published Spanish
+block translations. The variant key is book, block, and locale; the source revision is the
+block's content hash. Editing one block schedules only that variant. While its provider
+response is paused, reads return the previous publication with stale freshness and the
+neighboring block stays current. After publication, only the edited block has a new content
+hash and translation, and a further scan schedules no work.
+
+The proof uses a controlled provider and in-memory storage. BookOps still needs a
+revision-checked publication adapter for its existing Supabase translation rows before the
+CLI or reader adopts the same lifecycle. The SQL comparison and upsert must commit together
+to reject a response that finishes after another source edit.
