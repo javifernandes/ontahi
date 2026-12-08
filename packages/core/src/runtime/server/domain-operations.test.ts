@@ -87,7 +87,7 @@ describe('server Domain Operation Ref resolution', () => {
         success: true,
         data: { _tag: 'Left', left: { cause } },
       });
-      if (!result.success || result.data._tag !== 'Left') {
+      if (!result.success || result.data?._tag !== 'Left') {
         throw new Error('Expected the read to fail with a runtime error.');
       }
       const error = result.data.left;
@@ -96,7 +96,7 @@ describe('server Domain Operation Ref resolution', () => {
 
       get.mockReturnValueOnce(Effect.fail(error) as never);
       const alreadyNormalized = await runServerDomainOperationRaw(inspect, input);
-      if (!alreadyNormalized.success || alreadyNormalized.data._tag !== 'Left') {
+      if (!alreadyNormalized.success || alreadyNormalized.data?._tag !== 'Left') {
         throw new Error('Expected the read to preserve the runtime error.');
       }
       expect(alreadyNormalized.data.left).toBe(error);
