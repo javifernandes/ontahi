@@ -60,6 +60,12 @@ export const TodoItemSchema = withContextualSelections(
     .manyToMany('tags', TagSchema),
   { labels: { relationName: 'tags', expression: { kind: 'all' } } },
 );
+export const TodoItemScheduleSchema = defineEntitySchema('TodoItemSchedule', {
+  id: field.id(),
+  dependsOn: field.nullable(field.id()),
+  availableFrom: field.nullable(field.string()),
+  availableUntil: field.nullable(field.string()),
+});
 export const TodoListSchema = withContextualSelections(
   TodoListSchemaBase.hasMany('items', TodoItemSchema, { via: 'list', ordered: true }),
   {
@@ -81,6 +87,19 @@ const DeleteListItemsOutputValue = value('DeleteListItemsOutput', {
 
 export const TodoList = defineClientEntity(TodoListSchema, {
   domainOperations: {
+    createWithItems: defineClientDomainOperation({
+      authority: 'server',
+      exposure: 'bridge',
+      bridge: {},
+      receiver: { kind: 'entity-type', entityName: 'TodoList', source: 'declaration' },
+      input: graphSchema.object({
+        name: TodoListSchema.fields.name,
+        titles: graphSchema.array(field.nonEmptyString({ trim: true })),
+        scheduleUqbar: graphSchema.optional(field.boolean()),
+      }),
+      output: graphSchema.object({ listId: field.id(), created: graphSchema.number() }),
+      execution: { atomicity: 'required' },
+    }),
     suggestNextItem: defineClientDomainOperation({
       authority: 'server',
       exposure: 'bridge',
@@ -171,6 +190,10 @@ export const TodoItem = defineClientEntity(TodoItemSchema, {
   },
 });
 
+export const TodoItemSchedule = defineClientEntity(TodoItemScheduleSchema, {
+  domainOperations: {},
+});
+
 export const clientApplication = defineClientApplication({
-  entities: [TodoList, Tag, TodoItem],
+  entities: [TodoList, Tag, TodoItem, TodoItemSchedule],
 });

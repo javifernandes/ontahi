@@ -3,6 +3,7 @@ import {
   createApplicationModelCommandRuntime,
   getCurrentInvocationContext,
   ModelInterpretationError,
+  type CreateTaskBackedModelCommandRuntimeOptions,
   type GraphCommandableOntahiApplication,
   type GraphReadableOntahiApplication,
   type ModelProvider,
@@ -16,12 +17,35 @@ import {
   todoListReadPolicy,
   type TodoGraphReadAuthority,
 } from '../todo-read-policies.js';
+import { isTodoListCreationResult } from '../todo-list-creation-result.js';
 import { TodoItem, TodoList } from '../todo.js';
+import { uqbarScheduleNotes } from '../uqbar-schedule-notes.js';
 
-import { todoCommandInstructions } from './bindings.js';
+import { todoCommandInstructions, uqbarSchedulingInstructions } from './bindings.js';
 import { readTodoModelContext, type TodoModelContext } from './context.js';
 import { todoGraphCommands } from './graph-commands.js';
 import { todoGraphReadPresentation } from './graph-reads.js';
+
+export const todoModelApproval: NonNullable<
+  CreateTaskBackedModelCommandRuntimeOptions['approval']
+> = (request, input) => {
+  if (request.kind !== 'invoke' || request.operationId !== 'TodoList.createWithItems')
+    return undefined;
+
+  const { name, titles, scheduleUqbar } = request.input as {
+    name: string;
+    titles: string[];
+    scheduleUqbar?: boolean;
+  };
+  const spanish = input.language?.toLowerCase().startsWith('es');
+  const notes = scheduleUqbar ? uqbarScheduleNotes(Boolean(spanish)) : [];
+  return {
+    prompt: spanish ? `¿Crear la lista «${name}»?` : `Create “${name}”?`,
+    summary: titles
+      .map((title, index) => `• ${title}${notes[index] ? ` · ${notes[index]}` : ''}`)
+      .join('\n'),
+  };
+};
 
 // Application composition only; orchestration lives in the Ontahi runtime.
 export const createTodoModelRuntime = ({
@@ -58,7 +82,12 @@ export const createTodoModelRuntime = ({
         },
       ],
     },
-    instructions: todoCommandInstructions,
+    instructions:
+      process.env.TODO_MICELIO_EXPERIMENT === '1'
+        ? `${todoCommandInstructions}
+
+${uqbarSchedulingInstructions}`
+        : todoCommandInstructions,
     formatHelp: (descriptions, request) =>
       `${request.language?.toLowerCase().startsWith('es') ? 'Podés:' : 'You can:'}\n${descriptions.map(description => `• ${description}`).join('\n')}`,
     authorize: () => {
@@ -75,6 +104,27 @@ export const createTodoModelRuntime = ({
       return {
         data: current,
         bindings: {
+          'TodoList.createWithItems': {
+            description:
+              'Propose a new named list and up to 10 tasks for a goal. The user must approve before it is created.',
+            validate: input =>
+              Array.isArray(input.titles) && input.titles.length >= 1 && input.titles.length <= 10
+                ? undefined
+                : 'Provide between 1 and 10 task titles.',
+            message: input =>
+              request.language?.toLowerCase().startsWith('es')
+                ? `Se creó «${input.name}» con sus tareas.`
+                : `Created “${input.name}” with its tasks.`,
+            present: output => {
+              if (!isTodoListCreationResult(output)) return undefined;
+              return {
+                message: request.language?.toLowerCase().startsWith('es')
+                  ? 'Se creó la lista con sus tareas.'
+                  : 'The list and its tasks were created.',
+                operationOutput: { listId: output.listId, created: output.created },
+              };
+            },
+          },
           'TodoItem.addItem': {
             description: request.language?.toLowerCase().startsWith('es')
               ? 'Agregar un ítem a una lista.'

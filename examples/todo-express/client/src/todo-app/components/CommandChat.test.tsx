@@ -140,6 +140,106 @@ it('shows and resolves a durable model approval in the conversation', async () =
   expect(container.textContent).toContain('List renamed.');
 });
 
+it.each(['created', 'rejected', 'failed', 'unobserved'] as const)(
+  'renders Todo list proposals inline and reports %s',
+  async outcome => {
+    const decision = outcome === 'rejected' ? 'reject' : 'approve';
+    execute.mockResolvedValue({
+      ok: true,
+      value: {
+        status: 'pending',
+        message: 'Create “Preparing the talk”?',
+        run: { taskId: 'ontahi.model-command', runId: 'run-list' },
+        interaction: {
+          id: 'approve-model-command',
+          kind: 'approval',
+          prompt: 'Create “Preparing the talk”?',
+          proposal: {
+            id: 'run-list:model-command',
+            summary: 'Plain text fallback.',
+            requests: [
+              {
+                kind: 'invoke',
+                operationId: 'TodoList.createWithItems',
+                input: {
+                  name: 'Preparing the talk',
+                  titles: ['Check projector', 'Rehearse demo', 'Polish cover'],
+                  scheduleUqbar: true,
+                },
+              },
+            ],
+          },
+          createdAt: '2026-09-29T00:00:00.000Z',
+        },
+      },
+    });
+    if (outcome === 'failed' || outcome === 'unobserved') {
+      respond.mockResolvedValue({
+        ok: false,
+        message:
+          outcome === 'failed'
+            ? 'The Uqbar schedule requires three demo tasks.'
+            : 'The response was lost.',
+        ...(outcome === 'failed'
+          ? { taskFailureCode: 'model_interpretation_failed:command_execution_failed' }
+          : {}),
+      });
+    } else
+      respond.mockResolvedValue({
+        ok: true,
+        value:
+          decision === 'approve'
+            ? {
+                status: 'executed',
+                message: 'The list and its tasks were created.',
+                request: {
+                  kind: 'invoke',
+                  operationId: 'TodoList.createWithItems',
+                  input: { name: 'Preparing the talk' },
+                },
+                operationOutput: { listId: 'created-list', created: 3 },
+              }
+            : { status: 'unresolved', message: 'Proposal rejected.' },
+      });
+
+    await act(async () => root.render(<CommandChat />));
+    await write();
+    await submit();
+
+    const card = container.querySelector('.command-chat-approval .todo-list-approval');
+    expect(card?.querySelector('strong')?.textContent).toBe('Preparing the talk');
+    expect(card?.querySelectorAll('li')).toHaveLength(3);
+    expect(card?.textContent).toContain('depends on the first task');
+    expect(container.textContent).not.toContain('Plain text fallback.');
+
+    const button = card?.querySelector<HTMLButtonElement>(
+      decision === 'approve' ? 'button:last-child' : 'button:first-child',
+    );
+    expect(button).toBeDefined();
+    await act(async () => button?.click());
+    expect(respond).toHaveBeenCalledWith(
+      { taskId: 'ontahi.model-command', runId: 'run-list' },
+      { interactionId: 'approve-model-command', decision },
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+    const createdCard = container.querySelector('.todo-list-created');
+    if (outcome === 'created') {
+      expect(createdCard?.textContent).toContain('Created “Preparing the talk”');
+      expect(createdCard?.textContent).toContain('3 tasks created');
+    } else if (outcome === 'rejected' || outcome === 'failed') {
+      expect(createdCard?.getAttribute('data-outcome')).toBe(outcome);
+      expect(createdCard?.textContent).toContain(
+        outcome === 'rejected'
+          ? 'The list was not created.'
+          : 'The Uqbar schedule requires three demo tasks.',
+      );
+    } else {
+      expect(createdCard).toBeNull();
+      expect(container.textContent).toContain('The response was lost.');
+    }
+  },
+);
+
 it('shows a model choice and continues with the selected option', async () => {
   respond.mockResolvedValue({
     ok: true,

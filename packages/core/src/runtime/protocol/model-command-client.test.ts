@@ -171,6 +171,32 @@ it('observes a started Operation before reporting the model command as executed'
   });
 });
 
+it('preserves an observed model command task failure code after approval', async () => {
+  const run = { taskId: 'ontahi.model-command', runId: 'creation-failed' };
+  const code = 'model_interpretation_failed:command_execution_failed';
+  const client = createRuntimeModelCommandClient({
+    request: async envelope =>
+      createRuntimeProtocolResponse(envelope, {
+        version: 1,
+        kind: 'snapshot',
+        snapshot: {
+          ...run,
+          status: 'failed',
+          updatedAt: '2026-09-29T00:00:00.000Z',
+          error: { code, message: 'The list could not be created.' },
+        },
+      }),
+  } as RuntimeTransport);
+
+  await expect(
+    client.respond(run, { interactionId: 'approval', decision: 'approve' }),
+  ).resolves.toEqual({
+    ok: false,
+    message: 'The list could not be created.',
+    taskFailureCode: code,
+  });
+});
+
 it('resumes an interaction raised by a started Operation', async () => {
   const run = { taskId: 'TodoList.completeAll', runId: 'complete-all-2' };
   const invocation = {

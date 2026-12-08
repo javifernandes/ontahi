@@ -9,11 +9,12 @@ import {
 } from '@ontahi/core/runtime/server';
 import { langGraphTasks } from '@ontahi/runtime-langgraph';
 
-import { createTodoModelRuntime } from './command-chat/runtime.js';
+import { createTodoModelRuntime, todoModelApproval } from './command-chat/runtime.js';
 import { defaultStorage, todoEventRuntime, todoTaskStorage } from './storage.js';
 import {
   Tag,
   TodoItem,
+  TodoItemSchedule,
   TodoList,
   TodoListCompleted,
   TodoListCreated,
@@ -116,7 +117,7 @@ export const TodoApplication = ontahi({
       model: { provider: todoCommandProvider },
     },
   },
-  entities: [TodoList, Tag, TodoItem],
+  entities: [TodoList, Tag, TodoItem, TodoItemSchedule],
   events: [TodoListCreated, TodoListCompleted, TodoListExportReady],
 });
 
@@ -130,6 +131,7 @@ const todoPreparedModelRuntime = todoCommandProvider
 export const todoModelRuntime = todoPreparedModelRuntime
   ? createTaskBackedModelCommandRuntime({
       runtime: todoPreparedModelRuntime,
+      approval: todoModelApproval,
       tasks: TodoApplication.app.task,
     })
   : undefined;

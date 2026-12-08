@@ -9,9 +9,27 @@ import {
   parseModelCommandProtocolRequest,
   parseModelCommandProtocolResponse,
   toModelCommandProtocolRequest,
+  toModelCommandProtocolResult,
 } from './index.js';
 
 const registry = createRuntimeProtocolRegistry([modelCommandRuntimeProtocolFamily] as const);
+
+it('round-trips presented operation output only on a completed invocation', () => {
+  const output = { listId: 'new-list', created: 2 };
+  const result = toModelCommandProtocolResult({
+    status: 'executed',
+    message: 'List created.',
+    request: { kind: 'invoke', operationId: 'TodoList.createWithItems', input: {} },
+    operationOutput: output,
+  });
+  expect(parseModelCommandProtocolResponse(result)).toEqual({ success: true, response: result });
+  expect(
+    parseModelCommandProtocolResponse({
+      ...result,
+      result: { status: 'answered', message: 'Listo.', operationOutput: output },
+    }).success,
+  ).toBe(false);
+});
 
 describe('Runtime Protocol model.command family', () => {
   it('canonically parses a natural-language request and optional interaction context', () => {

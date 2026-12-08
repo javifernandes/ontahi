@@ -8,6 +8,7 @@ import {
   toGraphCommandRequest,
   value,
   withSelectionFactories,
+  type EntityMutationCommand,
   type EntityMutationCommandExecutionRuntime,
   type EntityRef,
   type EntityRefLocator,
@@ -43,6 +44,7 @@ import {
   suggestTodoItemWithCode,
   TodoItemSuggestion,
 } from './suggest-next-item.js';
+import { uqbarScheduleAt } from './uqbar-schedule.js';
 
 const entityDefaults = {
   authority: 'server',
@@ -71,6 +73,20 @@ const TodoItemCommandRef = entity.ref('TodoItem', {
     list: field.existingRef(entity.ref('TodoList')),
     title: field.nonEmptyString({ trim: true }),
     completed: field.boolean(),
+  },
+});
+
+const createTodoItem = (list: EntityRef<'TodoList'>, title: string): EntityMutationCommand =>
+  mutateEntity(TodoItem).create({ list, title });
+
+// Scheduling is stored alongside each task under the same identifier.
+export const TodoItemSchedule = entity({
+  name: 'TodoItemSchedule',
+  fields: {
+    id: field.id(),
+    dependsOn: field.nullable(field.id()),
+    availableFrom: field.nullable(field.string()),
+    availableUntil: field.nullable(field.string()),
   },
 });
 
@@ -133,7 +149,7 @@ export const TodoList = entity({
   ],
   domainOperationDefaults: entityDefaults,
   uses: { capabilities: todoModelCapabilities },
-  operations: ({ self, commands, commandsFor, operation, ingress }) => {
+  operations: ({ self, commands, commandsFor, operation, ingress, app }) => {
     const SuggestionContext = createRecursiveEntityView(self, 'SuggestionContext', {
       id: true,
       name: true,
@@ -212,6 +228,71 @@ export const TodoList = entity({
     });
 
     return {
+      createWithItems: operation.atomic({
+        description: 'Create a new Todo List with a proposed set of tasks in one transaction.',
+        receiver: { kind: 'entity-type', entity: self },
+        input: graphSchema.object({
+          name: self.fields.name,
+          titles: graphSchema.array(field.nonEmptyString({ trim: true })),
+          scheduleUqbar: graphSchema.optional(field.boolean()),
+        }),
+        output: graphSchema.object({ listId: field.id(), created: graphSchema.number() }),
+        requires: todoAuthenticationMode === 'github' ? [app.require.authenticated()] : [],
+        *run({ name, titles, scheduleUqbar }) {
+          if (titles.length < 1 || titles.length > 10) {
+            return yield* failOperation(
+              'todo_list_size_invalid',
+              'Propose between 1 and 10 tasks for the new list.',
+            );
+          }
+
+          if (
+            scheduleUqbar &&
+            (process.env.TODO_MICELIO_EXPERIMENT !== '1' || titles.length !== 3)
+          ) {
+            return yield* failOperation(
+              'uqbar_schedule_invalid',
+              'The Uqbar schedule requires three demo tasks.',
+            );
+          }
+
+          const runtime =
+            getRequiredDataGraphRuntime<EntityMutationCommandExecutionRuntime<unknown>>();
+          const result = yield* runtime
+            .runEntityMutationCommand(mutateEntity(self).create({ name }))
+            .pipe(Effect.orDie);
+          const id = result.created[0]?.ref?.locator.id;
+          if (typeof id !== 'string') {
+            return yield* failOperation('todo_list_create_failed', 'The list has no identifier.');
+          }
+          const list = createEntityRef(self, { id });
+          const schedule = scheduleUqbar ? uqbarScheduleAt(new Date()) : undefined;
+          let prerequisite: string | null = null;
+          for (const [index, title] of titles.entries()) {
+            const created = yield* runtime
+              .runEntityMutationCommand(createTodoItem(list, title))
+              .pipe(Effect.orDie);
+            if (!schedule) continue;
+            const taskId = created.created[0]?.ref?.locator.id;
+            if (typeof taskId !== 'string') {
+              return yield* failOperation('todo_item_create_failed', 'The task has no identifier.');
+            }
+            const window = index === 0 ? schedule[0] : index === 2 ? schedule[2] : undefined;
+            yield* runtime
+              .runEntityMutationCommand(
+                mutateEntity(TodoItemSchedule).create({
+                  id: taskId,
+                  dependsOn: index === 1 ? prerequisite : null,
+                  availableFrom: window?.availableFrom ?? null,
+                  availableUntil: window?.availableUntil ?? null,
+                }),
+              )
+              .pipe(Effect.orDie);
+            if (index === 0) prerequisite = taskId;
+          }
+          return { listId: id, created: titles.length };
+        },
+      }),
       suggestNextItem: operation.model({
         description:
           'Suggest one useful next item from the selected Todo List and its current items.',
