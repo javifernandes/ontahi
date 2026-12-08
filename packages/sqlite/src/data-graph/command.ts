@@ -2,6 +2,7 @@ import {
   liftEntityReferenceRecord,
   lowerEntityReferenceRecord,
   type GraphCommandSpec,
+  type RelationConstraintRejection,
 } from '@ontahi/core';
 import { createSqlQueryCompiler, type SqlEntityMapping } from '@ontahi/sql';
 
@@ -21,8 +22,11 @@ export class SqliteDataGraphError extends Error {
       | 'invalid_command'
       | 'execution_failed'
       | 'cardinality_mismatch'
-      | 'entity_mutation_condition_not_met',
+      | 'entity_mutation_condition_not_met'
+      | 'relationship_precondition_failed'
+      | 'relation_constraint_rejected',
     readonly cause?: unknown,
+    readonly rejection?: RelationConstraintRejection,
   ) {
     super(message);
     this.name = 'SqliteDataGraphError';

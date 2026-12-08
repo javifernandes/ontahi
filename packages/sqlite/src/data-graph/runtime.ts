@@ -6,6 +6,7 @@ import {
   type DataGraphTransactionCapability,
   type EntityMutationCommandExecutionRuntime,
   type GraphCommandSpec,
+  type RelationshipCommandExecutionRuntime,
 } from '@ontahi/core';
 import { createSqlMappingRegistry, createSqlReadRuntime, type SqlEntityMapping } from '@ontahi/sql';
 import { Cause, Effect, Stream } from 'effect';
@@ -17,9 +18,11 @@ import {
   sqliteParameter,
   type SqliteDataGraphDatabase,
 } from './database.js';
+import { runSqliteRelationshipCommand } from './relationship-command.js';
 
 export type SqliteDataGraphRuntime = DataGraphExecutionRuntime<SqliteDataGraphError> &
-  EntityMutationCommandExecutionRuntime<SqliteDataGraphError>;
+  EntityMutationCommandExecutionRuntime<SqliteDataGraphError> &
+  RelationshipCommandExecutionRuntime<SqliteDataGraphError>;
 export type SqliteTransactionDataGraphRuntime = SqliteDataGraphRuntime &
   DataGraphTransactionCapability<SqliteDataGraphRuntime, SqliteDataGraphError>;
 
@@ -67,19 +70,13 @@ export const createSqliteDataGraphRuntime = ({
       },
       Error: SqliteDataGraphError,
     });
-    const runCommand = <TResult>(command: GraphCommandSpec<any, any, TResult>) =>
+    const runMutation = <TResult>(execute: () => TResult) =>
       Effect.try({
         try: () => {
           ensureActive();
-          const mapping = registry.get(command.root);
-          if (!mapping)
-            throw new SqliteDataGraphError(
-              `Unmapped SQLite Entity ${command.root.name}.`,
-              'invalid_command',
-            );
           database.exec('SAVEPOINT ontahi_graph_command');
           try {
-            const result = runSqliteCommand(database, mapping, command);
+            const result = execute();
             database.exec('RELEASE SAVEPOINT ontahi_graph_command');
             return result;
           } catch (error) {
@@ -94,9 +91,21 @@ export const createSqliteDataGraphRuntime = ({
         },
         catch: fail,
       });
+    const runCommand = <TResult>(command: GraphCommandSpec<any, any, TResult>) =>
+      runMutation(() => {
+        const mapping = registry.get(command.root);
+        if (!mapping)
+          throw new SqliteDataGraphError(
+            `Unmapped SQLite Entity ${command.root.name}.`,
+            'invalid_command',
+          );
+        return runSqliteCommand(database, mapping, command);
+      });
     return {
       ...reads,
       runCommand,
+      runRelationshipCommand: command =>
+        runMutation(() => runSqliteRelationshipCommand(database, mappings, command)),
       runEntityMutationCommand: command =>
         Effect.try({
           try: () => {
@@ -182,6 +191,8 @@ export const createSqliteDataGraphRuntime = ({
         Stream.flatMap(Stream.fromIterable),
       ),
     runCommand: command => transaction(runtime => runtime.runCommand(command)),
+    runRelationshipCommand: command =>
+      transaction(runtime => runtime.runRelationshipCommand(command)),
     runEntityMutationCommand: command =>
       transaction(runtime => runtime.runEntityMutationCommand(command)),
   };

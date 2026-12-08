@@ -68,5 +68,7 @@ numbers, booleans and null. Schemas, indexes and migrations are app-owned.
 Data Graph transactions use `BEGIN IMMEDIATE` and protect operations on the same adapter
 connection. Use a dedicated connection, distinct from Task Storage, even when both use the same
 file. A transaction groups its Data Graph commands and can roll them back together.
-Relation mutation commands, relational membership filters, and cross-adapter atomicity
-are outside the current adapter contract.
+Direct Reference Fields support link and unlink, including conditional assignments, exact deltas,
+participant constraints, and count limits. These commands share the same transaction and command
+savepoints as CRUD. Many-to-many and ordered Relation commands, relational membership filters, and
+cross-adapter atomicity are outside the current adapter contract.
