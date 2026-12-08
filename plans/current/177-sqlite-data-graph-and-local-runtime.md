@@ -59,12 +59,24 @@ owner-plus-position unique constraint, report old and new neighbors, and fail or
 stale positions. The real-file tests exercise a stale move across two connections and verify
 rollback of partial edge and position writes.
 
+## Local composition proof
+
+The package-consumer fixture installs `@ontahi/core`, `@ontahi/sql`, and `@ontahi/sqlite`
+from locally packed artifacts. Four separate processes open the same SQLite file using
+separate Data Graph and Task Storage connections. They seed a Conversation and out-of-order
+Message inserts, recover the ordered history and waiting question, answer on the original run,
+and verify that another response after completion is rejected. An append-only continuation
+marker and the final Message establish that only one continuation ran in this rehearsal.
+
+The proof covers a single active in-process executor and a restart while waiting. Data Graph
+writes and Task Storage checkpoints have separate transaction boundaries.
+
 ## Acceptance
 
 - [ ] Read and command conformance passes using a real SQLite file.
 - [ ] Compositional rollback, Relation mutations, and supported physical value round trips are
       verified, with explicit diagnostics for unsupported cases.
-- [ ] A clean consumer installs the packed artifacts and restarts with both Data Graph and Task
+- [x] A clean consumer installs the packed artifacts and restarts with both Data Graph and Task
       Storage enabled.
 - [ ] The compatibility matrix, examples, and package README describe the verified guarantees.
 - [ ] Changeset and release checks pass separately from the initial Task Storage release.
