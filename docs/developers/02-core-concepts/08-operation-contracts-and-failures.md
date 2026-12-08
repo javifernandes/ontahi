@@ -284,6 +284,26 @@ retried body unless they supply their own idempotency or reconciliation contract
 Operation currently fails closed when invoked inside an existing atomic boundary because Ontahí
 does not yet claim nested savepoint semantics.
 
+### Model-backed operations and context views
+
+Inside an Entity's `operations` callback, `operation.model` reuses the operation's input
+and output schemas when it calls the configured provider. The `context` function can
+read a projection through a top-level `graphSchema.ref` input:
+
+```ts
+context: ({ list }) => list.read(SuggestionContext);
+```
+
+The hydrated input method `read(view)` returns an Effect that yields the projected entity
+or `null` if the reference does not identify a row. It reads through the current operation's
+graph runtime. The portable reference retains its original wire shape. Use a bounded view
+and apply any domain-specific limits before sending its result to the provider.
+
+The optional `validate(output, context, input)` checks the provider result against domain
+rules after schema parsing. For example, Todo rejects a title already present in the list.
+The optional `fallback({ input, context })` runs when the host has no model provider.
+It receives the same assembled context and returns a value satisfying the operation's output.
+
 An Operation may colocate several compatible implementations and select one statically without
 changing its contract or invocation surface:
 

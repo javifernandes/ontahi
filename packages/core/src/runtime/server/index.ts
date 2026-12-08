@@ -278,6 +278,7 @@ export {
   type DomainOperationImplementationDispatch,
   type DomainOperationEnvironmentBinding,
   type DomainOperationImplementations,
+  type HydratedEntityRef,
   type HydratedOperationInput,
   type HydratedSemanticSelection,
   type DomainOperationRun,

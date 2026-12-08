@@ -55,6 +55,7 @@ import {
   TodoListCompleted,
   TodoListCreated,
   TodoListExportReady,
+  todoCommandProvider,
   todoTaskRuntime,
 } from './graph.js';
 import { createTodoDataGraphRuntime } from './storage.js';
@@ -112,7 +113,7 @@ describe('Ontahi todo portability example', () => {
     await closeServer?.();
   });
 
-  const suggestNextItem = () => {
+  const suggestNextItem = (listId = 'list-1') => {
     const exchange = createRuntimeProtocolExchange({
       transport: createFetchRuntimeTransport({ endpoint: `${origin}/runtime` }),
     });
@@ -121,10 +122,21 @@ describe('Ontahi todo portability example', () => {
       body: toOperationProtocolRequest({
         kind: 'invoke',
         operationId: ClientTodoList.domain.suggestNextItem.id,
-        input: { list: createEntityRef(ClientTodoListSchema, { id: 'list-1' }) },
+        input: { list: createEntityRef(ClientTodoListSchema, { id: listId }) },
       }),
     });
   };
+
+  it('rejects a missing list before suggesting a task', async () => {
+    await expect(suggestNextItem('missing-list')).resolves.toMatchObject({
+      kind: 'invocation-result',
+      result: {
+        ok: false,
+        kind: 'failed',
+        failure: { reason: 'todo_list_not_found' },
+      },
+    });
+  });
 
   it.runIf(!process.env.TODO_LLM_MODEL)(
     'invokes the contextual Todo item suggestion through the ordinary Operation surface',
@@ -176,15 +188,26 @@ describe('Ontahi todo portability example', () => {
   it.runIf(process.env.TODO_LLM_MODEL)(
     'evaluates the contextual suggestion against the configured real model provider',
     async () => {
+      getTodoDataset().TodoList = [
+        { id: 'list-1', name: 'Preparar la charla de Uqbar', color: '#f5ddd5' },
+      ];
       getTodoDataset().TodoItem = [
         {
           id: 'todo-1',
           list: 'list-1',
-          title: 'Buy vegetables',
+          title: 'Ensayar el recorrido de Todo',
           completed: false,
+        },
+        {
+          id: 'todo-2',
+          list: 'list-1',
+          title: 'Elegir el ejemplo de apertura',
+          completed: true,
         },
       ];
 
+      if (!todoCommandProvider) throw new Error('Expected a configured provider.');
+      const generate = vi.spyOn(todoCommandProvider, 'generate');
       const response = await suggestNextItem();
 
       expect(response).toMatchObject({
@@ -198,9 +221,20 @@ describe('Ontahi todo portability example', () => {
         },
       });
       expect(response).not.toMatchObject({
-        result: { value: { title: expect.stringMatching(/^buy vegetables$/i) } },
+        result: { value: { title: expect.stringMatching(/^ensayar el recorrido de todo$/i) } },
       });
-      expect(getTodoDataset().TodoItem).toHaveLength(1);
+      expect(JSON.parse(generate.mock.calls[0]![0].context)).toEqual({
+        id: 'list-1',
+        name: 'Preparar la charla de Uqbar',
+        items: [
+          { id: 'todo-1', title: 'Ensayar el recorrido de Todo', completed: false },
+          { id: 'todo-2', title: 'Elegir el ejemplo de apertura', completed: true },
+        ],
+      });
+      expect(JSON.parse(generate.mock.calls[0]![0].prompt)).toEqual({
+        list: createEntityRef(TodoList, { id: 'list-1' }),
+      });
+      expect(getTodoDataset().TodoItem).toHaveLength(2);
     },
     120_000,
   );
