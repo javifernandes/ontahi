@@ -22,6 +22,7 @@ import {
   event,
   failOperation,
   getRequiredDataGraphRuntime,
+  reportOperationError,
   withEffects,
   type ModelProvider,
   type HydratedEntityRef,
@@ -146,12 +147,13 @@ export const TodoList = entity({
     >;
     const suggestNextItemContext = ({ list }: { list: SuggestionListRef }) =>
       list.read(SuggestionContext).pipe(
-        Effect.catchAll(() =>
-          failOperation(
+        Effect.catchAll(error => {
+          reportOperationError(error.logMessage, error.cause);
+          return failOperation(
             'suggestion_context_unavailable',
             'The selected Todo List could not be read.',
-          ),
-        ),
+          );
+        }),
         Effect.filterOrFail(
           context => context !== null,
           () =>

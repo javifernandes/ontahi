@@ -11,6 +11,8 @@ import {
   type EntityRef,
 } from '../../data-graph/index.js';
 
+import { createRecursiveEntityView } from '../../model/query/view.js';
+
 import {
   createDataGraphArchitectureAdapter,
   defineDomainOperation,
@@ -19,6 +21,7 @@ import {
   getCurrentOperationExecutionAttempt,
   getCurrentInvocationContext,
   modelOperation,
+  PersistenceFailedError,
   runServerDomainOperationRaw,
   withInvocationContext,
   type OperationFailure,
@@ -26,6 +29,82 @@ import {
 } from './index.js';
 
 describe('server Domain Operation Ref resolution', () => {
+  it('reads a view by a composite reference locator and preserves storage failures', async () => {
+    const Student = entity('ReadViewStudent', { id: field.id() });
+    const Course = entity('ReadViewCourse', { id: field.id() });
+    const Enrollment = entity('ReadViewEnrollment', {
+      student: field.ref(Student),
+      course: field.ref(Course),
+      note: field.string(),
+    })
+      .locators({ identity: ['student', 'course'] })
+      .identity('identity');
+    const Summary = createRecursiveEntityView(Enrollment, 'Summary', { note: true });
+    const runtime = createInMemoryDataGraphRuntime({
+      dataset: {
+        ReadViewEnrollment: [
+          { student: 'student-1', course: 'course-2', note: 'Other course' },
+          { student: 'student-1', course: 'course-1', note: 'Enrolled' },
+        ],
+      },
+    });
+    const graph = createDataGraphArchitectureAdapter<
+      unknown,
+      unknown,
+      undefined,
+      undefined,
+      typeof runtime
+    >({ createRuntime: () => runtime });
+    const inspect = defineDomainOperationsForEntity(
+      Enrollment,
+      {
+        inspect: defineDomainOperation({
+          input: graphSchema.object({ enrollment: graphSchema.ref(Enrollment) }),
+          concerns: [graph.withRuntime()],
+          run: ({ enrollment }) => Effect.either(enrollment.read(Summary)),
+        }),
+      },
+      { exposure: 'server-only', layer: 'tests.ref-view.read' },
+    ).inspect;
+    const input = {
+      enrollment: createEntityRef(Enrollment, {
+        student: createEntityRef(Student, { id: 'student-1' }),
+        course: createEntityRef(Course, { id: 'course-1' }),
+      }),
+    };
+
+    await expect(runServerDomainOperationRaw(inspect, input)).resolves.toMatchObject({
+      success: true,
+      data: { _tag: 'Right', right: { note: 'Enrolled' } },
+    });
+
+    const cause = new Error('storage unavailable');
+    const get = vi.spyOn(runtime, 'get');
+    get.mockReturnValueOnce(Effect.fail(cause) as never);
+    try {
+      const result = await runServerDomainOperationRaw(inspect, input);
+      expect(result).toMatchObject({
+        success: true,
+        data: { _tag: 'Left', left: { cause } },
+      });
+      if (!result.success || result.data._tag !== 'Left') {
+        throw new Error('Expected the read to fail with a runtime error.');
+      }
+      const error = result.data.left;
+      expect(error).toBeInstanceOf(PersistenceFailedError);
+      expect(error.cause).toBe(cause);
+
+      get.mockReturnValueOnce(Effect.fail(error) as never);
+      const alreadyNormalized = await runServerDomainOperationRaw(inspect, input);
+      if (!alreadyNormalized.success || alreadyNormalized.data._tag !== 'Left') {
+        throw new Error('Expected the read to preserve the runtime error.');
+      }
+      expect(alreadyNormalized.data.left).toBe(error);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it('materializes existing participants through the authorized Data Graph Query runtime', async () => {
     const Book = entity('QueriedExistingOperationBook', {
       id: field.id(),

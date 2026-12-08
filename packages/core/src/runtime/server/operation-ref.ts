@@ -23,8 +23,11 @@ import type { RecursiveEntityViewDefinition } from '../../model/query/view.js';
 import { isPlainObject } from '../../value/object.js';
 
 import { getRequiredDataGraphRuntime } from './data-graph.js';
-import { failOperation } from './failures.js';
-import type { OperationRuntimeError } from './operation/types.js';
+import {
+  createPersistenceFailedError,
+  failOperation,
+  isOperationRuntimeError,
+} from './failures.js';
 
 type DefaultOperationRefResolver = (
   entity: AnyEntityDefinition,
@@ -96,10 +99,19 @@ const bindViewRead = (ref: EntityRef) =>
   Object.defineProperty(ref, 'read', {
     value: <TView extends RecursiveEntityViewDefinition<any, any, any>>(view: TView) =>
       Effect.suspend(() =>
-        getRequiredDataGraphRuntime<DataGraphRuntime<OperationRuntimeError>>().get(
-          Selection.references(view.entity, [ref]).toQuery().as(view),
-          undefined,
-        ),
+        getRequiredDataGraphRuntime<DataGraphRuntime<unknown>>()
+          .get(Selection.references(view.entity, [ref]).toQuery().as(view), undefined)
+          .pipe(
+            Effect.mapError(cause =>
+              isOperationRuntimeError(cause)
+                ? cause
+                : createPersistenceFailedError({
+                    message: 'The referenced entity could not be read.',
+                    logMessage: 'Failed to read a view from an operation reference.',
+                    cause,
+                  }),
+            ),
+          ),
       ),
   });
 

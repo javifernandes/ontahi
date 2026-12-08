@@ -99,7 +99,11 @@ export const applyEntitySelectionExpression = (
   entity: import('../../../model/entity/definition.js').AnyEntityDefinition,
   rows: ReadonlyArray<Record<string, unknown>>,
   expression: SelectionExpression,
-) => applySelectionExpression(rows, lowerEntityReferenceSelection(entity, expression));
+) =>
+  applySelectionExpression(
+    rows,
+    lowerEntityReferenceSelection(entity, lowerSelectionReferences(expression)),
+  );
 
 export const applyPredicates = (
   rows: ReadonlyArray<Record<string, unknown>>,
