@@ -125,6 +125,10 @@ if (observation.status === 'accepted' && observation.snapshot) {
 }
 ```
 
+An observation that leaves both the frontier and the records unchanged reuses the accepted
+snapshot after confirming its storage revision. A frontier-only advance still commits,
+so the next observation starts at the newly accepted position.
+
 This example uses a string frontier. It updates the **source replica incrementally** and derives
 the output from the **whole accepted replica**. The application can introduce incremental
 derivation separately. Atlas already uses the collection runner for GitHub evidence and owns

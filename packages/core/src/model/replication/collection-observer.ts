@@ -104,6 +104,8 @@ export type ReplicatedCollectionStorage<
   load(
     collectionId: string,
   ): Promise<ReplicatedCollectionStoredSnapshot<TRecord, TFrontier> | null>;
+  /** Read the current revision without transferring its snapshot, when available. */
+  loadRevision?(collectionId: string): Promise<string | null>;
   accept(input: {
     collectionId: string;
     expectedRevision: string | null;
@@ -244,6 +246,18 @@ export const createReplicatedCollectionAcceptanceRunner = <
   const collectionId = options.collectionId ?? 'default';
   const storage = resolveReplicatedCollectionStorage(options.activeStorage ?? {}, options.storage);
 
+  const confirmUnchanged = async (
+    observed: ReplicatedCollectionStoredSnapshot<TRecord, TFrontier>,
+  ) => {
+    if (storage.loadRevision && (await storage.loadRevision(collectionId)) === observed.revision) {
+      return observed;
+    }
+    const current = await storage.load(collectionId);
+    return current?.revision === observed.revision
+      ? observed
+      : { status: 'conflict' as const, current };
+  };
+
   const run = async (
     mode: CollectionObservationMode,
   ): Promise<CollectionAcceptanceResult<TRecord, TFrontier, TDiagnostic>> => {
@@ -327,11 +341,17 @@ export const createReplicatedCollectionAcceptanceRunner = <
       };
     }
 
-    const acceptance = await storage.accept({
-      collectionId,
-      expectedRevision: storedBase?.revision ?? null,
-      snapshot: candidateSnapshot,
-    });
+    const unchanged =
+      storedBase &&
+      metrics.changed === 0 &&
+      equalJson(storedBase.snapshot.frontier, candidateSnapshot.frontier);
+    const acceptance = unchanged
+      ? await confirmUnchanged(storedBase)
+      : await storage.accept({
+          collectionId,
+          expectedRevision: storedBase?.revision ?? null,
+          snapshot: candidateSnapshot,
+        });
 
     if ('status' in acceptance) {
       return rejection(
@@ -378,6 +398,7 @@ export const createInMemoryReplicatedCollectionStorage = <
   }
 
   return {
+    loadRevision: async collectionId => snapshots.get(collectionId)?.revision ?? null,
     load: async collectionId => {
       const stored = snapshots.get(collectionId);
       return stored ? cloneJson(stored) : null;
