@@ -220,4 +220,8 @@ if (sqlite && phase) {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+} else {
+  console.log(
+    `SKIP SQLite local restart proof: node:sqlite is unavailable on Node ${process.version}.`,
+  );
 }
