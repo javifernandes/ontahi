@@ -216,4 +216,9 @@ In the integration fixture, one book has two published Spanish blocks. Editing o
 schedules only that block. The previous publication stays readable while the response is
 paused. A second edit publishes through a fresh attempt, and release of the older response
 cannot replace that publication. The neighboring block retains its original translation row.
-This validates the storage boundary that a BookOps derived variant can call.
+The normal BookOps translate runner now uses the published derived-variant API for its
+freshness reads and refreshes. Its derivation Operation reuses BookOps field translation,
+and its publication adapter delegates to the Supabase RPC. BookOps owns scope, locale,
+progress reporting, and the reader's persisted translation shape.
+
+Implementation and local Supabase race test: [BookOps #545](https://github.com/javifernandes/bookops/pull/545).
