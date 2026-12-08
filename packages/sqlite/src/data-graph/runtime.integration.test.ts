@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { field, mutateEntity, query, type GraphCommandSpec } from '@ontahi/core';
+import { createEntityRef, field, mutateEntity, query, type GraphCommandSpec } from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
 import { ontahi } from '@ontahi/core/runtime/server';
 import { Deferred, Effect, Fiber } from 'effect';
@@ -60,6 +60,79 @@ const insert = (id: string, slug = id): GraphCommandSpec => ({
 const byId = (id: string) => query(Book).where(row => row.id.eq(id));
 
 describe.skipIf(!sqlite)('SQLite Data Graph storage', () => {
+  it('distinguishes JSON strings and numbers in reads, reflection and mutation guards', async () => {
+    const fixture = await databaseFixture();
+    const Item = entity({
+      name: 'Item',
+      fields: { id: field.id(), label: field.string(), metadata: field.json<string | number>() },
+    });
+    try {
+      fixture.database.exec('CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT, metadata TEXT)');
+      const storage = createSqliteDataGraphStorage({ database: fixture.database });
+      const app = ontahi({ storage, entities: [Item] });
+      const runtime = storage.createRuntime();
+      const records = [
+        { id: 'number', label: '1', metadata: 1 },
+        { id: 'string', label: '1', metadata: '1' },
+      ];
+      for (const record of records) {
+        await Effect.runPromise(
+          runtime.runEntityMutationCommand(mutateEntity(Item).create(record)),
+        );
+      }
+
+      for (const record of records) {
+        await expect(
+          app.graph.read(query(Item).where(row => row.metadata.eq(record.metadata))),
+        ).resolves.toEqual([record]);
+        await expect(
+          app.graph.read(query(Item).where(row => row.metadata.in([record.metadata]))),
+        ).resolves.toEqual([record]);
+        await expect(
+          storage.readEntityData({
+            entityName: 'Item',
+            filters: [{ field: 'metadata', operator: 'in', values: [record.metadata] }],
+          }),
+        ).resolves.toMatchObject({ rows: [record], totalCount: 1 });
+      }
+      await expect(
+        storage.readEntityData({
+          entityName: 'Item',
+          filters: [{ field: 'metadata', operator: 'equals', value: '1' }],
+        }),
+      ).resolves.toMatchObject({ rows: [records[1]], totalCount: 1 });
+      await expect(
+        app.graph.read(query(Item).where(row => row.label.eq('1'))),
+      ).resolves.toHaveLength(2);
+
+      const update = (id: string, metadata: string | number) =>
+        runtime.runEntityMutationCommand(
+          mutateEntity(Item).update(
+            createEntityRef(Item, { id }),
+            { label: 'updated' },
+            { if: { metadata } },
+          ),
+        );
+      for (const record of records) {
+        const mismatch = typeof record.metadata === 'string' ? 1 : '1';
+        await expect(
+          Effect.runPromise(Effect.either(update(record.id, mismatch))),
+        ).resolves.toMatchObject({
+          _tag: 'Left',
+          left: { reason: 'entity_mutation_condition_not_met' },
+        });
+        await expect(
+          app.graph.read(query(Item).where(row => row.id.eq(record.id))),
+        ).resolves.toEqual([record]);
+        await expect(Effect.runPromise(update(record.id, record.metadata))).resolves.toMatchObject({
+          updated: [{ values: { label: 'updated' } }],
+        });
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('rolls back the first command when the second command fails', async () => {
     const fixture = await databaseFixture();
     try {

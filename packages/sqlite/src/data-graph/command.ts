@@ -6,6 +6,7 @@ import {
 import { createSqlQueryCompiler, type SqlEntityMapping } from '@ontahi/sql';
 
 import {
+  encodeSqliteFieldValue,
   normalizeSqliteRow,
   sqliteDialect,
   sqliteParameter,
@@ -70,13 +71,7 @@ export const runSqliteCommand = <TResult>(
       throw invalid('SQLite command requires a single record payload.');
     const row = lowerEntityReferenceRecord(root, command.payload);
     return Object.entries(row).map(
-      ([field, value]) =>
-        [
-          column(field),
-          root.fields[field]?.fieldType === 'json' && value !== null
-            ? JSON.stringify(value)
-            : value,
-        ] as const,
+      ([field, value]) => [column(field), encodeSqliteFieldValue(root, field, value)] as const,
     );
   };
   let statement: string;

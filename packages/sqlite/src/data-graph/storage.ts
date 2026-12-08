@@ -16,6 +16,7 @@ import {
 import { Effect } from 'effect';
 
 import {
+  encodeSqliteFieldValue,
   normalizeSqliteRow,
   sqliteDialect,
   sqliteParameter,
@@ -70,7 +71,7 @@ const reflect = (
     } else if (filter.operator === 'in') {
       const members = filter.values ?? [];
       filters.push(members.length ? `${sql} IN (${members.map(() => '?').join(', ')})` : '0');
-      values.push(...members);
+      values.push(...members.map(value => encodeSqliteFieldValue(entity, filter.field, value)));
     } else {
       const raw = filter.value?.trim();
       if (!raw) continue;
@@ -89,7 +90,7 @@ const reflect = (
         filters.push('0');
       } else {
         filters.push(`${sql} = ?`);
-        values.push(value);
+        values.push(encodeSqliteFieldValue(entity, filter.field, value));
       }
     }
   }

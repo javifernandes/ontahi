@@ -10,9 +10,16 @@ export type SqliteDataGraphDatabase = {
   };
 };
 
+export const encodeSqliteFieldValue = (
+  entity: AnyEntityDefinition,
+  field: string,
+  value: unknown,
+) => (entity.fields[field]?.fieldType === 'json' && value !== null ? JSON.stringify(value) : value);
+
 export const sqliteDialect: SqlDialect = {
   quoteIdentifier: identifier => `"${identifier.replaceAll('"', '""')}"`,
   placeholder: () => '?',
+  encodeSelectionValue: encodeSqliteFieldValue,
   countExpression: 'COUNT(*)',
   order: (expression, direction, nulls) =>
     `${expression} ${direction.toUpperCase()} NULLS ${nulls.toUpperCase()}`,
