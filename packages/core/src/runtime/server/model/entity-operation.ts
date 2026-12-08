@@ -11,6 +11,7 @@ import type { JsonValue } from '../../../value/json.js';
 import type {
   DefineDomainOperation,
   DomainOperationDeclaration,
+  DomainOperationRun,
   HydratedOperationInput,
 } from '../domain-operations.js';
 import { createOperationFailure } from '../failures.js';
@@ -56,7 +57,7 @@ export const createEntityOperationAuthor = (
   provider: ModelProvider | undefined,
 ) => {
   // The declaration key becomes known only after the entity's operations callback returns.
-  const binders = new Map<object, (id: string) => void>();
+  const binders = new WeakMap<object, (id: string) => DomainOperationRun<any, any, any>>();
   const model = <
     TFields extends GraphSchemaFields,
     TOutput extends GraphSchemaDefinition,
@@ -76,15 +77,16 @@ export const createEntityOperationAuthor = (
     type Result = InferGraphSchemaValue<TOutput>;
     type Failure = TFailure | ModelOperationExecutionFailure | ModelProviderUnavailable;
     const inputSchema = graphSchema.object(input);
-    let run: (input: HydratedInput) => Effect.Effect<Result, Failure>;
     const declaration = define<Input, Result, Failure, never, TOutput>({
       ...metadata,
       input: inputSchema,
       output,
-      run: input => run(input),
+      run: () => {
+        throw new Error('Model operation must be bound to an entity before execution.');
+      },
     });
     binders.set(declaration, id => {
-      run = provider
+      const run: (input: HydratedInput) => Effect.Effect<Result, Failure> = provider
         ? modelOperation<HydratedInput, TOutput, TContext, TFailure, TFailure, Result>({
             provider,
             operation: { id, description: metadata.description, input: inputSchema, output },
@@ -101,6 +103,7 @@ export const createEntityOperationAuthor = (
                   `No model provider configured for ${id}.`,
                 ),
               );
+      return run;
     });
     return declaration;
   };
@@ -110,6 +113,9 @@ export const createEntityOperationAuthor = (
       get: (target, property, receiver) =>
         property === 'model' ? model : Reflect.get(target, property, receiver),
     }) as DefineDomainOperation & { model: typeof model },
-    bind: (name: string, declaration: object) => binders.get(declaration)?.(name),
+    bind: <TDeclaration extends object>(id: string, declaration: TDeclaration): TDeclaration => {
+      const bind = binders.get(declaration);
+      return bind ? { ...declaration, run: bind(id) } : declaration;
+    },
   };
 };

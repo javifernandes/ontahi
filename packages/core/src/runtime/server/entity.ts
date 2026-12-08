@@ -1274,7 +1274,7 @@ const defineOntahiEntity = <
             model?: { provider?: ModelProvider };
           };
           const author = createEntityOperationAuthor(app.operation.define, runtime.model?.provider);
-          declarations = config.operations({
+          const authored = config.operations({
             self: schema,
             commands,
             operation: author.operation,
@@ -1285,9 +1285,12 @@ const defineOntahiEntity = <
             values,
             operations,
           });
-          for (const [name, declaration] of Object.entries(declarations)) {
-            author.bind(`${schema.name}.${name}`, declaration);
-          }
+          declarations = Object.fromEntries(
+            Object.entries(authored).map(([name, declaration]) => [
+              name,
+              author.bind(`${schema.name}.${name}`, declaration),
+            ]),
+          ) as TOperations;
         }
         const graphOperations = Object.fromEntries(
           Object.entries(declarations).filter(
