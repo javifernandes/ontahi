@@ -10,16 +10,16 @@ import {
   createEntityRef,
   entity,
   field,
+  graphSchema,
   mapEntity,
   mapRelation,
   mutateEntity,
   query,
 } from '@ontahi/core';
+import { assistant } from '@ontahi/core/runtime/server';
 import {
   createInProcessTaskRuntime,
   defineTask,
-  defineTaskExecution,
-  defineTaskExecutionStep,
   getTaskSnapshot,
   respondToTaskInteraction,
   startTask,
@@ -99,31 +99,55 @@ const runPhase = async (phase, directory) => {
         position,
         text,
       });
+    const question = assistant.input({
+      name: 'ask_name',
+      description: 'Ask a participant for the class name.',
+      arguments: graphSchema.object({ question: graphSchema.nonEmptyString() }),
+      prompt: ({ question }) => question,
+    });
     const task = defineTask({
       id: ref.taskId,
-      execution: defineTaskExecution({
-        initial: () => ({ step: 'ask' }),
-        steps: {
-          ask: defineTaskExecutionStep({
-            run: ({ state, response }) => {
-              if (response && 'value' in response) {
-                assert.equal(response.value, answer);
-                return Effect.gen(function* () {
-                  yield* Effect.promise(() =>
-                    appendFile(join(directory, 'completions.txt'), `${answer}\n`),
-                  );
-                  yield* graph.runEntityMutationCommand(addMessage(3, answer));
-                  return { kind: 'complete', result: answer };
-                });
-              }
-              return Effect.succeed({
-                kind: 'interaction',
-                state,
-                interaction: { id: 'name', kind: 'input', prompt, input: { type: 'string' } },
-              });
-            },
+      execution: assistant.turn({
+        input: question,
+        start: ({ context }) =>
+          Effect.gen(function* () {
+            assert.equal(context.runId, ref.runId);
+            yield* Effect.promise(() =>
+              appendFile(join(directory, 'engine-starts.txt'), 'start\n'),
+            );
+            yield* context.progress({
+              phase: 'responding',
+              message: 'Starting the controlled turn',
+            });
+            return {
+              kind: 'input',
+              request: {
+                kind: 'tool',
+                id: 'name',
+                replyTo: 'controlled-engine-call',
+                name: question.tool.name,
+                arguments: { question: prompt },
+              },
+            };
           }),
-        },
+        resume: ({ reply, context }) =>
+          Effect.gen(function* () {
+            assert.equal(context.runId, ref.runId);
+            assert.deepEqual(reply, {
+              interactionId: 'name',
+              replyTo: 'controlled-engine-call',
+              value: answer,
+            });
+            yield* Effect.promise(() =>
+              appendFile(join(directory, 'completions.txt'), `${reply.value}\n`),
+            );
+            yield* graph.runEntityMutationCommand(addMessage(3, reply.value));
+            yield* context.progress({
+              phase: 'finished',
+              message: 'Delivered to the original engine call',
+            });
+            return { kind: 'complete', result: reply.value };
+          }),
       }),
       run: () => Effect.dieMessage('Expected checkpointed execution'),
     });
@@ -185,7 +209,28 @@ const runPhase = async (phase, directory) => {
       assert.equal(pending.interaction?.id, 'name');
       assert.equal(pending.interaction?.prompt, prompt);
     } else if (phase === 'answer') {
-      await respond();
+      await assert.rejects(
+        run(
+          respondToTaskInteraction(
+            runtime,
+            ref,
+            { interactionId: 'name', value: answer },
+            { actor: { kind: 'user', id: 'other' } },
+          ),
+        ),
+      );
+      await assert.rejects(
+        run(
+          respondToTaskInteraction(
+            runtime,
+            ref,
+            { interactionId: 'stale', value: answer },
+            { actor },
+          ),
+        ),
+      );
+      const responses = await Promise.allSettled([respond(), respond()]);
+      assert.ok(responses.some(response => response.status === 'fulfilled'));
       await waitFor('completed');
       assert.equal((await snapshot()).result, answer);
     } else {
@@ -215,6 +260,7 @@ if (sqlite && phase) {
     await child('inspect');
     await child('answer');
     await child('verify');
+    assert.equal(await readFile(join(root, 'engine-starts.txt'), 'utf8'), 'start\n');
     assert.equal(await readFile(join(root, 'completions.txt'), 'utf8'), `${answer}\n`);
     console.log('SQLite restart verified ordered messages, a waiting task, and one continuation.');
   } finally {

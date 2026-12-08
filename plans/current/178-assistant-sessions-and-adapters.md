@@ -1,6 +1,6 @@
 # 178. Assistant Sessions and Adapters
 
-Status: research
+Status: current
 
 Canonical ID: `ontahi://plans/178-assistant-sessions-and-adapters`
 
@@ -11,8 +11,8 @@ Shapes: [Model-Backed Operation Execution](../../atlas/items/model/model-backed-
 
 Related plans:
 
-1. [125. Ontahi AI Operations](125-ontahi-ai-operations.md)
-2. [154. Semantic Program Kernel and Distributed Evaluation](154-semantic-program-kernel-and-distributed-evaluation.md#participants-sessions-and-program-runs)
+1. [125. Ontahi AI Operations](../research/125-ontahi-ai-operations.md)
+2. [154. Semantic Program Kernel and Distributed Evaluation](../research/154-semantic-program-kernel-and-distributed-evaluation.md#participants-sessions-and-program-runs)
 3. [153c. Operation Interactions and Resumption](../done/153c-operation-interactions-and-resumption.md)
 4. [153d. LangGraph Task Runtime Comparison](../done/153d-langgraph-task-runtime-comparison.md)
 5. [163. Operation Implementation Bindings and Variants](../current/163-operation-implementation-bindings-and-variants.md)
@@ -29,8 +29,8 @@ artifacts. In Wollok.ia, the selected engine reads and edits the exercise reposi
 workspace tools. Application tool grants are optional. Wollok.ia is the first consumer and should be able to
 offer different engine and model configurations, including a student's own connection.
 
-The proposal is open for design review. The first implementation plan should follow the scope and
-verification gates below once the public API and recovery semantics are agreed.
+The first runtime slice is underway. The fuller engine and conversation model remains subject
+to the verification gates below.
 
 ## Research and evidence
 
@@ -339,8 +339,9 @@ separate choice from recording the committed history.
 | Engine or host loop | Provider transcript, original prompt or tool call, and private checkpoint where supported.                             |
 
 Ontahí's packed SQLite proof demonstrates the two stores together in one file using separate
-connections. Wollok.ia still uses its JSON state and engine transcript for parts of the
-experience. Migration remains a separate step. Reconcile the conversation's active run pointer
+connections. Wollok.ia now persists its app-owned Conversations, Messages and diffs in the
+SQLite Data Graph. Adopting the future built-in Entities remains a separate step. Reconcile
+the conversation's active run pointer
 against Task Storage on reopen, and use idempotent message identities across the two stores'
 independent commits. At reply claim, retain the answer and a visible Message write intent with
 its stable ID and position in Task Storage until the Data Graph commit is acknowledged. On
@@ -462,6 +463,23 @@ The local Wollok.ia seam uses snapshots and streams to exercise these boundaries
 `AsyncIterable` contract above is the proposed Ontahí surface. Generalize the event mapping after
 capturing equivalent conformance tests for provider-owned requests and checkpointed interrupts.
 
+## First runtime slice
+
+The server runtime exposes `assistant.input` for one app-declared open-text Interaction and
+`assistant.turn` as an explicit Task execution. The host supplies start and resume callbacks.
+Both return an input request or a completed result. The execution validates projected tool
+arguments, persists the public question ID and private reply locator, and maps the existing
+Task reply to the resume callback. Progress and resource evidence still go through the
+durable Operation context. The helper makes no external model call. Provider instrumentation
+stays at the execution owner and the existing durable runtime covers the turn lifecycle.
+
+The packed SQLite fixture uses a controlled engine. It exits the process while the question
+is waiting, reopens the same run, rejects unauthorized and stale replies, and checks one
+engine start and one reply delivery after retrying the response. Wollok.ia's OpenCode proof
+reuses the existing app-owned Conversation and Message Entities, workspace snapshots, and diff.
+The fuller engine lifecycle API and cross-store Message replay remain design follow-ups.
+An engine must reconcile uncertain delivery after a crash during its resume callback.
+
 ## Execution slices and acceptance
 
 1. Review the proposed Assistant definition, interaction declaration and adapter contract.
@@ -502,7 +520,7 @@ capturing equivalent conformance tests for provider-owned requests and checkpoin
       client protocol, prompt, or evidence.
 - [ ] With SQLite Data Graph, reopen persistent Conversation and ordered Messages through the
       usual Entity APIs, with no Assistant-specific storage adapter. Reconcile the saved run association
-      against Task Storage. Demonstrate migration of the local JSON state that the app still needs.
+      against Task Storage. Demonstrate adoption of the built-in Entities on a clean SQLite store.
 - [ ] Context and provider limits can be absent. Their availability does not affect sending,
       observing or answering an Interaction.
 
@@ -520,6 +538,5 @@ capturing equivalent conformance tests for provider-owned requests and checkpoin
 - Which ACP event and effect mappings are reusable across compatible engines, and which require
   explicit per-engine capabilities or a model-facing MCP tool?
 
-Move the plan to `next` after the design choices are agreed. Keep this matrix as the research
-baseline, add links to reproducible consumer conformance when available, and record any new public
-semantics in Atlas after the proof.
+Keep this matrix as the research baseline. Add links to reproducible consumer conformance when
+available, and record implemented public semantics in Atlas after the proof.

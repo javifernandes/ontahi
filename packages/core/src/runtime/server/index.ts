@@ -1,3 +1,11 @@
+export {
+  assistant,
+  type AssistantInputDefinition,
+  type AssistantInputRequest,
+  type AssistantInputTool,
+  type AssistantReply,
+  type AssistantTurnOutcome,
+} from './assistant/index.js';
 export { applyLayerConcerns, combineConcerns } from './concerns.js';
 export {
   createArchitectureAppFacade,

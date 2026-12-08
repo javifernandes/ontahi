@@ -208,6 +208,44 @@ checkpoints. While a run is waiting, a provider may still owe usage for the call
 interaction. Include that call once its usage arrives. Durable progress accepts summary evidence;
 keep per-attempt debug details at the execution boundary.
 
+## Run an Assistant turn with an open question
+
+Use `assistant.input` and `assistant.turn` from `@ontahi/core/runtime/server` inside
+an explicit durable execution. The application declares the model-facing name, description,
+argument schema and prompt mapping. The engine can return a projected tool request with
+arguments or a native request with an already normalized open-text prompt.
+
+```ts
+import { graphSchema } from '@ontahi/core';
+import { assistant } from '@ontahi/core/runtime/server';
+
+const question = assistant.input({
+  name: 'ask_name',
+  description: 'Ask the participant for a name.',
+  arguments: graphSchema.object({ question: graphSchema.nonEmptyString() }),
+  prompt: ({ question }) => question,
+});
+
+const execution = assistant.turn({
+  input: question,
+  start: ({ input, context }) => engine.start(input, question.tool, context),
+  resume: ({ reply, context }) => engine.resume(reply, context),
+});
+```
+
+Set `durable.execution` to `execution`. The application-supplied engine functions return an
+Effect with a completed result or `{ kind: 'input', request }`. Use a stable `request.id` as
+the public Interaction ID, unique within the run. Set `request.replyTo` if the engine uses a separate private
+request identifier. The Task checkpoint persists both before the Interaction becomes visible.
+The runtime validates and claims the input reply and invokes `resume` under the same run.
+An optional `validateReply` further narrows what the adapter receives.
+
+The application still owns session recovery, workspace effects, and visible history.
+Use stable engine correlation and make delivery replay-safe when a crash can occur during the
+adapter call. The SQLite proof restarts while the question is waiting and verifies one engine
+start and one continuation. This API uses the existing explicit execution progress and
+resource-evidence boundaries. Instrument external model calls in the engine that executes them.
+
 ## Configure the execution runtime
 
 Choose an executor, a Task Storage implementation, and, for Event waits, a durable Event
