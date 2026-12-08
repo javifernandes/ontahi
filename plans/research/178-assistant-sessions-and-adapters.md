@@ -189,10 +189,12 @@ flowchart TD
   Start["Load public run and adapter recovery locator"]
   Alive{"Can the adapter attach to the original live turn?"}
   Checkpoint{"Can the adapter reopen the same pending interaction from durable state?"}
-  Attach["Attach to the original prompt and verify interaction correlation"]
+  Attach["Attach to the original prompt and recover its reply state"]
   Restore["Restore checkpoint and correlate the pending interaction"]
   Finish["Close the public wait as interrupted and retain recoverable history"]
-  Reply["Resume a pending wait or reconcile delivery of the claimed reply"]
+  Reply{"Is reply delivery acknowledged?"}
+  Observe["Observe the same turn without resending"]
+  Wait["Keep waiting or reconcile an unacknowledged claim"]
   Inspect["Inspect workspace and retained evidence before offering a new turn"]
   Start --> Alive
   Alive -->|Yes| Attach --> Reply
@@ -340,7 +342,11 @@ Ontahí's packed SQLite proof demonstrates the two stores together in one file u
 connections. Wollok.ia still uses its JSON state and engine transcript for parts of the
 experience. Migration remains a separate step. Reconcile the conversation's active run pointer
 against Task Storage on reopen, and use idempotent message identities across the two stores'
-independent commits.
+independent commits. At reply claim, retain the answer and a visible Message write intent with
+its stable ID and position in Task Storage until the Data Graph commit is acknowledged. On
+reopen, upsert that Message from the intent and acknowledge the projection after commit. This
+can recover a missing row and safely repeat a successful write whose acknowledgement was lost.
+Replay the projection without executing or resending the adapter reply.
 
 ### Contract implemented by an adapter
 
@@ -357,7 +363,8 @@ type ProjectedInput = {
 };
 
 type AssistantTurnEvent =
-  | { kind: 'text'; messageId: string; delta: string }
+  | { kind: 'text'; messageId: string; offset: number; delta: string }
+  | { kind: 'text-snapshot'; messageId: string; text: string }
   | { kind: 'usage'; attemptId: string; usage: ModelResourceUsage }
   | {
       kind: 'input-request';
@@ -406,7 +413,9 @@ type AssistantEngine = {
     session: JsonValue;
     run: TaskRunIdentity;
     recovery: JsonValue;
-    pending?: { interactionId: string; replyTo: JsonValue };
+    reply?:
+      | { status: 'waiting' | 'claimed'; interactionId: string; replyTo: JsonValue }
+      | { status: 'accepted'; interactionId: string };
     signal: AbortSignal;
   }): Promise<
     | { kind: 'attached' | 'restored'; turn: AssistantEngineTurn }
@@ -425,11 +434,22 @@ interruption and effect uncertainty. Persist the turn locator and the input requ
 `replyTo` with the public Interaction checkpoint before exposing the wait. Ontahí assigns the
 public Interaction ID, reauthorizes the answer, validates it against `reply`, and atomically
 claims it. The adapter receives only the claimed answer and its private delivery locator.
-`recover` locates the same turn and verifies its outstanding request. The runtime uses the
-persisted claim to decide whether delivery is required. An adapter must surface uncertainty when
-it cannot establish what happened to an earlier delivery. Recurring text and usage from
-reattachment need stable correlation to avoid replaying visible updates or incrementing token
-totals twice. Cancellation is advertised only where the adapter can service it. Context occupancy
+`recover` locates the original turn. For a waiting or unacknowledged claim, it reconciles the
+private Interaction locator. After an acknowledged reply, the original request can already be
+closed. A successful reattachment continues observing the original run without calling
+`respond` again. Failed reattachment marks the run interrupted and retains history and effect
+evidence. Record reply acceptance durably as soon as the engine acknowledges it. A restart in
+the gap between engine acknowledgement and the durable record requires reconciliation. Report
+uncertainty when the adapter cannot establish what happened, without retrying the delivery
+automatically.
+
+Text offsets count UTF-16 code units from the start of a message. Preserve offsets across
+reattachment using a provider cursor or recoverable adapter state. Apply a delta only at the
+next expected offset. Ignore a replay of an already accepted range and reconcile any gap or
+conflict from a full snapshot. An adapter unable to recover its offsets emits `text-snapshot`
+instead of inventing a cursor. History alone cannot establish live progress. Deduplicate usage
+by stable run and attempt identity so reattachment cannot increment totals twice.
+Cancellation is advertised only where the adapter can service it. Context occupancy
 and provider quota reads stay outside the required turn contract.
 
 | Adapter                 | Opening and streaming                                                                                 | Asking and responding                                                                                                                                              | Recovery                                                                                                                                   |
@@ -453,7 +473,12 @@ capturing equivalent conformance tests for provider-owned requests and checkpoin
 4. Prove recovery and failure outcomes, including retained engine effects, and test concurrent
    reply claims and uncertain delivery separately. Reuse plan 170's projection boundary as its
    grant capabilities become available.
-5. Migrate the local Wollok.ia history and run association to the built-in Entities, preserving
+5. Verify shared runtime telemetry at the execution owner. Reuse the durable turn span for
+   the parent and use the provider-neutral telemetry adapter for host-owned external model calls.
+   When the private engine owns inference, trace the adapter invocation and keep provider-reported
+   usage as resource evidence. Assert span parentage and success, failure and interruption
+   outcomes, without exporting prompts, replies or credentials.
+6. Migrate the local Wollok.ia history and run association to the built-in Entities, preserving
    the visible transcript and app-owned diff/tests. Update Atlas and the compatibility matrix
    once the contracts have executable evidence.
 
@@ -464,6 +489,13 @@ capturing equivalent conformance tests for provider-owned requests and checkpoin
 - [ ] Browser reconnect and host restart with a still-running engine can reattach where supported.
 - [ ] A full engine restart either restores the original pending interaction or surfaces interruption
       without silently resending the turn. Run one recovery proof of each outcome.
+- [ ] Restart after durable reply acknowledgement while the engine is working. Reattach without
+      resending, or finish as interrupted when reattachment fails.
+- [ ] Crash after reply claim before its Message commit, and again after the commit before
+      acknowledgement. Replay the intent to recover exactly one visible reply without delivery.
+- [ ] Reattach after repeated equal text fragments. Distinguish the new fragment at a new offset
+      from a replay of a previous offset, and recover gaps from a full snapshot.
+- [ ] Verify external execution span parentage and terminal outcomes through shared telemetry.
 - [ ] Duplicate, concurrent, unauthorized and stale replies have executable conformance cases.
       Recovery never claims an unverified workspace edit was rolled back.
 - [ ] Each adapter proves its actual tool authority boundary. No app credential appears in the
