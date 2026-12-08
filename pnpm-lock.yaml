@@ -859,7 +859,7 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: ^3.21.0
+        specifier: 3.21.0
         version: 3.21.0
     devDependencies:
       '@types/node':
