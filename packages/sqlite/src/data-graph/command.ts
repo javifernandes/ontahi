@@ -24,7 +24,8 @@ export class SqliteDataGraphError extends Error {
       | 'cardinality_mismatch'
       | 'entity_mutation_condition_not_met'
       | 'relationship_precondition_failed'
-      | 'relation_constraint_rejected',
+      | 'relation_constraint_rejected'
+      | 'ordered_relationship_rejected',
     readonly cause?: unknown,
     readonly rejection?: RelationConstraintRejection,
   ) {

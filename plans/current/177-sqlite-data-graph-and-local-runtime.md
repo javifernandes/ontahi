@@ -42,7 +42,7 @@ SQL mappings, query compiler, and read runtime. SQLite owns parameter and row co
 file for reads, nested projections, exact-row CRUD, and rollback. Upsert, relationship commands,
 and full local Data Graph and Task composition stay in the later slices above.
 
-## Upsert and direct Relation mutation slice
+## Upsert and Relation mutation slice
 
 SQLite now uses explicit conflict targets for merge and ignore, including batched upserts. The
 shared SQL runtime conformance runs these cases on a real SQLite file. A separate integration case
@@ -51,8 +51,13 @@ transaction catches the failure.
 
 Direct Reference Fields support link and unlink with exact deltas, conditional assignment, and
 participant and count constraints. Real-file tests exercise replacement, stale assignments,
-idempotent clearing, and rollback inside a larger transaction. Many-to-many and ordered Relation
-commands remain open.
+idempotent clearing, and rollback inside a larger transaction.
+
+Many-to-many commands validate explicit endpoints and participant constraints, apply link or
+unlink to the selected pairs, and return exact edge deltas. Ordered moves preserve an
+owner-plus-position unique constraint, report old and new neighbors, and fail or skip on
+stale positions. The real-file tests exercise a stale move across two connections and verify
+rollback of partial edge and position writes.
 
 ## Acceptance
 

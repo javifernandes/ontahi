@@ -70,5 +70,15 @@ connection. Use a dedicated connection, distinct from Task Storage, even when bo
 file. A transaction groups its Data Graph commands and can roll them back together.
 Direct Reference Fields support link and unlink, including conditional assignments, exact deltas,
 participant constraints, and count limits. These commands share the same transaction and command
-savepoints as CRUD. Many-to-many and ordered Relation commands, relational membership filters, and
-cross-adapter atomicity are outside the current adapter contract.
+savepoints as CRUD.
+
+Many-to-many Relations use a mapped join table with a unique constraint on the endpoint pair
+and single-field endpoint identities. Link checks participant constraints, and both link and
+unlink return only changed edges. Every explicit endpoint Ref must resolve to exactly one row.
+
+Ordered Relations require a mapped position column and a required inverse Reference Field.
+Positions must be distinct integers within each owner, with room for temporary positive
+positions during renumbering. Use an owner-plus-position unique constraint for that invariant.
+A move returns previous and new neighbors and can fail or skip on a stale positional precondition.
+Related membership predicates and cross-adapter atomicity remain outside the current adapter
+contract.

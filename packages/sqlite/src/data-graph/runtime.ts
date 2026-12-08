@@ -7,6 +7,8 @@ import {
   type EntityMutationCommandExecutionRuntime,
   type GraphCommandSpec,
   type RelationshipCommandExecutionRuntime,
+  type ManyToManyRelationshipCommandExecutionRuntime,
+  type OrderedRelationshipCommandExecutionRuntime,
 } from '@ontahi/core';
 import { createSqlMappingRegistry, createSqlReadRuntime, type SqlEntityMapping } from '@ontahi/sql';
 import { Cause, Effect, Stream } from 'effect';
@@ -18,11 +20,15 @@ import {
   sqliteParameter,
   type SqliteDataGraphDatabase,
 } from './database.js';
+import { runSqliteManyToManyCommand } from './many-to-many-command.js';
+import { runSqliteOrderedRelationshipCommand } from './ordered-relationship-command.js';
 import { runSqliteRelationshipCommand } from './relationship-command.js';
 
 export type SqliteDataGraphRuntime = DataGraphExecutionRuntime<SqliteDataGraphError> &
   EntityMutationCommandExecutionRuntime<SqliteDataGraphError> &
-  RelationshipCommandExecutionRuntime<SqliteDataGraphError>;
+  RelationshipCommandExecutionRuntime<SqliteDataGraphError> &
+  ManyToManyRelationshipCommandExecutionRuntime<SqliteDataGraphError> &
+  OrderedRelationshipCommandExecutionRuntime<SqliteDataGraphError>;
 export type SqliteTransactionDataGraphRuntime = SqliteDataGraphRuntime &
   DataGraphTransactionCapability<SqliteDataGraphRuntime, SqliteDataGraphError>;
 
@@ -106,6 +112,10 @@ export const createSqliteDataGraphRuntime = ({
       runCommand,
       runRelationshipCommand: command =>
         runMutation(() => runSqliteRelationshipCommand(database, mappings, command)),
+      runManyToManyRelationshipCommand: command =>
+        runMutation(() => runSqliteManyToManyCommand(database, mappings, command)),
+      runOrderedRelationshipCommand: command =>
+        runMutation(() => runSqliteOrderedRelationshipCommand(database, mappings, command)),
       runEntityMutationCommand: command =>
         Effect.try({
           try: () => {
@@ -193,6 +203,10 @@ export const createSqliteDataGraphRuntime = ({
     runCommand: command => transaction(runtime => runtime.runCommand(command)),
     runRelationshipCommand: command =>
       transaction(runtime => runtime.runRelationshipCommand(command)),
+    runManyToManyRelationshipCommand: command =>
+      transaction(runtime => runtime.runManyToManyRelationshipCommand(command)),
+    runOrderedRelationshipCommand: command =>
+      transaction(runtime => runtime.runOrderedRelationshipCommand(command)),
     runEntityMutationCommand: command =>
       transaction(runtime => runtime.runEntityMutationCommand(command)),
   };

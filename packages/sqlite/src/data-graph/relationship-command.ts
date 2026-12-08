@@ -14,38 +14,24 @@ import {
   type RelationshipCommandResult,
   type SelectionExpression,
 } from '@ontahi/core';
-import { createSqlQueryCompiler, type SqlEntityMapping } from '@ontahi/sql';
+import type { SqlEntityMapping } from '@ontahi/sql';
 
 import { runSqliteCommand, SqliteDataGraphError } from './command.js';
 import { sqliteDialect, sqliteParameter, type SqliteDataGraphDatabase } from './database.js';
+import { selectRelationshipRows } from './relationship-rows.js';
 
 const { quoteIdentifier: quote } = sqliteDialect;
-const { compileSelection } = createSqlQueryCompiler(sqliteDialect);
+
 const invalid = (message: string) => new SqliteDataGraphError(message, 'invalid_command');
 const rejected = (rejection: RelationConstraintRejection) =>
   new SqliteDataGraphError(rejection.message, 'relation_constraint_rejected', undefined, rejection);
-
-const selectRows = (
-  database: SqliteDataGraphDatabase,
-  mapping: SqlEntityMapping,
-  selection: SelectionExpression,
-) => {
-  const values: unknown[] = [];
-  const where = compileSelection(selection, mapping, values);
-  const columns = Object.entries(mapping.columns).map(
-    ([field, column]) => `${quote(column)} AS ${quote(field)}`,
-  );
-  return database
-    .prepare(`SELECT ${columns.join(', ')} FROM ${quote(mapping.table)} WHERE ${where} LIMIT 2`)
-    .all(...values.map(sqliteParameter)) as Record<string, unknown>[];
-};
 
 const requireRow = (
   database: SqliteDataGraphDatabase,
   mapping: SqlEntityMapping,
   selection: SelectionExpression,
 ) => {
-  const rows = selectRows(database, mapping, selection);
+  const rows = selectRelationshipRows(database, mapping, selection, { limit: 2 });
   if (rows.length !== 1)
     throw new SqliteDataGraphError(
       `Expected exactly one SQLite ${mapping.entity.name} row for the Relation endpoint.`,
@@ -125,7 +111,11 @@ export const runSqliteRelationshipCommand = (
   for (const rule of resolveDirectRelationConstraints(relation, source.entity, target.entity)) {
     const [mapping, selection] =
       rule.participant === 'source' ? [source, sourceSelection] : [target, targetSelection];
-    if (selectRows(database, mapping, selectionAnd(selection, rule.selection)).length !== 1)
+    if (
+      selectRelationshipRows(database, mapping, selectionAnd(selection, rule.selection), {
+        limit: 2,
+      }).length !== 1
+    )
       throw rejected(rule.rejection);
   }
   if (current === next) return unchanged();
