@@ -10,7 +10,6 @@ import {
   createEntityRef,
   entity,
   field,
-  graphSchema,
   mapEntity,
   mapRelation,
   mutateEntity,
@@ -99,19 +98,13 @@ const runPhase = async (phase, directory) => {
         position,
         text,
       });
-    const question = assistant.input({
-      name: 'ask_name',
-      description: 'Ask a participant for the class name.',
-      arguments: graphSchema.object({ question: graphSchema.nonEmptyString() }),
-      prompt: ({ question }) => question,
-    });
     const task = defineTask({
       id: ref.taskId,
       execution: assistant.turn({
-        input: question,
-        start: ({ context }) =>
+        start: ({ context, questionTool }) =>
           Effect.gen(function* () {
             assert.equal(context.runId, ref.runId);
+            assert.equal(questionTool?.name, 'ask_question');
             yield* Effect.promise(() =>
               appendFile(join(directory, 'engine-starts.txt'), 'start\n'),
             );
@@ -125,7 +118,7 @@ const runPhase = async (phase, directory) => {
                 kind: 'tool',
                 id: 'name',
                 replyTo: 'controlled-engine-call',
-                name: question.tool.name,
+                name: 'ask_question',
                 arguments: { question: prompt },
               },
             };

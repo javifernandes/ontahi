@@ -34,7 +34,7 @@ describe('assistant.turn', () => {
       Effect.succeed<AssistantTurnOutcome<string>>({ kind: 'complete', result: reply.value }),
     );
     const execution = assistant.turn({
-      input,
+      input: assistant.nativeInput(),
       start: () =>
         Effect.succeed({
           kind: 'input',
@@ -84,6 +84,100 @@ describe('assistant.turn', () => {
       context,
       reply: { interactionId: 'public-question', replyTo: 'private-call', value: 'Pepita' },
     });
+  });
+
+  it('supplies the default projected question and accepts the call as an input Interaction', async () => {
+    const execution = assistant.turn({
+      start: ({ questionTool }) => {
+        expect(questionTool).toEqual(assistant.question().tool);
+        return Effect.succeed({
+          kind: 'input',
+          request: {
+            kind: 'tool',
+            id: 'ask',
+            name: 'ask_question',
+            arguments: { question: 'Name?' },
+          },
+        });
+      },
+      resume: () => Effect.dieMessage('Unexpected engine resume'),
+    });
+    const args = { input: {}, context, state: execution.initial({}) };
+    await expect(Effect.runPromise(execution.steps.start!.run(args))).resolves.toMatchObject({
+      kind: 'interaction',
+      interaction: { id: 'ask', prompt: 'Name?', input: { type: 'string' } },
+    });
+  });
+
+  it('omits the default tool and refuses a wait when questions are disabled', async () => {
+    const execution = assistant.turn({
+      input: false,
+      start: ({ questionTool }) => {
+        expect(questionTool).toBeUndefined();
+        return Effect.succeed({
+          kind: 'input',
+          request: { kind: 'native', id: 'ask', prompt: 'Name?' },
+        });
+      },
+      resume: () => Effect.dieMessage('Unexpected engine resume'),
+    });
+    const args = { input: {}, context, state: execution.initial({}) };
+    await expect(
+      Effect.runPromise(execution.steps.start!.run(args).pipe(Effect.either)),
+    ).resolves.toMatchObject({
+      _tag: 'Left',
+      left: { message: 'Assistant questions are disabled.' },
+    });
+  });
+
+  it('binds a conversation and forwards its progress and text reply', async () => {
+    const messages = [{ id: 'part', text: 'Thinking…' }];
+    const progress = vi.fn(context.progress);
+    const resume = vi.fn(async () => null);
+    const execution = assistant.turn({
+      conversation: {
+        async send(text: string, run, report, signal) {
+          expect(text).toBe('Create a class');
+          expect(run).toEqual({ taskId: context.taskId, runId: context.runId });
+          expect(signal.aborted).toBe(false);
+          await report({
+            phase: 'responding',
+            messages,
+            usage: [{ provider: 'fixture', model: 'test', inputTokens: 4, outputTokens: 2 }],
+          });
+          return { id: 'ask', text: 'Name?' };
+        },
+        resume,
+      },
+    });
+    const text = 'Create a class';
+    const args = { input: text, context: { ...context, progress }, state: execution.initial(text) };
+    const pending = await Effect.runPromise(execution.steps.start!.run(args));
+    expect(progress).toHaveBeenCalledWith({
+      phase: 'responding',
+      message: JSON.stringify(messages),
+      resourceEvidence: {
+        visibility: 'summary',
+        resources: [expect.objectContaining({ inputTokens: 4, outputTokens: 2 })],
+      },
+    });
+    if (pending.kind !== 'interaction') throw new Error('Expected a pending Interaction.');
+    const reply = { interactionId: 'ask', value: 'Pepita' };
+    await expect(
+      Effect.runPromise(
+        execution.steps.respond!.run({
+          ...args,
+          state: pending.state,
+          response: reply,
+        }),
+      ),
+    ).resolves.toEqual({ kind: 'complete', result: true });
+    expect(resume).toHaveBeenCalledExactlyOnceWith(
+      { taskId: context.taskId, runId: context.runId },
+      { ...reply, replyTo: 'ask' },
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
   });
 
   it('rejects invalid tool arguments without publishing a wait', async () => {

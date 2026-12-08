@@ -60,3 +60,31 @@ describe('assistant.input', () => {
     expect(question.acceptsReply('Pepita')).toBe(true);
   });
 });
+
+describe('assistant.nativeInput', () => {
+  it('binds an engine-owned prompt without exposing a model tool', () => {
+    const input = assistant.nativeInput();
+    expect(input).not.toHaveProperty('tool');
+    expect(input.toInteraction({ kind: 'native', id: 'ask', prompt: 'Name?' })).toEqual({
+      id: 'ask',
+      prompt: 'Name?',
+      input: { type: 'string' },
+    });
+    expect(input.acceptsReply('Pepita')).toBe(true);
+    expect(input.acceptsReply('  ')).toBe(false);
+  });
+
+  it('honors app reply limits and rejects projected tool calls', () => {
+    const input = assistant.nativeInput({ validateReply: reply => reply.length <= 8 });
+    expect(input.acceptsReply('Pepita')).toBe(true);
+    expect(input.acceptsReply('abcdefghij')).toBe(false);
+    expect(() =>
+      input.toInteraction({
+        kind: 'tool',
+        id: 'ask',
+        name: 'ask_student',
+        arguments: { question: 'Name?' },
+      }),
+    ).toThrow('A native Assistant input accepts only engine-owned prompts.');
+  });
+});

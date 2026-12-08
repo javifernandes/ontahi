@@ -1,5 +1,8 @@
 export {
   assistant,
+  type AssistantConversation,
+  type AssistantConversationProgress,
+  type AssistantInputBinding,
   type AssistantInputDefinition,
   type AssistantInputRequest,
   type AssistantInputTool,
