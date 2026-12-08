@@ -2,6 +2,7 @@ export { createPostgresTaskStorage, type PostgresTaskStorageOptions } from './ru
 export {
   createPostgresTaskSchemaSql,
   resolvePostgresTaskTableName,
+  verifyPostgresTaskRunSchema,
   type PostgresTaskTableNames,
 } from './schema.js';
 export { createPostgresTaskWorker } from './worker.js';

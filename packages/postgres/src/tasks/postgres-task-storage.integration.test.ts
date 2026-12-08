@@ -30,7 +30,11 @@ import { createPostgresEventSchemaSql } from '../events/schema.js';
 
 import { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
 import { createLeasedPostgresTaskStorage, createPostgresTaskStorage } from './runtime.js';
-import { createPostgresTaskSchemaSql, resolveTaskObservationTableName } from './schema.js';
+import {
+  createPostgresTaskSchemaSql,
+  resolveTaskObservationTableName,
+  verifyPostgresTaskRunSchema,
+} from './schema.js';
 import { createPostgresTaskWorker } from './worker.js';
 
 const taskTables = { runs: 'ontahi_task_storage_test_runs' } as const;
@@ -77,6 +81,27 @@ describe('PostgreSQL Task Storage', () => {
       tables: taskTables,
       now: () => new Date('2026-10-14T00:00:00.000Z'),
     });
+
+  it('verifies the migrated Task Runs table and detects a missing checkpoint', async () => {
+    await expect(
+      verifyPostgresTaskRunSchema({ pool, tables: taskTables }),
+    ).resolves.toBeUndefined();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`CREATE TEMP TABLE incomplete_task_runs (LIKE "${taskTables.runs}")`);
+      await client.query('ALTER TABLE incomplete_task_runs DROP COLUMN checkpoint');
+      await expect(
+        verifyPostgresTaskRunSchema({ pool: client, tables: { runs: 'incomplete_task_runs' } }),
+      ).rejects.toThrow('missing columns: checkpoint');
+    } finally {
+      try {
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+  });
 
   it('passes the provider-neutral Task Storage conformance proof', async () => {
     await verifyTaskStorageConformance({

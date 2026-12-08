@@ -15,7 +15,11 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { supabaseTaskClaimRpcSql } from './task-claim-rpc-sql.js';
-import { createSupabaseTaskStorage, type SupabaseTaskStorageClient } from './task-run-store.js';
+import {
+  createSupabaseTaskStorage,
+  verifySupabaseTaskRunSchema,
+  type SupabaseTaskStorageClient,
+} from './task-run-store.js';
 
 describe('Supabase Task Storage through PostgREST', () => {
   let network: StartedNetwork;
@@ -77,6 +81,9 @@ describe('Supabase Task Storage through PostgREST', () => {
           current_setting('request.headers', true)::jsonb ->> 'x-task-prefix', ''
         ) || '%'
       );
+      create table public.incomplete_task_runs (like public.task_runs);
+      alter table public.incomplete_task_runs drop column checkpoint;
+      grant select on public.incomplete_task_runs to task_user;
       grant usage on schema public to task_user;
       grant select, insert, update on public.task_runs to task_user;
       ${supabaseTaskClaimRpcSql}
@@ -114,6 +121,14 @@ describe('Supabase Task Storage through PostgREST', () => {
       }) as unknown as SupabaseTaskStorageClient,
       now: () => '2026-10-15T00:00:00.000Z',
     });
+
+  it('checks the adapter projection through PostgREST and reports a missing checkpoint', async () => {
+    const client = new PostgrestClient(baseUrl) as unknown as SupabaseTaskStorageClient;
+    await expect(verifySupabaseTaskRunSchema({ client })).resolves.toBeUndefined();
+    await expect(
+      verifySupabaseTaskRunSchema({ client, tableName: 'incomplete_task_runs' }),
+    ).rejects.toThrow(/incomplete_task_runs.*checkpoint/);
+  });
 
   it('passes the provider-neutral Task Storage conformance proof', async () => {
     await verifyTaskStorageConformance({

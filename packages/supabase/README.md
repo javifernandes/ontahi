@@ -99,6 +99,19 @@ names into RPC commands. The adapter has no native realtime observation, retenti
 policy. Runtime observation uses Core's polling compatibility path, and the host remains responsible
 for archival and deletion. Task writes are not atomic with separate Data Graph or Event requests.
 
+After applying host migrations, run the read-only column check with the same Supabase client
+and table name used by Task Storage. It selects the adapter's columns with a zero-row limit
+and throws with the PostgREST error if the projection fails.
+
+```ts
+import { verifySupabaseTaskRunSchema } from '@ontahi/supabase/tasks';
+
+await verifySupabaseTaskRunSchema({ client });
+```
+
+The default table is `task_runs`. Pass `tableName` for a custom table. The check covers columns
+read or written by the adapter, including `checkpoint` and `execution_metadata`.
+
 Provider-backed tests run Core's complete Task Storage conformance proof through the real Supabase
 PostgREST client, PostgreSQL 17, and PostgREST 13. They race independent clients and verify that RLS
 also applies inside the claim RPC. They do not connect to a hosted Supabase project.
