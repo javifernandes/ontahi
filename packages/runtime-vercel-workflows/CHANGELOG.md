@@ -1,5 +1,17 @@
 # @ontahi/runtime-vercel-workflows
 
+## 1.0.0-alpha.32
+
+### Patch Changes
+
+- 1fbda0e: Generate a sandbox-safe Vercel Workflow for hosts that run a complete task inside one Node step. The generated workflow imports the server runner only inside the step and disables automatic retries of the whole task.
+- 87d33e3: Expose read-only Task Runs column checks for PostgreSQL and Supabase hosts.
+- Updated dependencies [5c713e3]
+- Updated dependencies [1d68aa7]
+- Updated dependencies [3257ca3]
+- Updated dependencies [f3591d2]
+  - @ontahi/core@1.0.0-alpha.32
+
 ## 1.0.0-alpha.31
 
 ### Patch Changes

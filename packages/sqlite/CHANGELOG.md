@@ -1,5 +1,29 @@
 # @ontahi/sqlite
 
+## 1.0.0-alpha.32
+
+### Patch Changes
+
+- d599e1e: Add an initial SQLite Data Graph adapter with parameterized graph reads, Entity CRUD and compositional transactions over a host-owned SQLite connection.
+
+  Allow SQL dialects to encode selection parameters using the field definition, so SQLite can match JSON values using their stored representation.
+
+- fa82175: Support explicit-target merge and ignore upsert in SQLite Data Graph, with atomic batches and returned records.
+
+  Support link and unlink for direct SQLite Data Graph Relations, with exact deltas, assignment preconditions, and Relation constraints.
+
+  Support many-to-many link and unlink and ordered Relation moves in SQLite, with exact deltas and positional preconditions.
+
+  Preserve boolean identities in SQLite Relation reads, comparisons, and mutation deltas.
+
+- Updated dependencies [5c713e3]
+- Updated dependencies [1d68aa7]
+- Updated dependencies [3257ca3]
+- Updated dependencies [d599e1e]
+- Updated dependencies [f3591d2]
+  - @ontahi/core@1.0.0-alpha.32
+  - @ontahi/sql@1.0.0-alpha.32
+
 ## 1.0.0-alpha.31
 
 ### Patch Changes
