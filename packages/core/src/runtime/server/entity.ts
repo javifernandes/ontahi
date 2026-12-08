@@ -51,6 +51,8 @@ import type {
   DomainOperationDeclaration,
   ResolvedDomainOperationDeclaration,
 } from './domain-operations.js';
+import { createEntityOperationAuthor } from './model/entity-operation.js';
+import type { ModelProvider } from './model/interpretation.js';
 import type { OntahiApplicationBuilder, OntahiBinderApp, OntahiCapabilities } from './ontahi.js';
 import { materializeDomainOperationConditions } from './operation/portable-conditions.js';
 import type { BoundRuntimeValueRefs, RuntimeValueRefDeclarations } from './operation/value-ref.js';
@@ -409,7 +411,7 @@ export type OntahiEntityBindingContext<TEntities extends object = OntahiEntityCo
 export type OntahiEntityOperationContext<TEntity extends AnyEntityDefinition> = {
   self: TEntity;
   commands: OntahiEntityCommands<TEntity>;
-  operation: OntahiApplicationBuilder['operation']['define'];
+  operation: ReturnType<typeof createEntityOperationAuthor>['operation'];
   ingress: OntahiApplicationBuilder['ingress'];
   app: OntahiApplicationBuilder;
 };
@@ -1266,18 +1268,27 @@ const defineOntahiEntity = <
           }
           return dependency as unknown as BoundOntahiEntityCommands<TDependency>;
         };
-        const declarations =
-          config.operations?.({
+        let declarations = {} as TOperations;
+        if (config.operations) {
+          const runtime = app.runtime as typeof app.runtime & {
+            model?: { provider?: ModelProvider };
+          };
+          const author = createEntityOperationAuthor(app.operation.define, runtime.model?.provider);
+          declarations = config.operations({
             self: schema,
             commands,
-            operation: app.operation.define,
+            operation: author.operation,
             ingress: app.ingress,
             app: app as OntahiApplicationBuilder<TCapabilities>,
             entities,
             commandsFor,
             values,
             operations,
-          }) ?? ({} as TOperations);
+          });
+          for (const [name, declaration] of Object.entries(declarations)) {
+            author.bind(`${schema.name}.${name}`, declaration);
+          }
+        }
         const graphOperations = Object.fromEntries(
           Object.entries(declarations).filter(
             ([, declaration]) => declaration.kind === 'graph-operation',

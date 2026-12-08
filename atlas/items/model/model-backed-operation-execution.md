@@ -81,10 +81,15 @@ application fact or postcondition is true.
 
 Implementation evidence now confirms the contextual proof. Core exposes a provider-neutral model
 Operation executor that carries the selected contract, input, bounded context, output schema, and
-cancellation into the existing `ModelProvider` seam. Todo's Operation declaration supplies its
-instructions, explicit context assembler, and semantic output guard through the built-in
-`modelOperation` helper. Application composition registers only the generic provider capability;
-without one, a deterministic code run satisfies the same public Operation and client invocation.
+cancellation into the existing `ModelProvider` seam. The entity operation authoring API `operation.model` derives the model contract from the same
+input and output that client code sees. The declaration holds instructions, the explicit context
+assembler, and a semantic output guard. Application composition registers the generic provider
+capability. When the provider is absent, the optional code fallback receives the same bounded
+context. A provider error surfaces through the normal operation failure path.
+
+Provider availability is a deployment choice. Comparing context variants in one deployment needs
+explicit variant selection, observable implementation identity, and the same typed contract for
+each variant. A missing-provider fallback alone cannot express that experiment.
 Graph Schema validation and Todo's duplicate/context guards run before a suggestion succeeds. The
 UI consumes the result only as an editable draft, and a local
 `qwen3.5:0.8b` Ollama trial exercised the canonical invocation without persistence.

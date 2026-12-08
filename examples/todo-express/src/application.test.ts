@@ -111,6 +111,16 @@ describe('Ontahi todo portability example', () => {
     await closeServer?.();
   });
 
+  const suggestNextItem = () => {
+    const runtimeTransport = createFetchRuntimeTransport({ endpoint: `${origin}/runtime` });
+    return createRuntimeGraphClient({
+      runtimeTransport,
+    }).reflectedOperationInvoker!.invokeOperation({
+      operationId: ClientTodoList.domain.suggestNextItem.id,
+      input: { list: createEntityRef(ClientTodoListSchema, { id: 'list-1' }) },
+    });
+  };
+
   it.runIf(!process.env.TODO_LLM_MODEL)(
     'invokes the contextual Todo item suggestion through the ordinary Operation surface',
     async () => {
@@ -123,12 +133,7 @@ describe('Ontahi todo portability example', () => {
         },
       ];
 
-      await expect(
-        TodoApplication.invokeOperation(
-          TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-          { list: createEntityRef(TodoList, { id: 'list-1' }) },
-        ),
-      ).resolves.toMatchObject({
+      await expect(suggestNextItem()).resolves.toMatchObject({
         ok: true,
         kind: 'success',
         value: {
@@ -148,12 +153,7 @@ describe('Ontahi todo portability example', () => {
       completed: false,
     }));
 
-    await expect(
-      TodoApplication.invokeOperation(
-        TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-        { list: createEntityRef(TodoList, { id: 'list-1' }) },
-      ),
-    ).resolves.toMatchObject({
+    await expect(suggestNextItem()).resolves.toMatchObject({
       ok: false,
       kind: 'failed',
       failure: { reason: 'suggestion_context_too_large' },
@@ -173,10 +173,7 @@ describe('Ontahi todo portability example', () => {
         },
       ];
 
-      const result = await TodoApplication.invokeOperation(
-        TodoApplication.graph.entities.TodoList.domain.suggestNextItem,
-        { list: createEntityRef(TodoList, { id: 'list-1' }) },
-      );
+      const result = await suggestNextItem();
 
       expect(result).toMatchObject({ ok: true, kind: 'success' });
       if (!result.ok) throw new Error(result.message);

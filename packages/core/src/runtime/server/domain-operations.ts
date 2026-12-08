@@ -582,7 +582,7 @@ type DefineAtomicDomainOperation = <
   execution: DomainOperationExecutionMetadata<TFailure['reason']> & { atomicity: 'required' };
 };
 
-type DefineDomainOperation = DefineDomainOperationCall & {
+export type DefineDomainOperation = DefineDomainOperationCall & {
   atomic: DefineAtomicDomainOperation;
 };
 

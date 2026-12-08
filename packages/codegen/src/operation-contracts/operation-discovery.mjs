@@ -19,7 +19,11 @@ const isDomainOperationDefineCall = expression =>
     expression.expression.expression.text === 'app') ||
   (ts.isPropertyAccessExpression(expression) &&
     expression.name.text === 'atomic' &&
-    isAtomicOperationReceiver(expression.expression));
+    isAtomicOperationReceiver(expression.expression)) ||
+  (ts.isPropertyAccessExpression(expression) &&
+    expression.name.text === 'model' &&
+    ts.isIdentifier(expression.expression) &&
+    expression.expression.text === 'operation');
 
 export const resolveOperationInitializer = (initializer, declarations, visited = new Set()) => {
   if (ts.isAsExpression(initializer) || ts.isParenthesizedExpression(initializer)) {
