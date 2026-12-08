@@ -144,5 +144,14 @@ Plan identities. The incremental evidence materialization derives one PR and pre
 original Pull Request row version. The reference rebuild starts in a separate empty schema
 and observes the same final provider inputs. It produces the same persisted source records,
 Items, Plans, structural bindings, Pull Requests, and Evidence Bindings, and the same full
-published snapshot apart from its generation time. Stale Plan revision races and removal
-of the complementary-webhook shortcut remain open.
+published snapshot apart from its generation time.
+
+### Stale Plan revision checkpoint
+
+The Atlas PostgreSQL test starts two push Operations against the same persisted projection.
+It pauses the candidate for the older Plan before publication, then commits the newer Plan
+and releases the delayed candidate. The delayed candidate has a later observation timestamp,
+so the persisted baseline revision is what prevents publication. Atlas rejects the delayed
+attempt. The winning Evidence Binding and its PostgreSQL row version, the complete published
+snapshot, the revision count, and the emitted lifecycle Events all remain intact.
+Removal of the complementary-webhook shortcut remains open.
