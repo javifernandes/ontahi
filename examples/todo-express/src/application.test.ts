@@ -189,6 +189,7 @@ describe('Ontahi todo portability example', () => {
 
       expect(response).toMatchObject({
         kind: 'invocation-result',
+        result: { ok: true, kind: 'success', value: { title: expect.stringMatching(/\S/) } },
         resourceEvidence: {
           visibility: 'debug',
           attempts: expect.arrayContaining([
@@ -196,13 +197,9 @@ describe('Ontahi todo portability example', () => {
           ]),
         },
       });
-      if (response.kind !== 'invocation-result') throw new Error('Expected invocation result.');
-      const { result } = response;
-      expect(result).toMatchObject({ ok: true, kind: 'success' });
-      if (!result.ok) throw new Error(result.message);
-      const suggestion = result.value as { title: string };
-      expect(suggestion.title.trim()).not.toBe('');
-      expect(suggestion.title.toLocaleLowerCase()).not.toBe('buy vegetables');
+      expect(response).not.toMatchObject({
+        result: { value: { title: expect.stringMatching(/^buy vegetables$/i) } },
+      });
       expect(getTodoDataset().TodoItem).toHaveLength(1);
     },
     120_000,
