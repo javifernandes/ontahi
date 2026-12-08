@@ -1,5 +1,16 @@
 # @ontahi/runtime-nextjs
 
+## 1.0.0-alpha.32
+
+### Patch Changes
+
+- Updated dependencies [5c713e3]
+- Updated dependencies [1d68aa7]
+- Updated dependencies [3257ca3]
+- Updated dependencies [f3591d2]
+  - @ontahi/core@1.0.0-alpha.32
+  - @ontahi/runtime-http@1.0.0-alpha.32
+
 ## 1.0.0-alpha.31
 
 ### Patch Changes

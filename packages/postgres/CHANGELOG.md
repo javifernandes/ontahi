@@ -1,5 +1,21 @@
 # @ontahi/postgres
 
+## 1.0.0-alpha.32
+
+### Patch Changes
+
+- 3257ca3: Keep the accepted storage revision when a replicated collection observation changes neither records
+  nor frontier. PostgreSQL checks that revision without reloading the snapshot. Frontier-only
+  advances still persist, and an observation based on a superseded revision is rejected.
+- 87d33e3: Expose read-only Task Runs column checks for PostgreSQL and Supabase hosts.
+- Updated dependencies [5c713e3]
+- Updated dependencies [1d68aa7]
+- Updated dependencies [3257ca3]
+- Updated dependencies [d599e1e]
+- Updated dependencies [f3591d2]
+  - @ontahi/core@1.0.0-alpha.32
+  - @ontahi/sql@1.0.0-alpha.32
+
 ## 1.0.0-alpha.31
 
 ### Patch Changes

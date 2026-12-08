@@ -1,5 +1,16 @@
 # @ontahi/core
 
+## 1.0.0-alpha.32
+
+### Patch Changes
+
+- 5c713e3: Declare model-backed entity operations with `operation.model`. Reuse the operation's typed input and output for model execution and generated clients, with explicit context, instructions, validation, and an optional fallback when the host has no provider.
+- 1d68aa7: Read a typed graph view from a hydrated operation input reference with `ref.read(view)`.
+- 3257ca3: Keep the accepted storage revision when a replicated collection observation changes neither records
+  nor frontier. PostgreSQL checks that revision without reloading the snapshot. Frontier-only
+  advances still persist, and an observation based on a superseded revision is rejected.
+- f3591d2: Allow operation inputs to use a plain map of schema fields. Normalize the map to an object schema for runtime validation, reflection, and generated client contracts.
+
 ## 1.0.0-alpha.31
 
 ### Minor Changes

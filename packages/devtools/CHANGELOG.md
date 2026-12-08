@@ -1,5 +1,25 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.32
+
+### Minor Changes
+
+- 49fd26a: Let hosts project incremental text from durable operation updates into diagnostics. Activity
+  shows each captured fragment alongside its update, with a control to hide the text.
+
+### Patch Changes
+
+- eba4219: Stretch the Activity request and response panels to fill the available height, and add spacing
+  between durable resource usage and the progress tabs.
+- Updated dependencies [5c713e3]
+- Updated dependencies [1d68aa7]
+- Updated dependencies [3257ca3]
+- Updated dependencies [f3591d2]
+  - @ontahi/core@1.0.0-alpha.32
+  - @ontahi/language@1.0.0-alpha.32
+  - @ontahi/react@1.0.0-alpha.32
+  - @ontahi/language-codemirror@1.0.0-alpha.32
+
 ## 1.0.0-alpha.31
 
 ### Minor Changes
