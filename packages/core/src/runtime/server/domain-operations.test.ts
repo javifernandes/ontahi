@@ -10,7 +10,6 @@ import {
   value,
   type EntityRef,
 } from '../../data-graph/index.js';
-
 import { createRecursiveEntityView } from '../../model/query/view.js';
 
 import {
