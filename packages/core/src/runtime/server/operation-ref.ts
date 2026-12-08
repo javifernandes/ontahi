@@ -12,14 +12,22 @@ import type {
   GraphSchemaLike,
   ReferenceFieldDefinition,
 } from '../../data-graph/definitions.js';
+import type { DataGraphRuntime } from '../../data-graph/runtime.js';
+import { Selection } from '../../data-graph/selection-value.js';
 import { getEntityIdentityLocator } from '../../model/entity/ref/identity.js';
 import type { EntityRefInputResolver } from '../../model/entity/ref/input.js';
 import { isEntityRef, type EntityRef } from '../../model/entity/ref/model.js';
 import { getGraphSchemaReferenceResolver } from '../../model/entity/ref/schema-reference.js';
 import { variantReferenceInputError } from '../../model/entity/ref/variant-input.js';
+import type { RecursiveEntityViewDefinition } from '../../model/query/view.js';
 import { isPlainObject } from '../../value/object.js';
 
-import { failOperation } from './failures.js';
+import { getRequiredDataGraphRuntime } from './data-graph.js';
+import {
+  createPersistenceFailedError,
+  failOperation,
+  isOperationRuntimeError,
+} from './failures.js';
 
 type DefaultOperationRefResolver = (
   entity: AnyEntityDefinition,
@@ -87,6 +95,26 @@ export const assertSupportedExistingOperationRefs = (schema: GraphSchemaLike): v
   }
 };
 
+const bindViewRead = (ref: EntityRef) =>
+  Object.defineProperty(ref, 'read', {
+    value: <TView extends RecursiveEntityViewDefinition<any, any, any>>(view: TView) =>
+      Effect.suspend(() =>
+        getRequiredDataGraphRuntime<DataGraphRuntime<unknown>>()
+          .get(Selection.references(view.entity, [ref]).toQuery().as(view), undefined)
+          .pipe(
+            Effect.mapError(cause =>
+              isOperationRuntimeError(cause)
+                ? cause
+                : createPersistenceFailedError({
+                    message: 'The referenced entity could not be read.',
+                    logMessage: 'Failed to read a view from an operation reference.',
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+  });
+
 export const hydrateSchemaNativeOperationRefs = <TInput extends object>(
   schema: GraphSchemaLike,
   input: TInput,
@@ -107,10 +135,12 @@ export const hydrateSchemaNativeOperationRefs = <TInput extends object>(
     if (!reference || !isEntityRef(value) || value.entityName !== reference.target.name) continue;
 
     hydrated ??= { ...(input as Record<string, unknown>) };
-    hydrated[path] = bindEntityRefInputResolver(
-      value,
-      getGraphSchemaReferenceResolver(reference) ?? defaultResolver(reference.target),
-      resolutionScope,
+    hydrated[path] = bindViewRead(
+      bindEntityRefInputResolver(
+        value,
+        getGraphSchemaReferenceResolver(reference) ?? defaultResolver(reference.target),
+        resolutionScope,
+      ),
     );
   }
 

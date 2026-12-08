@@ -8,7 +8,7 @@ export const TodoItemSuggestion = graphSchema.object({
 export type TodoItemSuggestionValue = InferGraphSchemaValue<typeof TodoItemSuggestion>;
 
 export type TodoSuggestionContext = {
-  readonly list: { readonly id: string; readonly name: string };
+  readonly name: string;
   readonly items: ReadonlyArray<{
     readonly id: string;
     readonly title: string;
@@ -29,17 +29,17 @@ export const suggestTodoItemWithCode = (
 ): TodoItemSuggestionValue => {
   const existing = normalizedTitles(context);
   const candidates = [
-    `Review ${context.list.name} priorities`,
-    `Plan the next ${context.list.name} step`,
-    `Finish the next ${context.list.name} task`,
+    `Review ${context.name} priorities`,
+    `Plan the next ${context.name} step`,
+    `Finish the next ${context.name} task`,
   ];
   const available = candidates.find(candidate => !existing.has(candidate.toLocaleLowerCase()));
-  const fallback = `Add another ${context.list.name} task`;
+  const fallback = `Add another ${context.name} task`;
   let title = available ?? fallback;
   for (let suffix = 2; existing.has(title.toLocaleLowerCase()); suffix += 1)
     title = `${fallback} ${suffix}`;
   return {
     title,
-    reason: `Suggested from the current ${context.list.name} list.`,
+    reason: `Suggested from the current ${context.name} list.`,
   };
 };

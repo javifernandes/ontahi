@@ -27,7 +27,10 @@ import type { GraphReadSpec } from '../../data-graph/query.js';
 import type { SemanticSelection } from '../../data-graph/selection-ast.js';
 import { Selection } from '../../data-graph/selection-value.js';
 import { GraphSelection } from '../../data-graph/selection.js';
-import type { RecursiveEntityViewDefinition } from '../../data-graph/view.js';
+import type {
+  InferEntityViewResult,
+  RecursiveEntityViewDefinition,
+} from '../../data-graph/view.js';
 import {
   type EntityRefInputResolver,
   type SemanticSelectionPublicInput,
@@ -223,6 +226,16 @@ export type HydratedEntityRef<
   TEntity,
   TCustomResolution,
 > = EntityRef<TEntityName, TLocator> & {
+  /** Read the referenced entity through a view in the active operation runtime. */
+  read: <
+    TView extends RecursiveEntityViewDefinition<
+      AnyEntityDefinition & { name: TEntityName },
+      any,
+      any
+    >,
+  >(
+    view: TView,
+  ) => Effect.Effect<InferEntityViewResult<TView> | null, OperationRuntimeError>;
   resolve: () => SchemaNativeRefResolution<TEntity, TCustomResolution>;
   invalidate: () => void;
   refresh: () => SchemaNativeRefResolution<TEntity, TCustomResolution>;

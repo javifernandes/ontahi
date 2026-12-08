@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { isDuplicateTodoSuggestion, suggestTodoItemWithCode } from './suggest-next-item.js';
 
 const context = {
-  list: { id: 'list-1', name: 'Dinner' },
+  name: 'Dinner',
   items: [{ id: 'item-1', title: 'Buy vegetables', completed: false }],
 } as const;
 

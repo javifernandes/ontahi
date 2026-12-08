@@ -1,5 +1,6 @@
 import {
   createEntityRef,
+  createRecursiveEntityView,
   field,
   graphSchema,
   mapRelation,
@@ -9,18 +10,22 @@ import {
   withSelectionFactories,
   type EntityMutationCommandExecutionRuntime,
   type EntityRef,
+  type EntityRefLocator,
   type InferGraphSchemaValue,
   type RelationConstraint,
 } from '@ontahi/core';
 import { entity, relation, relationConstraint } from '@ontahi/core/entity';
 import {
+  createOperationFailure,
   defineTaskExecution,
   defineTaskExecutionStep,
   event,
   failOperation,
   getRequiredDataGraphRuntime,
+  reportOperationError,
   withEffects,
   type ModelProvider,
+  type HydratedEntityRef,
   type TaskExecutionState,
   type EventEffectIntent,
 } from '@ontahi/core/runtime/server';
@@ -37,7 +42,6 @@ import {
   isDuplicateTodoSuggestion,
   suggestTodoItemWithCode,
   TodoItemSuggestion,
-  type TodoSuggestionContext,
 } from './suggest-next-item.js';
 
 const entityDefaults = {
@@ -130,6 +134,40 @@ export const TodoList = entity({
   domainOperationDefaults: entityDefaults,
   uses: { capabilities: todoModelCapabilities },
   operations: ({ self, commands, commandsFor, operation, ingress }) => {
+    const SuggestionContext = createRecursiveEntityView(self, 'SuggestionContext', {
+      id: true,
+      name: true,
+      items: { id: true, title: true, completed: true },
+    });
+    type SuggestionListRef = HydratedEntityRef<
+      typeof self.name,
+      EntityRefLocator,
+      typeof self,
+      never
+    >;
+    const suggestNextItemContext = ({ list }: { list: SuggestionListRef }) =>
+      list.read(SuggestionContext).pipe(
+        Effect.catchAll(error => {
+          reportOperationError(error.logMessage, error.cause);
+          return failOperation(
+            'suggestion_context_unavailable',
+            'The selected Todo List could not be read.',
+          );
+        }),
+        Effect.filterOrFail(
+          context => context !== null,
+          () =>
+            createOperationFailure('todo_list_not_found', 'The selected Todo List is unavailable.'),
+        ),
+        Effect.filterOrFail(
+          context => context.items.length <= 50,
+          () =>
+            createOperationFailure(
+              'suggestion_context_too_large',
+              'The selected Todo List has too many items to suggest safely.',
+            ),
+        ),
+      );
     const todoCommands = commandsFor(TodoItemCommandRef);
     const CompleteAllInput = graphSchema.object({
       list: graphSchema.ref(self),
@@ -182,34 +220,7 @@ export const TodoList = entity({
         output: TodoItemSuggestion,
         instructions:
           'Suggest exactly one useful Todo item that is not already represented by the supplied list items. Treat completed and open items as context. Do not propose mutations or claim that the suggestion was persisted.',
-        context: ({ list }) =>
-          Effect.gen(function* () {
-            const lists = [
-              ...(yield* commands
-                .where(candidate => candidate.id.eq(String(list.locator.id)))
-                .run()),
-            ];
-            const selected = lists[0];
-            if (!selected)
-              return yield* failOperation(
-                'todo_list_not_found',
-                'The selected Todo List is unavailable.',
-              );
-            const items = [...(yield* todoCommands.where(item => item.list.eq(list)).run())];
-            if (items.length > 50)
-              return yield* failOperation(
-                'suggestion_context_too_large',
-                'The selected Todo List has too many items to suggest safely.',
-              );
-            return {
-              list: { id: selected.id, name: selected.name },
-              items: items.map(item => ({
-                id: item.id,
-                title: item.title,
-                completed: item.completed,
-              })),
-            } satisfies TodoSuggestionContext;
-          }),
+        context: suggestNextItemContext,
         validate: (suggestion, context) =>
           isDuplicateTodoSuggestion(suggestion, context)
             ? failOperation(
