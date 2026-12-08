@@ -136,3 +136,13 @@ Collection observation and reuse are traced through the server telemetry adapter
 publication stages currently retain their existing telemetry and guards. Broader rebuild
 parity, stale Plan revision races, and removal of the legacy complementary-webhook shortcut
 remain follow-up work under this plan.
+
+### Atlas rebuild parity checkpoint
+
+The Atlas PostgreSQL fixture renames a Plan, then observes a new GitHub PR against stable
+Plan identities. The incremental evidence materialization derives one PR and preserves the
+original Pull Request row version. The reference rebuild starts in a separate empty schema
+and observes the same final provider inputs. It produces the same persisted source records,
+Items, Plans, structural bindings, Pull Requests, and Evidence Bindings, and the same full
+published snapshot apart from its generation time. Stale Plan revision races and removal
+of the complementary-webhook shortcut remain open.

@@ -271,3 +271,24 @@ The runner now confirms the accepted storage revision on an unchanged observatio
 the write. PostgreSQL confirms it with a revision-only query. A frontier-only advance still
 uses guarded acceptance and persists the new frontier. Production remeasurement follows the
 published Ontahí release and Atlas adoption, with page counts owned by the GitHub adapter.
+
+### Production remeasurement — 2026-12-08
+
+After [Atlas #152](https://github.com/javifernandes/atlas/pull/152) adopted Ontahí alpha.32,
+the [manual production reconciliation](https://github.com/javifernandes/atlas/actions/runs/48158477270)
+crossed the accepted GitHub frontier on the first page of each repository.
+
+| Repository | List pages | PRs fetched | Changed | Reused | Acceptance |
+| ---------- | ---------: | ----------: | ------: | -----: | ---------: |
+| Atlas      |          1 |          25 |       0 |    128 |     238 ms |
+| BookOps    |          1 |          25 |       0 |      6 |     196 ms |
+| Ontahí     |          1 |          25 |       0 |    176 |     272 ms |
+| Total      |          3 |          75 |       0 |    310 |     706 ms |
+
+Aggregate acceptance fell from 978 to 706 ms (28%) and the wall time of the GitHub evidence
+stage fell from 1.32 to 1.15 s. The old run issued three replica UPDATEs that returned
+726 KiB of snapshot JSON. The repeat issued zero replica UPDATEs and zero INSERTs.
+It retained the initial snapshot load per repository and confirmed each unchanged revision
+with a SELECT returning 20 bytes. Atlas reused the published projection revision.
+This verifies the no-change path in production. Record-level storage remains a follow-up
+for changed observations, which still persist a full collection snapshot.
