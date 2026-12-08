@@ -382,7 +382,10 @@ if (result.status === 'accepted' && result.snapshot) {
 The runner bootstraps a missing replica and resumes from the accepted frontier on later calls.
 Pass `'validation'` to check for divergence without changing accepted state or `'repair'` to
 request a complete replacement. Acceptance stores the frontier and internal records together
-through the active Entity storage. An explicit `storage` override supports custom replica storage.
+through the active Entity storage. An explicit `storage` override supports custom replica storage. When
+both the frontier and records are unchanged, the runner confirms the storage revision and returns
+the accepted snapshot without writing it again. A frontier-only advance is persisted so the next
+run starts from the new position.
 
 ### Reconcile and publish Entity rows
 

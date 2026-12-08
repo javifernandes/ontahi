@@ -144,6 +144,64 @@ describe('replicated collection acceptance runner', () => {
     });
   });
 
+  it('preserves the stored revision on replay and accepts a frontier-only advance', async () => {
+    const backing = createInMemoryReplicatedCollectionStorage<RecordValue, string>();
+    const storage = { ...backing, accept: vi.fn(backing.accept) };
+    const observations = [
+      observation(),
+      observation({ completeness: 'candidate' }),
+      observation({ changes: [], targetFrontier: 'source:2', completeness: 'candidate' }),
+    ];
+    const runner = createReplicatedCollectionAcceptanceRunner(
+      observerFor(async () => observations.shift()!),
+      { storage },
+    );
+
+    await runner.run('bootstrap');
+    const initial = await storage.load('default');
+    await expect(runner.run('incremental')).resolves.toMatchObject({
+      status: 'accepted',
+      snapshot: initial?.snapshot,
+      metrics: { changed: 0, reused: 2 },
+    });
+    expect(storage.accept).toHaveBeenCalledTimes(1);
+    expect(await storage.load('default')).toEqual(initial);
+
+    await expect(runner.run('incremental')).resolves.toMatchObject({
+      status: 'accepted',
+      snapshot: { frontier: 'source:2', records: initial?.snapshot.records },
+      metrics: { changed: 0, reused: 2 },
+    });
+    expect(storage.accept).toHaveBeenCalledTimes(2);
+    expect(await storage.load('default')).toMatchObject({ revision: '2' });
+  });
+
+  it('rejects an unchanged observation when another writer advances its base', async () => {
+    const storage = createInMemoryReplicatedCollectionStorage<RecordValue, string>();
+    const winner = createReplicatedCollectionAcceptanceRunner(
+      observerFor(async frontier =>
+        frontier
+          ? observation({ changes: [], targetFrontier: 'source:2', completeness: 'candidate' })
+          : observation(),
+      ),
+      { storage },
+    );
+    await winner.run('bootstrap');
+    const delayed = createReplicatedCollectionAcceptanceRunner(
+      observerFor(async () => {
+        await winner.run('incremental');
+        return observation({ changes: [], completeness: 'candidate' });
+      }),
+      { storage },
+    );
+
+    await expect(delayed.run('incremental')).resolves.toMatchObject({
+      status: 'rejected',
+      snapshot: { frontier: 'source:2' },
+      diagnostics: [{ code: 'stale-writer' }],
+    });
+  });
+
   it.each(['bootstrap', 'validation', 'repair'] as const)(
     'rejects an incomplete %s observation without changing accepted state',
     async mode => {

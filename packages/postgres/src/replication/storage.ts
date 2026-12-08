@@ -39,6 +39,13 @@ export const createPostgresReplicatedCollectionStorage = <
 
   return {
     load,
+    loadRevision: async collectionId => {
+      const result = await pool.query<{ revision: string }>(
+        `SELECT revision::text FROM ${table} WHERE collection_id = $1`,
+        [collectionId],
+      );
+      return result.rows[0]?.revision ?? null;
+    },
     accept: async ({ collectionId, expectedRevision, snapshot }) => {
       const parameters = [collectionId, JSON.stringify(snapshot)];
       const result = expectedRevision

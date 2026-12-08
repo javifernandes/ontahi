@@ -262,3 +262,12 @@ full validation, and restoration. Atlas PR #143 unblocked the development smoke,
 that an edit publishes one Workspace revision and a touch only advances the replica inventory.
 This completes the first Atlas adoption across both providers. MySQL support and
 record-level replica storage remain follow-up work.
+
+### Unchanged acceptance checkpoint
+
+Atlas production observed 75 GitHub PRs across three repositories and reused all 305 accepted
+records. PostgreSQL still rewrote three full snapshots totaling 726 KiB in returned JSON.
+The runner now confirms the accepted storage revision on an unchanged observation and skips
+the write. PostgreSQL confirms it with a revision-only query. A frontier-only advance still
+uses guarded acceptance and persists the new frontier. Production remeasurement follows the
+published Ontahí release and Atlas adoption, with page counts owned by the GitHub adapter.
