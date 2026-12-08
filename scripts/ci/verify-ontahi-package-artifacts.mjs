@@ -317,6 +317,7 @@ const verifyArtifacts = () => {
     run('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: completeConsumer });
     run('node', ['src/mysql-runtime.mjs'], { cwd: completeConsumer });
     run('node', ['src/sqlite-task-storage.mjs'], { cwd: completeConsumer });
+    run('node', ['src/sqlite-local-restart.mjs'], { cwd: completeConsumer });
     run('node', ['src/contextual-selection-runtime.mjs'], { cwd: completeConsumer });
     run('node', ['src/entity-variant-runtime.mjs'], { cwd: completeConsumer });
 
