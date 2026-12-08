@@ -136,3 +136,31 @@ Collection observation and reuse are traced through the server telemetry adapter
 publication stages currently retain their existing telemetry and guards. Broader rebuild
 parity, stale Plan revision races, and removal of the legacy complementary-webhook shortcut
 remain follow-up work under this plan.
+
+### Atlas rebuild parity checkpoint
+
+The Atlas PostgreSQL fixture renames a Plan, then observes a new GitHub PR against stable
+Plan identities. The incremental evidence materialization derives one PR and preserves the
+original Pull Request row version. The reference rebuild starts in a separate empty schema
+and observes the same final provider inputs. It produces the same persisted source records,
+Items, Plans, structural bindings, Pull Requests, and Evidence Bindings, and the same full
+published snapshot apart from its generation time.
+
+### Stale Plan revision checkpoint
+
+The Atlas PostgreSQL test starts two push Operations against the same persisted projection.
+It pauses the candidate for the older Plan before publication, then commits the newer Plan
+and releases the delayed candidate. The delayed candidate has a later observation timestamp,
+so the persisted baseline revision is what prevents publication. Atlas rejects the delayed
+attempt. The winning Evidence Binding and its PostgreSQL row version, the complete published
+snapshot, the revision count, and the emitted lifecycle Events all remain intact.
+
+### Complementary webhook convergence checkpoint
+
+Atlas routes push and merge deliveries through the same reconciliation and publication path.
+The GitHub adapter accepts a signed merge as a positive observation while the list endpoint
+catches up. A provider observation at or after the merge can supersede it, including a removal.
+The PostgreSQL fixture uses separate schemas for each delivery order while the GitHub list
+omits the merged PR. Both orders produce the same Pull Request rows, Evidence Binding rows,
+published snapshot content, and lifecycle Events. Repeating either delivery preserves
+projection history and emits no additional Events.
