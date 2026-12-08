@@ -62,6 +62,24 @@ Operation verification. The LangGraph experiment used a model loop inside a grap
 [LangGraph Task adapter](../../packages/runtime-langgraph/README.md) serves a separate purpose and
 can remain an independent composition choice.
 
+### Shared Wollok.ia turn rehearsal
+
+The local refactor extracted the typed turn cycle from `Conversation.send` at Wollok.ia commit
+`4ad604d`. The comparison below used real providers and disposable repositories, through the
+same Wollok.ia Runtime Protocol Operation. The shared declaration was exercised in local spikes
+and is pending a repository-owned conformance fixture.
+
+| Engine                        | Same application declaration and public Interaction                                                                                                                                                                                                               | Restart boundary exercised                                                                                                                                                                               |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Antigravity over ACP          | The MCP bridge listed Wollok.ia's `preguntar_al_alumno` name, description and input schema. The model asked for the omitted class name before editing. The Operation exposed a string input Interaction and the same run streamed the answer and showed the diff. | Reopened Wollok.ia and its Task Storage with the original ACP prompt and MCP request alive. The adapter delivered one answer.                                                                            |
+| LangGraph with DeepSeek Flash | The host projected the same declaration as a model function and used the same argument validation. The graph required the question tool in this fixture. The Operation exposed the same string input Interaction, incremental text and diff.                      | Stopped both Wollok.ia and the engine while waiting. A fresh process reopened the graph checkpoint and resumed the original run. A later process rejected repeat delivery and made no inference or edit. |
+
+The [packed SQLite proof](https://github.com/javifernandes/ontahi/pull/408) shows that a clean
+consumer can recover ordered Messages and a waiting Task from the same database in fresh
+processes. The engine rehearsals are separate from that storage proof. They retained Wollok.ia's
+local state and verified recovery at the adapter boundary. The completed-run replay check is
+sequential and does not establish concurrent delivery or exactly-once workspace effects.
+
 ## Scope
 
 - An app-bound Assistant definition with an identity, instructions, an engine binding, and an
@@ -148,7 +166,8 @@ sequenceDiagram
   A-->>O: Correlated progress and usage evidence
   O-->>UI: Observe progress
   E->>A: Request an open question
-  A->>O: Supply interaction and recovery correlation
+  A->>O: Supply input request and private reply locator
+  O->>O: Apply app declaration and persist Interaction checkpoint
   O-->>UI: Publish waiting interaction
   opt Browser reconnects
     UI->>O: Observe the existing run
@@ -173,7 +192,7 @@ flowchart TD
   Attach["Attach to the original prompt and verify interaction correlation"]
   Restore["Restore checkpoint and correlate the pending interaction"]
   Finish["Close the public wait as interrupted and retain recoverable history"]
-  Reply["Apply a claimed reply once or keep waiting"]
+  Reply["Resume a pending wait or reconcile delivery of the claimed reply"]
   Inspect["Inspect workspace and retained evidence before offering a new turn"]
   Start --> Alive
   Alive -->|Yes| Attach --> Reply
@@ -182,8 +201,9 @@ flowchart TD
   Checkpoint -->|No or correlation fails| Finish --> Inspect
 ```
 
-Advertise separate capabilities for live reattachment, history recovery, and restoring a pending
-turn. Determine the actual result per run. A capability says what an adapter can attempt, while
+Advertise separate capabilities for live reattachment and restoring a pending turn. Engine
+history import can be optional and independent of either capability. Determine the actual result
+per run. A capability says what an adapter can attempt, while
 engine reachability, retained state, correlation and authority decide whether that run can resume.
 A public reply claim survives restart. Delivery to a private engine can still be uncertain. If the
 engine does not acknowledge a delivery or support reconciliation, interrupt with explicit side-effect
@@ -226,156 +246,221 @@ workspace tools, while Ontahi can mediate interactions and any granted applicati
 Engine-owned file operations require workspace isolation and effect evidence appropriate to that engine. Tool authorization, causation and usage
 evidence should converge where the existing Ontahi contracts apply.
 
-## Draft API for discussion
+## Proposed Assistant API
 
-The proposed example keeps Wollok.ia's existing client contract. The authoring names below
-are placeholders for review. The Assistant module owns its data model and uses the same storage
-configuration mechanism as other Entities.
+This is the first API candidate. The signatures below are for review. Assistant is an opt-in
+server module that contributes Entities and a durable turn implementation to the application.
+The browser continues to use the existing Runtime Protocol.
 
-### Declare the Assistant in server composition
+### Declare the question in Wollok.ia
 
 ```ts
+const studentQuestion = assistant.input({
+  name: 'preguntar_al_alumno',
+  description: 'Pide al alumno un dato obligatorio mediante una pregunta abierta.',
+  arguments: schema.object({
+    pregunta: schema.nonEmptyString(),
+  }),
+  prompt: ({ pregunta }) => pregunta,
+  reply: { type: 'string' },
+});
+
+const student = assistant.define({
+  instructions: studentInstructions,
+  workspace: exerciseWorkspace,
+  engine: assistant.binding('wollok.engine'),
+  interactions: { studentQuestion },
+});
+
 const app = ontahi({
   storage: graphStorage,
   tasks: taskRuntime,
-  assistants: {
-    student: assistant({
-      instructions: studentInstructions,
-      engine: assistantBinding('wollok.engine'),
-      workspace: exerciseWorkspace,
-    }),
-  },
+  assistants: { student },
   assistantBindings: {
-    'wollok.engine': openCodeEngine(openCodeConnection),
+    'wollok.engine': openCodeEngine(openCodeConnection, {
+      nativeQuestion: student.interactions.studentQuestion,
+    }),
   },
 });
 ```
 
-`exerciseWorkspace` is resolved by the host from the authorized exercise. OpenCode receives the
-scoped directory and uses its own reading and editing tools. Wollok.ia provides the instructions,
-presentation, diff and tests. The Assistant's input Interaction lets the engine ask the student
-for missing information. The example needs no application tool grants. A different app can add
-explicit grants such as an Atlas graph search. A host-owned loop can supply reusable, scoped
-workspace tools and use plan 170 for granted semantic Operations.
+`assistant.input` declares how a model can request an existing input Interaction. The app owns
+the tool name, description, argument schema and prompt mapping. The `reply` descriptor is the
+same one used by durable input Interactions. Tool arguments and the student's answer are two
+separate values. The first contains the question proposed by the model, and the second is supplied
+by the authorized participant.
 
-The binding must run the engine with the access policy it claims to support. A workspace path by
-itself gives context. Enforcement comes from the engine or its process boundary. The app may use
-guarded host callbacks with engines that support that alternative.
+An engine receives the JSON Schema projection of the declaration. The Assistant runtime keeps the
+argument validator and prompt mapping in trusted code. For a projected call it resolves the
+declaration by its configured key, validates the untrusted arguments and creates the standard
+durable input Interaction. Malformed calls get a tool error and create no public wait. A native
+engine can instead supply a prompt under an explicitly bound declaration after the adapter
+verifies that the request is an open-text question. The runtime then uses that declaration's
+reply descriptor. The ACP client name, MCP server label and server lifecycle are transport
+configuration and are independent of the tool declaration.
 
-### Persist Conversation and Message in the Data Graph
+For the other bindings, substitute `acpEngine(antigravityConnection)` or
+`langGraphEngine({ graph, checkpointer })`. Both use the projection of the same
+`studentQuestion`. Plan 170 extends projection to explicitly granted semantic Reads, Commands
+and Operations. This first input tool grants authority only to request a reply from the
+participant authorized for the current run. Workspace access comes from the engine or its host
+tools and independent enforcement at that boundary.
 
-Register the built-in Entities through the Assistant module. A Conversation belongs to an
-Assistant and represents its participants, engine binding, opaque session reference and run
-association. Messages belong to a Conversation, carry the public role and content, and retain
-their order and turn correlation. Wollok.ia can relate its exercise and artifacts to the
-Conversation or run. App-level authorization applies to both reading messages and answering
-Interactions. An engine session reference stays server-side.
-
-| Store                  | Durable responsibility                                                                                                                                                                     |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Application Data Graph | Assistant's built-in Conversation and Message Entities and app-owned Entities or relations for exercise artifacts. An active run pointer in the Conversation supports reconnecting the UI. |
-| Existing Task Storage  | Authoritative run state, progress, pending Interaction, claimed reply and terminal outcome. Private adapter correlation may live in the execution checkpoint.                              |
-| Engine or host loop    | Private provider transcript, currently active question and any engine checkpoint. The adapter decides whether the stored reference can reopen that request.                                |
-
-Wollok.ia currently keeps its session association and artifacts in `conversation.json`, uses
-`tasks.sqlite` for durable runs, and reads the OpenCode transcript for visible chat history. The
-local migration needs the SQLite Data Graph adapter from plan 177. Keep Task Storage and evidence
-on their existing interfaces during this change. The app can use one SQLite database for Entity
-and Task adapters once supported. Verify the consistency contract across those adapters explicitly
-and reconcile the Conversation's run pointer against Task Storage on startup.
-
-### Keep Conversation.send as the durable Operation
-
-The minimal first consumer keeps the current input, progress and final output. `assistantTurn`
-would build the explicit start and respond steps that Wollok.ia currently supplies through
-`turnExecution(conversation)`.
+### Keep Conversation.send as one durable turn
 
 ```ts
-// Illustrative override of the built-in Conversation.send operation for Wollok.ia.
-send: operation({
-  input: schema.object({ text: schema.nonEmptyString() }),
-  durable: {
-    runtime: 'in-process',
-    progress: conversationProgress, // Current phase, message and resourceEvidence.
-    finalOutput: schema.boolean(),
-    execution: assistantTurn({
-      assistant: student,
-      conversation: ({ principal }) => conversationForExercise({ principal, exerciseId }),
-      message: ({ input }) => input.text,
-      artifacts: workspace.captureTurnDiff,
-    }),
-  },
-  run: () => Effect.dieMessage('Conversation.send requires durable execution'),
-}),
+// Wollok.ia's durable execution for the existing Conversation.send Operation.
+const execution = assistant.turn({
+  assistant: student,
+  conversation: ({ principal }) => conversationForExercise({ principal, exerciseId }),
+  message: ({ input }) => input.text,
+});
 ```
 
-1. The browser sends only `{ text: 'Creá una clase nueva vacía en solucion.wlk.' }` and receives
-   the usual durable run reference. The server obtains the Principal and the exercise from its
-   trusted context, resolves or creates the built-in Conversation in the Data Graph, and starts
-   one engine prompt.
-2. The adapter maps the missing-name question to a typed input Interaction on that run.
-   `Conversation.answer` can remain the app’s convenience operation. It resolves the run and
-   delegates to the existing authenticated Interaction response path. Task Storage validates and
-   atomically claims the reply before the adapter delivers it to the corresponding tool call.
-3. The app correlates its before/after workspace snapshots to the run, persists the Git diff and
-   exposes the final state through the existing inspection operation. Assistant records the
-   visible messages. The UI continues to use its own chat and diff components.
-4. On reopen, `Conversation.inspect` resolves the saved conversation and the run pointer. A
-   recoverable run reattaches to the original wait. If the engine has lost it, the public run
-   reports interruption and the app can still show the recorded question and any workspace diff.
+Wollok.ia keeps its existing Operation input, progress and output schemas. `assistant.turn`
+supplies the execution steps. The browser sends `{ text }` and observes the returned `runId`.
+The host resolves the exercise and conversation from trusted context. Wollok.ia captures the
+before/after snapshots around that run and keeps diff and tests as app-owned artifacts.
 
-The `artifacts` field is an open authoring choice. The proof can keep diff capture in the
-existing app checkpoint around the turn instead of making a framework artifact callback public.
+Assistant contributes two Entities to the application's Data Graph. A `Conversation` stores the
+Assistant binding, participant association, private engine session locator and active run pointer.
+A `Message` stores the conversation, run, position, role and text, with a public Interaction ID
+for the question and its reply. Record user messages, published questions, claimed replies and
+completed assistant messages at their lifecycle boundaries with stable IDs for idempotent writes.
+Live text updates are run progress. Persisting a draft assistant message during a turn is a
+separate choice from recording the committed history.
 
-### Proposed adapter seam
+| Boundary            | Durable responsibility                                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Data Graph          | Conversation and ordered visible Message history. The conversation's active run pointer is a reconnect aid.            |
+| Task Storage        | Authoritative status, Interaction, claimed reply, usage evidence and the private correlation in execution checkpoints. |
+| Engine or host loop | Provider transcript, original prompt or tool call, and private checkpoint where supported.                             |
+
+Ontahí's packed SQLite proof demonstrates the two stores together in one file using separate
+connections. Wollok.ia still uses its JSON state and engine transcript for parts of the
+experience. Migration remains a separate step. Reconcile the conversation's active run pointer
+against Task Storage on reopen, and use idempotent message identities across the two stores'
+independent commits.
+
+### Contract implemented by an adapter
+
+`JsonValue`, `TaskRunIdentity`, and `ModelResourceUsage` below designate existing Ontahí types.
+Session, turn and reply locators are serializable server-only values. An engine can use structured
+locators or scalar IDs. The runtime persists them without interpreting provider-specific fields.
 
 ```ts
+type ProjectedInput = {
+  key: string;
+  name: string;
+  description: string;
+  inputSchema: JsonValue;
+};
+
+type AssistantTurnEvent =
+  | { kind: 'text'; messageId: string; delta: string }
+  | { kind: 'usage'; attemptId: string; usage: ModelResourceUsage }
+  | {
+      kind: 'input-request';
+      key: string;
+      replyTo: JsonValue;
+      request: { kind: 'tool'; arguments: unknown } | { kind: 'native'; prompt: string };
+    }
+  | { kind: 'completed' }
+  | { kind: 'failed'; message: string };
+
+type ClaimedReply = {
+  interactionId: string;
+  replyTo: JsonValue;
+  value: string;
+};
+
+type AssistantEngineContext = {
+  instructions: string;
+  workspace: { directory: string };
+  interactions: readonly ProjectedInput[];
+};
+
+type AssistantEngineTurn = {
+  recovery: JsonValue;
+  events: AsyncIterable<AssistantTurnEvent>;
+  respond(reply: ClaimedReply): Promise<'accepted' | 'uncertain'>;
+  rejectInput(input: { replyTo: JsonValue; message: string }): Promise<void>;
+  cancel?(): Promise<void>;
+};
+
 type AssistantEngine = {
   capabilities: {
     reattachLiveTurn: boolean;
-    recoverHistory: boolean;
     restorePendingInteraction: boolean;
   };
-  open(input: EngineSessionInput): Promise<EngineSessionRef>;
-  start(input: EngineTurnInput): Promise<EngineTurn>;
-  recover(input: EngineRecoveryInput): Promise<EngineRecoveryOutcome>;
-};
-
-type EngineRecoveryOutcome =
-  | { kind: 'attached'; turn: EngineTurn }
-  | { kind: 'restored'; turn: EngineTurn }
-  | { kind: 'interrupted'; reason: string; effects: 'known' | 'uncertain' };
-
-type EngineTurn = {
-  updates: AsyncIterable<EngineTurnEvent>;
-  respond(reply: ClaimedInteractionReply): Promise<void>;
-  cancel(): Promise<void>;
+  open(context: AssistantEngineContext): Promise<JsonValue>;
+  start(input: {
+    context: AssistantEngineContext;
+    session: JsonValue;
+    run: TaskRunIdentity;
+    text: string;
+    signal: AbortSignal;
+  }): Promise<AssistantEngineTurn>;
+  recover(input: {
+    context: AssistantEngineContext;
+    session: JsonValue;
+    run: TaskRunIdentity;
+    recovery: JsonValue;
+    pending?: { interactionId: string; replyTo: JsonValue };
+    signal: AbortSignal;
+  }): Promise<
+    | { kind: 'attached' | 'restored'; turn: AssistantEngineTurn }
+    | { kind: 'interrupted'; reason: string; effects: 'known' | 'uncertain' }
+  >;
 };
 ```
 
-`EngineTurnEvent` initially needs text deltas, a request that lowers to a typed Interaction,
-usage observations, and a terminal outcome. Optional session context and provider quota/balance
-reads can be added once tested across multiple engines. Keep provider accounts and model choice
-in runtime configuration. Each student's own API key or provider login belongs outside the chat,
-through trusted host setup. A new session can pick another binding when access or quota changes.
+Resolve the engine context again from trusted application configuration when starting or
+recovering. The runtime calls `rejectInput` with a bounded tool error for invalid requests, so
+a suspended MCP call or graph step can receive an error without a durable user wait.
+
+Persist the session and start intent before invoking the engine. A start call may fail after an
+engine accepts it. If the adapter cannot correlate that attempt to an existing prompt, surface
+interruption and effect uncertainty. Persist the turn locator and the input request's
+`replyTo` with the public Interaction checkpoint before exposing the wait. Ontahí assigns the
+public Interaction ID, reauthorizes the answer, validates it against `reply`, and atomically
+claims it. The adapter receives only the claimed answer and its private delivery locator.
+`recover` locates the same turn and verifies its outstanding request. The runtime uses the
+persisted claim to decide whether delivery is required. An adapter must surface uncertainty when
+it cannot establish what happened to an earlier delivery. Recurring text and usage from
+reattachment need stable correlation to avoid replaying visible updates or incrementing token
+totals twice. Cancellation is advertised only where the adapter can service it. Context occupancy
+and provider quota reads stay outside the required turn contract.
+
+| Adapter                 | Opening and streaming                                                                                 | Asking and responding                                                                                                                                              | Recovery                                                                                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| OpenCode                | Open and observe the local session. Normalize SSE and snapshots into text and usage.                  | Bind the native open-question event to the app's input declaration. Translate a claimed reply into a reply to the original OpenCode request.                       | Reattach to the live session and verify the question is still pending. Engine process death was outside the shared-flow proof.             |
+| ACP with Antigravity    | Open an ACP session with an MCP tool projection and translate `session/update` chunks.                | Publish the supplied declaration via `tools/list`. Translate the call's arguments into an input request and resolve the original MCP call with the claimed answer. | Reattach while the original prompt and MCP request survive. In the process-death spike, history reloaded but the pending request was lost. |
+| LangGraph with DeepSeek | Open a thread with a SQLite checkpointer and translate the host model loop's streamed text and usage. | Project the same schema as a provider function. Persist the prompt as a graph interrupt and deliver the claimed reply with `Command({ resume })`.                  | Reopen the saved thread and find the interrupt for the original run. Completed-run retries must return without another edit or model call. |
+
+The local Wollok.ia seam uses snapshots and streams to exercise these boundaries. The
+`AsyncIterable` contract above is the proposed Ontahí surface. Generalize the event mapping after
+capturing equivalent conformance tests for provider-owned requests and checkpointed interrupts.
 
 ## Execution slices and acceptance
 
-1. Agree on the public session and operation boundary and the built-in Conversation and Message
-   schemas, access policies and extension points.
-2. Complete the SQLite Data Graph work in plan 177 before migrating persistent local Wollok.ia
-   conversations. Prove conversation and ordered Message persistence alongside Task Storage.
-3. Extract a small seam in Wollok.ia and run the current OpenCode integration through it. Preserve
-   the UI, progress, evidence, question history and diff. Add Antigravity as the first ACP-backed
-   comparison, including the MCP input fallback.
-4. Run the same seam against the host-owned LangGraph loop to prove durable pending-turn recovery.
-   Decide how the Task runtime and private checkpoint cooperate. Reuse plan 170 tool projection or
-   document the exact dependency before exposing public kit APIs.
-5. Propose the minimal Ontahi API and app migration from that evidence. Update the existing Atlas
-   shape and conformance matrix when the contract is agreed and proved.
+1. Review the proposed Assistant definition, interaction declaration and adapter contract.
+2. Use the packed SQLite composition proof from plan 177 as the baseline for built-in Entity
+   persistence. Verify the Assistant schema and application authorization on that baseline.
+3. Turn the local OpenCode, Antigravity and LangGraph rehearsals into a repeatable consumer
+   conformance fixture. Assert that the app-owned declaration projects to both ACP/MCP and the
+   in-process model function, and that both flows use the same Input Interaction contract.
+4. Prove recovery and failure outcomes, including retained engine effects, and test concurrent
+   reply claims and uncertain delivery separately. Reuse plan 170's projection boundary as its
+   grant capabilities become available.
+5. Migrate the local Wollok.ia history and run association to the built-in Entities, preserving
+   the visible transcript and app-owned diff/tests. Update Atlas and the compatibility matrix
+   once the contracts have executable evidence.
 
 - [ ] Both canonical prompts run through the same public Operation, with text, question, reply,
       final outcome and Git diff correlated to one run.
+- [ ] One app-owned input declaration projects to ACP/MCP and a provider function. Both reject
+      invalid arguments and suspend the original run using the same typed Interaction.
 - [ ] Browser reconnect and host restart with a still-running engine can reattach where supported.
 - [ ] A full engine restart either restores the original pending interaction or surfaces interruption
       without silently resending the turn. Run one recovery proof of each outcome.
@@ -393,10 +478,11 @@ through trusted host setup. A new session can pick another binding when access o
 
 - What is the minimum built-in Conversation and Message schema? How can apps add related
   exercise fields without copying the supplied model?
-- What is the minimum checkpoint protocol for a restartable adapter, and who persists the
-  private correlation before the public Interaction becomes visible?
-- Does `assistantTurn` belong in an opt-in package or beside durable Operation authoring? Which
-  parts are already supplied by the existing operation binding and resource contracts?
+- How should the public progress schema consolidate live text deltas and replayed message
+  snapshots across reconnects?
+- What acknowledgement is sufficient to mark a claimed reply delivered for each adapter?
+- Which parts of `assistant.turn` belong in the opt-in Assistant module versus the existing
+  durable Operation authoring API?
 - What is a recoverable error versus a terminal interruption, and which retained tool effects
   should be surfaced in Devtools?
 - Which ACP event and effect mappings are reusable across compatible engines, and which require
