@@ -189,3 +189,36 @@ same database transaction. The consumer test recreates both the application and 
 pool and reads the original translation before editing again. It verifies that a newer
 publication survives a late response from the preceding revision. ResourceQuota uses a server
 Entity declaration so application composition and governance queries share the same identity.
+
+## BookOps block translation checkpoint
+
+The BookOps translator proof uses the published Ontahí alpha.32 API and the existing
+`translateContent` function inside an Operation. One fixture book has two published Spanish
+block translations. The variant key is book, block, and locale; the source revision is the
+block's content hash. Editing one block schedules only that variant. While its provider
+response is paused, reads return the previous publication with stale freshness and the
+neighboring block stays current. After publication, only the edited block has a new content
+hash and translation, and a further scan schedules no work.
+
+The proof uses a controlled provider and in-memory storage. BookOps still needs a
+revision-checked publication adapter for its existing Supabase translation rows before the
+CLI or reader adopts the same lifecycle. The SQL comparison and upsert must commit together
+to reject a response that finishes after another source edit.
+
+## BookOps Supabase publication checkpoint
+
+BookOps now exercises the guarded publication contract against local Supabase through its
+existing translate runner and repository. A service-only RPC locks the original block and its
+book ownership, compares the captured content hash, and upserts the existing translation row
+in one transaction. Translation sync continues to import existing artifacts.
+
+In the integration fixture, one book has two published Spanish blocks. Editing one block
+schedules only that block. The previous publication stays readable while the response is
+paused. A second edit publishes through a fresh attempt, and release of the older response
+cannot replace that publication. The neighboring block retains its original translation row.
+The normal BookOps translate runner now uses the published derived-variant API for its
+freshness reads and refreshes. Its derivation Operation reuses BookOps field translation,
+and its publication adapter delegates to the Supabase RPC. BookOps owns scope, locale,
+progress reporting, and the reader's persisted translation shape.
+
+Implementation and local Supabase race test: [BookOps #545](https://github.com/javifernandes/bookops/pull/545).
