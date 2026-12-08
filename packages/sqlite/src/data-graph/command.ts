@@ -2,6 +2,7 @@ import {
   liftEntityReferenceRecord,
   lowerEntityReferenceRecord,
   type GraphCommandSpec,
+  type RelationConstraintRejection,
 } from '@ontahi/core';
 import { createSqlQueryCompiler, type SqlEntityMapping } from '@ontahi/sql';
 
@@ -21,8 +22,12 @@ export class SqliteDataGraphError extends Error {
       | 'invalid_command'
       | 'execution_failed'
       | 'cardinality_mismatch'
-      | 'entity_mutation_condition_not_met',
+      | 'entity_mutation_condition_not_met'
+      | 'relationship_precondition_failed'
+      | 'relation_constraint_rejected'
+      | 'ordered_relationship_rejected',
     readonly cause?: unknown,
+    readonly rejection?: RelationConstraintRejection,
   ) {
     super(message);
     this.name = 'SqliteDataGraphError';
@@ -66,22 +71,44 @@ export const runSqliteCommand = <TResult>(
   const returningSql = returning?.length
     ? ` RETURNING ${returning.map(field => `${column(field)} AS ${quoteIdentifier(field)}`).join(', ')}`
     : '';
-  const payload = () => {
-    if (!command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload))
-      throw invalid('SQLite command requires a single record payload.');
-    const row = lowerEntityReferenceRecord(root, command.payload);
+  const payload = (input: unknown) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input))
+      throw invalid('SQLite command requires a record payload.');
+    const row = lowerEntityReferenceRecord(root, input as Record<string, unknown>);
     return Object.entries(row).map(
       ([field, value]) => [column(field), encodeSqliteFieldValue(root, field, value)] as const,
     );
   };
-  let statement: string;
-  let values: unknown[];
-  if (operation === 'insert') {
-    const fields = payload();
-    values = fields.map(([, value]) => value);
-    statement = fields.length
-      ? `INSERT INTO ${table} (${fields.map(([name]) => name).join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`
+  type Statement = { text: string; values: unknown[] };
+  const insert = (input: unknown): Statement => {
+    const fields = payload(input);
+    const names = fields.map(([name]) => name);
+    const values = fields.map(([, value]) => value);
+    const text = names.length
+      ? `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`
       : `INSERT INTO ${table} DEFAULT VALUES`;
+    if (operation !== 'upsert') return { text, values };
+    const { strategy, conflictOn } = command.upsert ?? {};
+    if (strategy !== 'merge' && strategy !== 'ignore')
+      throw invalid('SQLite upsert requires a merge or ignore strategy.');
+    if (!conflictOn?.length || new Set(conflictOn).size !== conflictOn.length)
+      throw invalid('SQLite upsert requires distinct conflict fields.');
+    const conflict = conflictOn.map(column);
+    if (conflict.some(name => !names.includes(name) || values[names.indexOf(name)] === undefined))
+      throw invalid('SQLite upsert payload is missing a conflict field.');
+    const resolution =
+      strategy === 'ignore'
+        ? 'DO NOTHING'
+        : `DO UPDATE SET ${names.map(name => `${name} = excluded.${name}`).join(', ')}`;
+    return { text: `${text} ON CONFLICT (${conflict.join(', ')}) ${resolution}`, values };
+  };
+  let statements: Statement[];
+  if (operation === 'insert') {
+    statements = [insert(command.payload)];
+  } else if (operation === 'upsert') {
+    const inputs = Array.isArray(command.payload) ? command.payload : [command.payload];
+    if (!inputs.length) throw invalid('SQLite upsert requires at least one record.');
+    statements = inputs.map(insert);
   } else if (operation === 'update' || operation === 'delete') {
     const selectionValues: unknown[] = [];
     const selection = compileSelection(command.selection, mapping, selectionValues);
@@ -89,22 +116,32 @@ export const runSqliteCommand = <TResult>(
       cardinality === 'one'
         ? `(${selection}) AND (SELECT COUNT(*) FROM ${table} WHERE ${selection}) = 1`
         : selection;
-    const fields = operation === 'update' ? payload() : [];
+    const fields = operation === 'update' ? payload(command.payload) : [];
     if (operation === 'update' && fields.length === 0)
       throw invalid('SQLite update requires at least one assignment.');
-    statement =
+    const text =
       operation === 'delete'
         ? `DELETE FROM ${table} WHERE ${where}`
         : `UPDATE ${table} SET ${fields.map(([name]) => `${name} = ?`).join(', ')} WHERE ${where}`;
-    values = [...fields.map(([, value]) => value), ...selectionValues];
+    const values = [...fields.map(([, value]) => value), ...selectionValues];
     if (cardinality === 'one') values.push(...selectionValues);
+    statements = [{ text, values }];
   } else {
-    throw invalid(`SQLite Data Graph does not support ${operation} in this slice.`);
+    throw invalid(`SQLite Data Graph does not support ${operation}.`);
   }
-  const prepared = database.prepare(statement + returningSql);
-  const parameters = values.map(sqliteParameter);
-  const rows = returningSql ? prepared.all(...parameters) : [];
-  const changed = returningSql ? rows.length : Number(prepared.run(...parameters).changes);
+  const rows: unknown[] = [];
+  let changed = 0;
+  for (const { text, values } of statements) {
+    const prepared = database.prepare(text + returningSql);
+    const parameters = values.map(sqliteParameter);
+    if (returningSql) {
+      const returned = prepared.all(...parameters);
+      rows.push(...returned);
+      changed += returned.length;
+    } else {
+      changed += Number(prepared.run(...parameters).changes);
+    }
+  }
   if (cardinality === 'one' && changed !== 1) {
     throw new SqliteDataGraphError(
       `Expected exactly one affected SQLite row, got ${changed}.`,

@@ -47,7 +47,7 @@ const databaseFixture = async () => {
   };
 };
 
-if (sqlite) dataGraphRuntimeConformance('SQLite', databaseFixture, { upsert: false });
+if (sqlite) dataGraphRuntimeConformance('SQLite', databaseFixture);
 else it.skip('requires a Node host with node:sqlite for file-backed conformance', () => {});
 
 const insert = (id: string, slug = id): GraphCommandSpec => ({
@@ -128,6 +128,36 @@ describe.skipIf(!sqlite)('SQLite Data Graph storage', () => {
           updated: [{ values: { label: 'updated' } }],
         });
       }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('rolls back a failed upsert batch even when the outer transaction catches it', async () => {
+    const fixture = await databaseFixture();
+    try {
+      const upsert: GraphCommandSpec = {
+        ...insert('new-book', 'new-slug'),
+        operation: 'upsert',
+        payload: [insert('new-book', 'new-slug').payload, insert('book-1', 'other-slug').payload],
+        upsert: { conflictOn: ['slug'], strategy: 'ignore' },
+      };
+      await Effect.runPromise(
+        fixture.runtime.transaction(tx =>
+          Effect.gen(function* () {
+            const result = yield* Effect.either(tx.runCommand(upsert));
+            expect(result).toMatchObject({ _tag: 'Left', left: { reason: 'execution_failed' } });
+            expect(yield* tx.get(byId('new-book'), undefined)).toBeNull();
+            yield* tx.runCommand(insert('outer-commit'));
+          }),
+        ),
+      );
+      await expect(
+        Effect.runPromise(fixture.runtime.get(byId('new-book'), undefined)),
+      ).resolves.toBeNull();
+      await expect(
+        Effect.runPromise(fixture.runtime.get(byId('outer-commit'), undefined)),
+      ).resolves.toMatchObject({ id: 'outer-commit' });
     } finally {
       await fixture.close();
     }
