@@ -1,0 +1,188 @@
+import {
+  hasEntityMutationCondition,
+  materializeEntityMutationDelta,
+  toEntityMutationGraphCommand,
+  type DataGraphExecutionRuntime,
+  type DataGraphTransactionCapability,
+  type EntityMutationCommandExecutionRuntime,
+  type GraphCommandSpec,
+} from '@ontahi/core';
+import { createSqlMappingRegistry, createSqlReadRuntime, type SqlEntityMapping } from '@ontahi/sql';
+import { Cause, Effect, Stream } from 'effect';
+
+import { runSqliteCommand, SqliteDataGraphError } from './command.js';
+import {
+  normalizeSqliteRow,
+  sqliteDialect,
+  sqliteParameter,
+  type SqliteDataGraphDatabase,
+} from './database.js';
+
+export type SqliteDataGraphRuntime = DataGraphExecutionRuntime<SqliteDataGraphError> &
+  EntityMutationCommandExecutionRuntime<SqliteDataGraphError>;
+export type SqliteTransactionDataGraphRuntime = SqliteDataGraphRuntime &
+  DataGraphTransactionCapability<SqliteDataGraphRuntime, SqliteDataGraphError>;
+
+const connections = new WeakMap<
+  SqliteDataGraphDatabase,
+  ReturnType<typeof Effect.unsafeMakeSemaphore>
+>();
+export const connectionLock = (database: SqliteDataGraphDatabase) => {
+  const existing = connections.get(database);
+  if (existing) return existing;
+  const lock = Effect.unsafeMakeSemaphore(1);
+  connections.set(database, lock);
+  return lock;
+};
+
+export const createSqliteDataGraphRuntime = ({
+  database,
+  mappings,
+}: {
+  database: SqliteDataGraphDatabase;
+  mappings: readonly SqlEntityMapping[];
+}): SqliteTransactionDataGraphRuntime => {
+  const registry = createSqlMappingRegistry(mappings);
+  const lock = connectionLock(database);
+  const fail = (cause: unknown) =>
+    cause instanceof SqliteDataGraphError
+      ? cause
+      : new SqliteDataGraphError('SQLite Data Graph operation failed.', 'execution_failed', cause);
+  const statement = (sql: string) => Effect.try({ try: () => database.exec(sql), catch: fail });
+
+  const createScopedRuntime = (ensureActive: () => void): SqliteDataGraphRuntime => {
+    const reads = createSqlReadRuntime({
+      mappings,
+      dialect: sqliteDialect,
+      normalizeRow: normalizeSqliteRow,
+      executeQuery: async <TRow extends Record<string, unknown>>({
+        text,
+        values,
+      }: {
+        text: string;
+        values: unknown[];
+      }) => {
+        ensureActive();
+        return { rows: database.prepare(text).all(...values.map(sqliteParameter)) as TRow[] };
+      },
+      Error: SqliteDataGraphError,
+    });
+    const runCommand = <TResult>(command: GraphCommandSpec<any, any, TResult>) =>
+      Effect.try({
+        try: () => {
+          ensureActive();
+          const mapping = registry.get(command.root);
+          if (!mapping)
+            throw new SqliteDataGraphError(
+              `Unmapped SQLite Entity ${command.root.name}.`,
+              'invalid_command',
+            );
+          database.exec('SAVEPOINT ontahi_graph_command');
+          try {
+            const result = runSqliteCommand(database, mapping, command);
+            database.exec('RELEASE SAVEPOINT ontahi_graph_command');
+            return result;
+          } catch (error) {
+            try {
+              database.exec('ROLLBACK TO SAVEPOINT ontahi_graph_command');
+              database.exec('RELEASE SAVEPOINT ontahi_graph_command');
+            } catch (rollbackError) {
+              throw new AggregateError([error, rollbackError], 'SQLite command rollback failed.');
+            }
+            throw error;
+          }
+        },
+        catch: fail,
+      });
+    return {
+      ...reads,
+      runCommand,
+      runEntityMutationCommand: command =>
+        Effect.try({
+          try: () => {
+            const mapping = mappings.find(
+              candidate => candidate.entity.name === command.entityName,
+            );
+            if (!mapping)
+              throw new SqliteDataGraphError(
+                `Unmapped SQLite Entity ${command.entityName}.`,
+                'invalid_command',
+              );
+            return {
+              entity: mapping.entity,
+              spec: toEntityMutationGraphCommand(mapping.entity, command),
+            };
+          },
+          catch: fail,
+        }).pipe(
+          Effect.flatMap(({ entity, spec }) =>
+            runCommand(spec).pipe(
+              Effect.map(values => materializeEntityMutationDelta(entity, command, values)),
+              Effect.mapError(error =>
+                hasEntityMutationCondition(command) && error.reason === 'cardinality_mismatch'
+                  ? new SqliteDataGraphError(
+                      'Entity mutation condition was not satisfied.',
+                      'entity_mutation_condition_not_met',
+                      error,
+                    )
+                  : error,
+              ),
+            ),
+          ),
+        ),
+    };
+  };
+
+  const reads = createScopedRuntime(() => {});
+  const protect = <A, E>(work: Effect.Effect<A, E>) => lock.withPermits(1)(work);
+  const transaction: SqliteTransactionDataGraphRuntime['transaction'] = work =>
+    lock.withPermits(1)(
+      Effect.uninterruptibleMask(restore =>
+        statement('BEGIN IMMEDIATE').pipe(
+          Effect.zipRight(
+            Effect.suspend(() => {
+              let active = true;
+              const scoped = createScopedRuntime(() => {
+                if (!active)
+                  throw new SqliteDataGraphError(
+                    'SQLite Data Graph transaction has ended.',
+                    'execution_failed',
+                  );
+              });
+              return restore(Effect.suspend(() => work(scoped))).pipe(
+                Effect.tap(() => statement('COMMIT')),
+                Effect.catchAllCause(cause =>
+                  statement('ROLLBACK').pipe(
+                    Effect.matchEffect({
+                      onFailure: error =>
+                        Effect.failCause(Cause.sequential(cause, Cause.fail(error))),
+                      onSuccess: () => Effect.failCause(cause),
+                    }),
+                  ),
+                ),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    active = false;
+                  }),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+
+  return {
+    transaction,
+    get: (query, params) => protect(reads.get(query, params)),
+    run: (query, params) => protect(reads.run(query, params)),
+    count: (query, params) => protect(reads.count(query, params)),
+    stream: (query, params) =>
+      Stream.fromEffect(protect(reads.run(query, params))).pipe(
+        Stream.flatMap(Stream.fromIterable),
+      ),
+    runCommand: command => transaction(runtime => runtime.runCommand(command)),
+    runEntityMutationCommand: command =>
+      transaction(runtime => runtime.runEntityMutationCommand(command)),
+  };
+};

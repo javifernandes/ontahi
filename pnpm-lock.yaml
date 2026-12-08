@@ -855,6 +855,12 @@ importers:
       '@ontahi/core':
         specifier: workspace:*
         version: link:../core
+      '@ontahi/sql':
+        specifier: workspace:*
+        version: link:../sql
+      effect:
+        specifier: ^3.21.0
+        version: 3.21.0
     devDependencies:
       '@types/node':
         specifier: ^20.0.0
@@ -862,9 +868,6 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^4.0.18
         version: 4.1.10(vitest@4.1.10)
-      effect:
-        specifier: 3.21.0
-        version: 3.21.0
       typescript:
         specifier: 5.9.3
         version: 5.9.3

@@ -17,7 +17,7 @@ Related plans:
 4. [153d. LangGraph Task Runtime Comparison](../done/153d-langgraph-task-runtime-comparison.md)
 5. [163. Operation Implementation Bindings and Variants](../current/163-operation-implementation-bindings-and-variants.md)
 6. [170. Model Tool Projection and Agentic Operation Execution](../next/170-model-tool-projection-and-agentic-operation-execution.md)
-7. [177. SQLite Data Graph and Local Runtime](../next/177-sqlite-data-graph-and-local-runtime.md)
+7. [177. SQLite Data Graph and Local Runtime](../current/177-sqlite-data-graph-and-local-runtime.md)
 
 ## Summary
 

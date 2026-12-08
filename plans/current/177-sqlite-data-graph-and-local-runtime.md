@@ -1,6 +1,6 @@
 # 177. SQLite Data Graph and Local Runtime
 
-Status: next
+Status: current
 
 Canonical ID: `ontahi://plans/177-sqlite-data-graph-and-local-runtime`
 
@@ -26,13 +26,21 @@ conformance cases as references for each capability.
    many-to-many edges, and ordered Relations. Exercise two connections, including stale writes and
    competing updates. Establish the SQLite version and driver support, explicit type conversions,
    migration ownership, foreign keys, and diagnostics for unsupported mappings or physical types.
-3. **Verify the local composition.** Expose `@ontahi/sqlite/data-graph` alongside `/tasks`. Restart a
+3. **Verify the local composition.** Exercise the packed `@ontahi/sqlite/data-graph` and `/tasks` exports together. Restart a
    representative app over the same database and recover its Entities, Relations, and a waiting
    Task. Describe the transaction guarantees of each adapter and the boundary between them.
 4. **Assess durable Events separately.** Inventory the remaining capabilities for a full local
    stack. If a host needs retained delivery, prove occurrence retention, leases, retry, and
    Event-wait resumption in a separate slice. Document observation and worker capabilities
    according to the evidence.
+
+## First slice
+
+`@ontahi/sqlite/data-graph` composes a host-owned synchronous SQLite connection with the generic
+SQL mappings, query compiler, and read runtime. SQLite owns parameter and row conversion, CRUD
+`RETURNING`, and connection-scoped transactions. The initial conformance harness uses a real
+file for reads, nested projections, exact-row CRUD, and rollback. Upsert, relationship commands,
+and full local Data Graph and Task composition stay in the later slices above.
 
 ## Acceptance
 
