@@ -9,19 +9,22 @@ import {
   parseModelCommandProtocolRequest,
   parseModelCommandProtocolResponse,
   toModelCommandProtocolRequest,
-  toModelCommandProtocolResult,
 } from './index.js';
 
 const registry = createRuntimeProtocolRegistry([modelCommandRuntimeProtocolFamily] as const);
 
 it('round-trips presented operation output only on a completed invocation', () => {
   const output = { listId: 'new-list', created: 2 };
-  const result = toModelCommandProtocolResult({
-    status: 'executed',
-    message: 'List created.',
-    request: { kind: 'invoke', operationId: 'TodoList.createWithItems', input: {} },
-    operationOutput: output,
-  });
+  const result = {
+    version: 1,
+    kind: 'model-command-result',
+    result: {
+      status: 'executed',
+      message: 'List created.',
+      request: { kind: 'invoke', operationId: 'TodoList.createWithItems', input: {} },
+      operationOutput: output,
+    },
+  };
   expect(parseModelCommandProtocolResponse(result)).toEqual({ success: true, response: result });
   expect(
     parseModelCommandProtocolResponse({
