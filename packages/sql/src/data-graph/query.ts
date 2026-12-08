@@ -48,7 +48,7 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
     expression: SelectionExpression,
     mapping: SqlEntityMapping,
     values: unknown[],
-    compileLeaf: SqlSelectionLeafCompiler,
+    compileLeaf: (...args: [...Parameters<SqlSelectionLeafCompiler>, SqlEntityMapping]) => string,
     description: string,
     context?: { mappings: readonly SqlEntityMapping[]; qualifier: string; nextAlias: () => string },
   ): string => {
@@ -104,7 +104,7 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
       : resolveSqlFieldSql(mapping, predicate.fieldName);
     if (!fieldSql)
       throw new Error(`Field ${mapping.entity.name}.${predicate.fieldName} is not mapped.`);
-    return compileLeaf(predicate, fieldSql, values);
+    return compileLeaf(predicate, fieldSql, values, mapping);
   };
 
   const compileSqlSelectionWith = (
@@ -118,22 +118,31 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
       lowerSelectionReferences(expression),
       mapping,
       values,
-      compileLeaf,
+      (predicate, column, values) => compileLeaf(predicate, column, values),
       description,
     );
 
-  const compileSqlSelectionLeaf: SqlSelectionLeafCompiler = (predicate, quotedColumn, values) => {
+  const compileSqlSelectionLeaf = (
+    predicate: SelectionPredicate,
+    quotedColumn: string,
+    values: unknown[],
+    mapping: SqlEntityMapping,
+  ) => {
+    const bind = (value: unknown) => {
+      values.push(
+        dialect.encodeSelectionValue
+          ? dialect.encodeSelectionValue(mapping.entity, predicate.fieldName, value)
+          : value,
+      );
+      return dialect.placeholder(values.length);
+    };
     if (predicate.operator === 'isNull') return `${quotedColumn} IS NULL`;
     if (predicate.operator === 'in') {
       if (predicate.values.length === 0) return 'FALSE';
-      const placeholders = predicate.values.map(value => {
-        values.push(value);
-        return dialect.placeholder(values.length);
-      });
+      const placeholders = predicate.values.map(bind);
       return `${quotedColumn} IN (${placeholders.join(', ')})`;
     }
 
-    values.push(predicate.value);
     const operator = {
       eq: '=',
       lte: '<=',
@@ -141,14 +150,21 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
       gte: '>=',
       gt: '>',
     }[predicate.operator];
-    return `${quotedColumn} ${operator} ${dialect.placeholder(values.length)}`;
+    return `${quotedColumn} ${operator} ${bind(predicate.value)}`;
   };
 
   const compileSqlSelection = (
     expression: SelectionExpression,
     mapping: SqlEntityMapping,
     values: unknown[],
-  ): string => compileSqlSelectionWith(expression, mapping, values, compileSqlSelectionLeaf);
+  ): string =>
+    compileSqlSelectionTree(
+      lowerSelectionReferences(expression),
+      mapping,
+      values,
+      compileSqlSelectionLeaf,
+      'selection',
+    );
 
   const collectSelectedFieldNames = (selection: Record<string, unknown>) => {
     const selected = new Set<string>();

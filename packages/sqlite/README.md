@@ -1,4 +1,6 @@
-# SQLite Task Storage
+# SQLite adapters
+
+## Task Storage
 
 `@ontahi/sqlite/tasks` stores Ontahi Task runs and execution checkpoints in SQLite. The app
 opens and closes the connection. This example uses `node:sqlite` on Node 24.
@@ -28,3 +30,40 @@ run a single in-process executor against the file. A claim has one winner across
 Execution after a crash can replay a step. This package supplies Task Storage and relies on the
 configured runtime for execution and resumption. It supplies no worker leases or cross-process
 observation stream. Inspect the persisted snapshot to read the current state from another process.
+
+## Data Graph
+
+`@ontahi/sqlite/data-graph` is the initial adapter for graph reads, Entity CRUD and
+compositional transactions. The app creates the schema and owns the connection.
+
+```ts
+import { DatabaseSync } from 'node:sqlite';
+import { field } from '@ontahi/core';
+import { entity } from '@ontahi/core/entity';
+import { ontahi } from '@ontahi/core/runtime/server';
+import { createSqliteDataGraphStorage } from '@ontahi/sqlite/data-graph';
+
+const database = new DatabaseSync('./exercise.sqlite');
+database.exec(`
+  PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 5000;
+  CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+`);
+
+const Note = entity('Note', { id: field.id(), title: field.string() });
+const storage = createSqliteDataGraphStorage({ database });
+const application = ontahi({ storage, entities: [Note] });
+```
+
+The first slice reuses SQL naming and parameterized reads, including projections, counts, ordering,
+nested relations and exact-one reads. It supports insert, bulk insert, update and delete, with
+returned rows and exact-one mutation guards. The conformance suite uses file-backed
+`node:sqlite` on Node 24. Supply SQLite 3.35 or newer for `RETURNING` and explicit null ordering.
+Store booleans as integer 0 or 1 and JSON as text. Scalar predicates accept strings, finite
+numbers, booleans and null. Schemas, indexes and migrations are app-owned.
+
+Data Graph transactions use `BEGIN IMMEDIATE` and protect operations on the same adapter
+connection. Use a dedicated connection, distinct from Task Storage, even when both use the same
+file. A transaction groups its Data Graph commands and can roll them back together.
+Upsert, relation mutation commands, relational membership filters, and cross-adapter atomicity
+are outside this slice.
