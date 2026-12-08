@@ -114,6 +114,29 @@ it('reports a durable Operation as started with its child Task identity', async 
   });
 });
 
+it('returns only the result data selected by the operation binding', async () => {
+  const f = fixture();
+  const present = vi.fn(() => ({
+    message: 'Document renamed.',
+    operationOutput: { renamed: true },
+  }));
+  const runtime = createModelCommandRuntime({
+    application: f.application,
+    provider: { generate: f.generate },
+    authorize: f.authorize,
+    scope: async () => ({ bindings: { 'Document.rename': { ...f.binding, present } } }),
+  });
+
+  await expect(
+    runtime.submit({ text: 'Rename to Notes' }, new AbortController().signal),
+  ).resolves.toMatchObject({
+    status: 'executed',
+    message: 'Document renamed.',
+    operationOutput: { renamed: true },
+  });
+  expect(present).toHaveBeenCalledWith('Notes');
+});
+
 it('preserves provider resource usage beside the executed semantic result', async () => {
   const f = fixture();
   const runtime = createModelCommandRuntime({

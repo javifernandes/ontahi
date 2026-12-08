@@ -6,6 +6,7 @@ import type {
   TaskRunIdentity,
 } from '@ontahi/core/runtime/contracts';
 import type { RuntimeModelCommandResult } from '@ontahi/core/runtime/protocol';
+import { isRecord } from '@ontahi/core/value/object';
 import { useModelCommand } from '@ontahi/react/graph';
 import {
   ArrowUp,
@@ -20,6 +21,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
+import { isTodoListCreationResult } from '../../../../src/todo-list-creation-result.js';
+
+import { CommandChatApproval, getListCreationApprovalRequest } from './CommandChatApproval.js';
+import { TodoListCreated } from './TodoListCreated.js';
+import { TodoListCreationStopped } from './TodoListCreationStopped.js';
 import { useDictationCountdown } from './useDictationCountdown.js';
 import { useSpeechInput } from './useSpeechInput.js';
 import { useSpeechOutput } from './useSpeechOutput.js';
@@ -28,6 +34,9 @@ type Entry = {
   id: number;
   request: string;
   reply?: string;
+  listCreation?:
+    | { outcome: 'created'; name: string; created: number; spanish: boolean }
+    | { outcome: 'rejected' | 'failed'; spanish: boolean; message?: string };
   status: 'pending' | 'interaction' | 'started' | 'executed' | 'answered' | 'unresolved' | 'failed';
   run?: TaskRunIdentity;
   interaction?: TaskPendingInteraction;
@@ -81,7 +90,12 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
   const busy = useRef(false);
   const sequence = useRef(0);
 
-  const answer = (id: number, status: Entry['status'], reply: string) => {
+  const answer = (
+    id: number,
+    status: Entry['status'],
+    reply: string,
+    listCreation?: Entry['listCreation'],
+  ) => {
     voice.speak(reply);
     setEntries(previous =>
       previous.map(candidate =>
@@ -90,6 +104,7 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
               ...candidate,
               status,
               reply,
+              listCreation,
               run: undefined,
               interaction: undefined,
               responding: false,
@@ -116,6 +131,22 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
             : candidate,
         ),
       );
+      return;
+    }
+    if (
+      outcome.status === 'executed' &&
+      outcome.request?.kind === 'invoke' &&
+      outcome.request.operationId === 'TodoList.createWithItems' &&
+      isRecord(outcome.request.input) &&
+      typeof outcome.request.input.name === 'string' &&
+      isTodoListCreationResult(outcome.operationOutput)
+    ) {
+      answer(id, outcome.status, outcome.message, {
+        outcome: 'created',
+        name: outcome.request.input.name,
+        created: outcome.operationOutput.created,
+        spanish: speech.language.toLowerCase().startsWith('es'),
+      });
       return;
     }
     answer(id, outcome.status, outcome.message);
@@ -168,6 +199,34 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
     );
     try {
       const result = await respond(entry.run, response);
+      if (
+        entry.interaction.kind === 'approval' &&
+        getListCreationApprovalRequest(entry.interaction)
+      ) {
+        const spanish = speech.language.toLowerCase().startsWith('es');
+        if (
+          !result.ok &&
+          'decision' in response &&
+          response.decision === 'approve' &&
+          result.taskFailureCode === 'model_interpretation_failed:command_execution_failed'
+        ) {
+          answer(entry.id, 'failed', result.message, {
+            outcome: 'failed',
+            spanish,
+            message: result.message,
+          });
+          return;
+        }
+        if (
+          result.ok &&
+          result.value.status === 'unresolved' &&
+          'decision' in response &&
+          response.decision === 'reject'
+        ) {
+          answer(entry.id, 'unresolved', result.value.message, { outcome: 'rejected', spanish });
+          return;
+        }
+      }
       if (!result.ok) {
         answer(entry.id, 'failed', result.message ?? 'The response could not be applied.');
         return;
@@ -218,18 +277,26 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
                   <span className='sr-only'>You: </span>
                   {entry.request}
                 </p>
-                <p className='command-chat-message from-assistant'>
-                  <span className='sr-only'>Assistant: </span>
-                  {entry.status === 'pending' ? (
-                    <span className='command-chat-thinking' aria-label='Interpreting…'>
-                      <i />
-                      <i />
-                      <i />
-                    </span>
+                {entry.listCreation ? (
+                  entry.listCreation.outcome === 'created' ? (
+                    <TodoListCreated {...entry.listCreation} />
                   ) : (
-                    entry.reply
-                  )}
-                </p>
+                    <TodoListCreationStopped {...entry.listCreation} />
+                  )
+                ) : (
+                  <p className='command-chat-message from-assistant'>
+                    <span className='sr-only'>Assistant: </span>
+                    {entry.status === 'pending' ? (
+                      <span className='command-chat-thinking' aria-label='Interpreting…'>
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      entry.reply
+                    )}
+                  </p>
+                )}
                 {entry.status === 'interaction' && entry.interaction ? (
                   <div
                     className='command-chat-approval'
@@ -242,35 +309,17 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
                     }
                   >
                     {entry.interaction.kind === 'approval' ? (
-                      <>
-                        <span>{entry.interaction.proposal.summary}</span>
-                        <div>
-                          <button
-                            type='button'
-                            disabled={entry.responding}
-                            onClick={() =>
-                              void respondToInteraction(entry, {
-                                interactionId: entry.interaction!.id,
-                                decision: 'reject',
-                              })
-                            }
-                          >
-                            Reject
-                          </button>
-                          <button
-                            type='button'
-                            disabled={entry.responding}
-                            onClick={() =>
-                              void respondToInteraction(entry, {
-                                interactionId: entry.interaction!.id,
-                                decision: 'approve',
-                              })
-                            }
-                          >
-                            Approve
-                          </button>
-                        </div>
-                      </>
+                      <CommandChatApproval
+                        interaction={entry.interaction}
+                        language={speech.language}
+                        disabled={entry.responding}
+                        onDecision={decision =>
+                          void respondToInteraction(entry, {
+                            interactionId: entry.interaction!.id,
+                            decision,
+                          })
+                        }
+                      />
                     ) : entry.interaction.kind === 'input' ? (
                       <form
                         className='command-chat-input'

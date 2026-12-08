@@ -1,0 +1,104 @@
+.todo-list-approval {
+  box-sizing: border-box;
+  display: grid;
+  gap: 0.75rem;
+  width: min(100%, 22rem);
+  padding: 0.85rem 1rem;
+  border: 1px solid #ced8c9;
+  border-radius: 1rem 1rem 1rem 0.3rem;
+  color: #26382e;
+  background: #f6f8f2;
+  overflow-wrap: anywhere;
+}
+
+.todo-list-approval ol {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.todo-list-approval small {
+  display: block;
+  color: #59645b;
+  font-size: 0.8em;
+}
+
+.todo-list-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.todo-list-approval-actions button {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid #bdc7ba;
+  border-radius: 999px;
+  color: #354e3e;
+  background: #fffefa;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.todo-list-approval-actions button:last-child {
+  border-color: #456a51;
+  color: #fafff7;
+  background: #456a51;
+}
+
+.todo-list-approval-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.todo-list-created {
+  align-self: flex-start;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  max-width: 85%;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid #ced8c9;
+  border-radius: 1rem 1rem 1rem 0.3rem;
+  color: #26382e;
+  background: #f6f8f2;
+  overflow-wrap: anywhere;
+}
+
+.todo-list-created small {
+  display: block;
+  color: #59645b;
+}
+
+.todo-list-created-check {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+  color: #305940;
+  background: #dcead9;
+}
+
+.todo-list-created[data-outcome='rejected'] {
+  border-color: #d8d7cd;
+  background: #f3f2eb;
+}
+
+.todo-list-created[data-outcome='rejected'] .todo-list-created-check {
+  color: #53554c;
+  background: #e5e3d8;
+}
+
+.todo-list-created[data-outcome='failed'] {
+  border-color: #e6c9bf;
+  background: #faf0eb;
+}
+
+.todo-list-created[data-outcome='failed'] .todo-list-created-check {
+  color: #873e36;
+  background: #f2d9d0;
+}

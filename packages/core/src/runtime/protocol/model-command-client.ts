@@ -27,7 +27,7 @@ export type RuntimeModelCommandResult = ModelCommandResult<
 
 export type RuntimeModelCommandOutcome =
   | { readonly ok: true; readonly value: RuntimeModelCommandResult }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly message: string; readonly taskFailureCode?: string };
 
 export type RuntimeModelCommandClient = {
   submit(request: ModelCommandRequest): Promise<RuntimeModelCommandOutcome>;
@@ -60,6 +60,9 @@ const modelResultFromSnapshot = (snapshot: TaskSnapshot): RuntimeModelCommandOut
   return {
     ok: false,
     message: snapshot.error?.message ?? `Model command Task ${snapshot.status}.`,
+    ...(snapshot.status === 'failed' && snapshot.error
+      ? { taskFailureCode: snapshot.error.code }
+      : {}),
   };
 };
 

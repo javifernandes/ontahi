@@ -6,16 +6,18 @@ import {
   toGraphReadRequest,
 } from '@ontahi/core';
 import {
+  createTaskBackedModelCommandRuntime,
   withInvocationContext,
   type ModelProvider,
   type PreparedModelCommandRuntime,
 } from '@ontahi/core/runtime/server';
+import { Effect } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TodoApplication } from '../graph.js';
 import { TodoItem, TodoList } from '../todo.js';
 
-import { createTodoModelRuntime } from './runtime.js';
+import { createTodoModelRuntime, todoModelApproval } from './runtime.js';
 const principal = { subject: 'local-test', kind: 'user' as const };
 const dataset = () => {
   if (TodoApplication.storage.kind !== 'in-memory') throw new Error('Requires memory.');
@@ -36,6 +38,7 @@ const submit = (text = 'add buy bread to Shopping') =>
     runtime.submit({ text }, new AbortController().signal),
   );
 beforeEach(() => {
+  dataset().TodoItemSchedule = [];
   dataset().TodoList = [
     { id: 'list-1', name: 'Shopping', color: '#fff' },
     { id: 'list-2', name: 'Other', color: '#fff' },
@@ -138,6 +141,94 @@ const completeSelectionApplication = (
   },
   bindings: { list: { kind: 'entity-match' as const, text: 'Shopping' } },
 });
+
+it.each(['reject', 'approve', 'fail'] as const)(
+  'previews a complete list before %s',
+  async outcome => {
+    vi.stubEnv('TODO_MICELIO_EXPERIMENT', outcome === 'fail' ? '0' : '1');
+    const decision = outcome === 'reject' ? 'reject' : 'approve';
+    try {
+      const name = 'Preparar Uqbar';
+      const titles = ['Confirmar el proyector', 'Ensayar la demo', 'Pulir la portada'];
+      const chat = createTaskBackedModelCommandRuntime({
+        id: `todo-list-proposal-${decision}`,
+        runtime: bind(async () =>
+          proposal('TodoList.createWithItems', { name, titles, scheduleUqbar: true }),
+        ),
+        tasks: TodoApplication.app.task,
+        approval: todoModelApproval,
+      });
+      const signal = new AbortController().signal;
+      const pending = await withInvocationContext({ principal }, () =>
+        chat.submit(
+          { text: 'Armame una lista para preparar la charla de Uqbar', language: 'es' },
+          signal,
+        ),
+      );
+      expect(pending).toMatchObject({
+        status: 'pending',
+        message: '¿Crear la lista «Preparar Uqbar»?',
+        interaction: {
+          kind: 'approval',
+          proposal: { summary: expect.stringContaining('depende de la primera tarea') },
+        },
+      });
+      expect(dataset().TodoList).toHaveLength(2);
+      expect(dataset().TodoItem).toHaveLength(2);
+      if (pending.status !== 'pending') throw new Error('Expected approval.');
+
+      await Effect.runPromise(
+        TodoApplication.app.task.respondToInteraction(
+          pending.run,
+          { interactionId: pending.interaction.id, decision },
+          { actor: { kind: 'user', id: principal.subject } },
+        ),
+      );
+      await vi.waitFor(async () => {
+        const snapshot = await TodoApplication.getTaskSnapshot(pending.run);
+        if (outcome === 'fail') {
+          expect(snapshot).toMatchObject({
+            status: 'failed',
+            error: { code: 'model_interpretation_failed:command_execution_failed' },
+          });
+          return;
+        }
+        expect(snapshot, snapshot.error?.message).toMatchObject({
+          status: 'completed',
+          result:
+            decision === 'approve'
+              ? {
+                  status: 'executed',
+                  operationOutput: { listId: expect.any(String), created: titles.length },
+                }
+              : { status: 'unresolved' },
+        });
+      });
+      if (outcome !== 'approve') {
+        expect(dataset().TodoList).toHaveLength(2);
+        expect(dataset().TodoItem).toHaveLength(2);
+        return;
+      }
+      const created = dataset().TodoList?.find(row => row.name === name);
+      expect(created?.id).toEqual(expect.any(String));
+      expect(dataset().TodoItem?.filter(row => row.list === created?.id)).toEqual(
+        titles.map(title => expect.objectContaining({ title, completed: false })),
+      );
+      const items = dataset().TodoItem!.filter(row => row.list === created?.id);
+      const schedules = dataset().TodoItemSchedule!;
+      expect(schedules).toHaveLength(3);
+      expect(schedules.find(row => row.id === items[1]!.id)).toMatchObject({
+        dependsOn: items[0]!.id,
+      });
+      expect(schedules.find(row => row.id === items[2]!.id)).toMatchObject({
+        availableFrom: expect.any(String),
+        availableUntil: expect.any(String),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 describe('Todo canonical model requests', () => {
   it('deletes the named item while preserving lists and siblings', async () => {

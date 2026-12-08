@@ -7,7 +7,7 @@ import {
   type GraphReadDispatchResponse,
   type GraphReadRequest,
 } from '../../../../data-graph/index.js';
-import { isJsonValue } from '../../../../value/json.js';
+import { isJsonValue, type JsonValue } from '../../../../value/json.js';
 import { isRecord } from '../../../../value/object.js';
 import type {
   ModelCommandRequest,
@@ -60,6 +60,8 @@ export type ModelCommandBinding = Omit<ModelOperationExposure, 'operationId' | '
   /** Override only when the exposed arguments narrow the operation's advertised behavior. */
   description?: string;
   message?: (input: Record<string, unknown>) => string;
+  /** Explicitly select what can be shared with the caller after the operation succeeds. */
+  present?: (output: unknown) => { message: string; operationOutput?: JsonValue } | undefined;
 };
 export type ModelCommandScope = {
   context?: unknown;
@@ -621,13 +623,18 @@ export const createModelCommandRuntime = ({
         run: { taskId: run.taskId, runId: run.runId },
       };
     }
+    const binding = current.bindings?.[proposal.operationId];
+    const presentation = binding?.present?.(result.result.value);
     return {
       status: 'executed',
       message:
-        current.bindings?.[proposal.operationId]?.message?.(
-          proposal.input as Record<string, unknown>,
-        ) ?? 'Operation completed.',
+        presentation?.message ??
+        binding?.message?.(proposal.input as Record<string, unknown>) ??
+        'Operation completed.',
       request: proposal,
+      ...(presentation?.operationOutput === undefined
+        ? {}
+        : { operationOutput: presentation.operationOutput }),
     };
   };
 

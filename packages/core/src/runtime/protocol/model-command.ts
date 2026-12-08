@@ -65,6 +65,7 @@ const resultKeys = new Set([
   'message',
   'request',
   'response',
+  'operationOutput',
   'run',
   'interaction',
   'resourceUsage',
@@ -369,6 +370,7 @@ export const parseModelCommandProtocolResponse = (
     isRecord(value.result) &&
     hasOnlyKeys(value.result, resultKeys) &&
     typeof value.result.message === 'string' &&
+    (value.result.operationOutput === undefined || value.result.status === 'executed') &&
     isJsonValue(value)
   ) {
     const resourceEvidence =
@@ -416,6 +418,7 @@ export const parseModelCommandProtocolResponse = (
           : undefined;
       if (
         request &&
+        (value.result.operationOutput === undefined || request.kind === 'invoke') &&
         ((request.kind === 'graph-read' && response !== undefined) ||
           (request.kind !== 'graph-read' && value.result.response === undefined))
       )
@@ -429,6 +432,9 @@ export const parseModelCommandProtocolResponse = (
               message: value.result.message,
               request,
               ...(response === undefined ? {} : { response }),
+              ...(value.result.operationOutput === undefined
+                ? {}
+                : { operationOutput: value.result.operationOutput }),
               ...usage,
             },
             ...evidence,

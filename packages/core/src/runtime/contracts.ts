@@ -541,6 +541,8 @@ export type ModelCommandResult<TRequest = unknown, TResponse = unknown> = (
       request: TRequest;
       /** Canonical protocol response when the selected request produces data. */
       response?: TResponse;
+      /** Output explicitly presented by the host after an operation succeeds. */
+      operationOutput?: JsonValue;
     }
   | { status: 'answered' | 'unresolved'; message: string }
 ) & { readonly resourceUsage?: readonly ModelResourceUsage[] };
