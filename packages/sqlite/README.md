@@ -33,7 +33,7 @@ observation stream. Inspect the persisted snapshot to read the current state fro
 
 ## Data Graph
 
-`@ontahi/sqlite/data-graph` is the initial adapter for graph reads, Entity CRUD and
+`@ontahi/sqlite/data-graph` provides graph reads, Entity CRUD, upsert and
 compositional transactions. The app creates the schema and owns the connection.
 
 ```ts
@@ -55,9 +55,12 @@ const storage = createSqliteDataGraphStorage({ database });
 const application = ontahi({ storage, entities: [Note] });
 ```
 
-The first slice reuses SQL naming and parameterized reads, including projections, counts, ordering,
+The adapter reuses SQL naming and parameterized reads, including projections, counts, ordering,
 nested relations and exact-one reads. It supports insert, bulk insert, update and delete, with
-returned rows and exact-one mutation guards. The conformance suite uses file-backed
+returned rows and exact-one mutation guards. Upsert accepts a single record or a batch with an
+explicit conflict target backed by a SQLite primary key or unique constraint. Merge updates the
+conflicting row, while ignore preserves it. A failed row rolls back the entire batch.
+The conformance suite uses file-backed
 `node:sqlite` on Node 24. Supply SQLite 3.35 or newer for `RETURNING` and explicit null ordering.
 Store booleans as integer 0 or 1 and JSON as text. Scalar predicates accept strings, finite
 numbers, booleans and null. Schemas, indexes and migrations are app-owned.
@@ -65,5 +68,5 @@ numbers, booleans and null. Schemas, indexes and migrations are app-owned.
 Data Graph transactions use `BEGIN IMMEDIATE` and protect operations on the same adapter
 connection. Use a dedicated connection, distinct from Task Storage, even when both use the same
 file. A transaction groups its Data Graph commands and can roll them back together.
-Upsert, relation mutation commands, relational membership filters, and cross-adapter atomicity
-are outside this slice.
+Relation mutation commands, relational membership filters, and cross-adapter atomicity
+are outside the current adapter contract.
