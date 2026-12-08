@@ -1,9 +1,9 @@
-import { Effect } from 'effect';
+import { type Cause, Effect, Exit } from 'effect';
 
 import type { JsonValue } from '../../../value/json.js';
 import type { ModelResourceUsage } from '../../contracts.js';
 import { projectResourceEvidence } from '../resource-evidence.js';
-import type { TaskExecutionStepContext, TaskRunIdentity } from '../tasks/types.js';
+import type { TaskExecutionStepContext, TaskFailure, TaskRunIdentity } from '../tasks/types.js';
 
 import type { AssistantReply, AssistantTurnOutcome } from './turn.js';
 
@@ -36,18 +36,25 @@ const runRef = ({ taskId, runId }: TaskExecutionStepContext): TaskRunIdentity =>
   runId,
 });
 
+class ProgressFailure extends Error {
+  constructor(readonly effectCause: Cause.Cause<TaskFailure>) {
+    super('Assistant progress report failed.');
+  }
+}
+
 const reportProgress =
   (context: TaskExecutionStepContext, signal: AbortSignal): ReportProgress =>
-  ({ phase, messages, usage }) => {
+  async ({ phase, messages, usage }) => {
     const evidence = projectResourceEvidence(usage ?? [], 'summary');
-    return Effect.runPromise(
+    const exit = await Effect.runPromiseExit(
       context.progress({
         phase,
         message: JSON.stringify(messages),
         ...(evidence?.visibility === 'summary' ? { resourceEvidence: evidence } : {}),
       }),
       { signal },
-    ).then(() => undefined);
+    );
+    if (Exit.isFailure(exit)) throw new ProgressFailure(exit.cause);
   };
 
 const outcome = (question: ConversationQuestion | null): AssistantTurnOutcome<boolean> =>
@@ -63,17 +70,21 @@ const outcome = (question: ConversationQuestion | null): AssistantTurnOutcome<bo
       }
     : { kind: 'complete', result: true };
 
+const runConversationStep = (run: (signal: AbortSignal) => Promise<ConversationQuestion | null>) =>
+  Effect.tryPromise({ try: run, catch: error => error }).pipe(
+    Effect.catchAll(error =>
+      error instanceof ProgressFailure ? Effect.failCause(error.effectCause) : Effect.die(error),
+    ),
+    Effect.map(outcome),
+  );
+
 export const bindAssistantConversation = <TInput>(conversation: AssistantConversation<TInput>) => ({
   start: ({ input, context }: { input: TInput; context: TaskExecutionStepContext }) =>
-    Effect.promise(async signal =>
-      outcome(
-        await conversation.send(input, runRef(context), reportProgress(context, signal), signal),
-      ),
+    runConversationStep(signal =>
+      conversation.send(input, runRef(context), reportProgress(context, signal), signal),
     ),
   resume: ({ reply, context }: { reply: AssistantReply; context: TaskExecutionStepContext }) =>
-    Effect.promise(async signal =>
-      outcome(
-        await conversation.resume(runRef(context), reply, reportProgress(context, signal), signal),
-      ),
+    runConversationStep(signal =>
+      conversation.resume(runRef(context), reply, reportProgress(context, signal), signal),
     ),
 });

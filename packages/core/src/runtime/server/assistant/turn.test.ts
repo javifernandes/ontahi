@@ -1,7 +1,8 @@
-import { Effect } from 'effect';
+import { Effect, Either } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
 import { graphSchema } from '../../../data-graph/index.js';
+import { invalidTaskProgressFailure } from '../tasks/failures.js';
 import type { TaskExecutionStepContext } from '../tasks/types.js';
 
 import { assistant, type AssistantReply, type AssistantTurnOutcome } from './index.js';
@@ -178,6 +179,36 @@ describe('assistant.turn', () => {
       expect.any(Function),
       expect.any(AbortSignal),
     );
+  });
+
+  it.each(['start', 'respond'] as const)('preserves progress failures during %s', async step => {
+    const failure = invalidTaskProgressFailure(context.taskId, 'Invalid phase.');
+    const execution = assistant.turn({
+      conversation: {
+        async send(_text: string, _run, report) {
+          if (step === 'start') await report({ phase: 'invalid', messages: [] });
+          return { id: 'ask', text: 'Name?' };
+        },
+        async resume(_run, _reply, report) {
+          await report({ phase: 'invalid', messages: [] });
+          return null;
+        },
+      },
+    });
+    const args = {
+      input: 'Create a class',
+      state: execution.initial('Create a class'),
+      context: { ...context, progress: () => Effect.fail(failure) },
+    };
+    const run = Effect.flatMap(execution.steps.start!.run(args), pending => {
+      if (pending.kind !== 'interaction') throw new Error('Expected a pending Interaction.');
+      return execution.steps.respond!.run({
+        ...args,
+        state: pending.state,
+        response: { interactionId: 'ask', value: 'Pepita' },
+      });
+    });
+    await expect(Effect.runPromise(Effect.either(run))).resolves.toEqual(Either.left(failure));
   });
 
   it('rejects invalid tool arguments without publishing a wait', async () => {
