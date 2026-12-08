@@ -11,6 +11,12 @@ Vercel Workflow integration for Ontahi durable tasks.
 
 The codegen entrypoint owns runtime-specific rendering but not generated files. Hosts provide output paths, their configured workflow runtime module, and optional task step runners. The runtime package does not own application task definitions, concrete task storage, routes, or step executors.
 
+For a task that fits in one Vercel step, supply `taskRunnerImport` with the module path and
+exported runner name. The generated workflow only dispatches the registered step. The runner,
+including its task store and Node dependencies, loads inside that step. The host runner owns
+validation and task lifecycle updates. Automatic retries of the whole task are disabled.
+Use this path for bounded server work that does not need workflow-level sleeps or interactions.
+
 ## Interaction resumption
 
 Explicit Task executions can suspend on Ontahi choice, input, and approval Interactions. The executor

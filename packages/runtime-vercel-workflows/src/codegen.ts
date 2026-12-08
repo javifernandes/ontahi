@@ -24,6 +24,8 @@ export type VercelWorkflowCodegenOptions = {
   runtimeImportPath: string;
   stepsImportPath: string;
   stepRunnerImport?: ImportReference;
+  /** Run each task entirely in one Node step. Use for tasks without workflow-level waits. */
+  taskRunnerImport?: ImportReference;
   runtime?: string;
 };
 
@@ -292,14 +294,79 @@ export const getTaskWorkflow = (taskId: string) => taskWorkflows.get(taskId);
 `;
 };
 
-export const renderVercelWorkflowModules = ({
-  application,
-  runtimeImportPath,
-  stepsImportPath,
-  stepRunnerImport,
-  runtime = 'vercel-workflow',
-}: VercelWorkflowCodegenOptions): VercelWorkflowCodegenResult => {
+const renderTaskStepSources = (
+  descriptors: WorkflowDescriptor[],
+  { runtimeImportPath, stepsImportPath }: VercelWorkflowCodegenOptions,
+  runner: ImportReference,
+) => {
+  const imports = descriptors.map(task => `  ${task.workflowExportName}TaskStep,`).join('\n');
+  const steps = descriptors
+    .map(task => {
+      const name = `${task.workflowExportName}TaskStep`;
+      return `export async function ${name}(input: TaskWorkflowInput) {
+  'use step';
+
+  const { ${runner.importedIdentifier} } = await import('${runner.importPath}');
+  return ${runner.importedIdentifier}(input);
+}
+
+${name}.maxRetries = 0;`;
+    })
+    .join('\n\n');
+
+  return {
+    stepsSource: `${GENERATED_HEADER}
+
+import type { TaskWorkflowInput } from '${runtimeImportPath}';
+
+${steps}
+`,
+    workflowSource: `${GENERATED_HEADER}
+
+import type { TaskWorkflow, TaskWorkflowInput } from '${runtimeImportPath}';
+${
+  descriptors.length
+    ? `import {
+${imports}
+} from '${stepsImportPath}';
+`
+    : ''
+}
+${descriptors
+  .map(
+    task => `export async function ${task.workflowExportName}(input: TaskWorkflowInput) {
+  'use workflow';
+
+  return ${task.workflowExportName}TaskStep(input);
+}`,
+  )
+  .join('\n\n')}
+
+const taskWorkflows = new Map<string, TaskWorkflow>([
+${descriptors.map(task => `  ['${task.taskId}', ${task.workflowExportName}],`).join('\n')}
+]);
+
+export const getTaskWorkflow = (taskId: string) => taskWorkflows.get(taskId);
+`,
+  };
+};
+
+export const renderVercelWorkflowModules = (
+  options: VercelWorkflowCodegenOptions,
+): VercelWorkflowCodegenResult => {
+  const {
+    application,
+    runtimeImportPath,
+    stepsImportPath,
+    stepRunnerImport,
+    taskRunnerImport,
+    runtime = 'vercel-workflow',
+  } = options;
   const { descriptors, diagnostics } = createWorkflowDescriptors(application, runtime);
+
+  if (taskRunnerImport && descriptors.length) {
+    return { diagnostics, ...renderTaskStepSources(descriptors, options, taskRunnerImport) };
+  }
 
   return {
     diagnostics,
