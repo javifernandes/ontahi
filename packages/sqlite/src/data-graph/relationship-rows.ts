@@ -7,7 +7,12 @@ import {
 import { createSqlQueryCompiler, type SqlEntityMapping } from '@ontahi/sql';
 
 import { SqliteDataGraphError } from './command.js';
-import { sqliteDialect, sqliteParameter, type SqliteDataGraphDatabase } from './database.js';
+import {
+  normalizeSqliteRow,
+  sqliteDialect,
+  sqliteParameter,
+  type SqliteDataGraphDatabase,
+} from './database.js';
 
 const { quoteIdentifier: quote } = sqliteDialect;
 const { compileSelection } = createSqlQueryCompiler(sqliteDialect);
@@ -36,9 +41,10 @@ export const selectRelationshipRows = (
     ? ` ORDER BY ${options.orderBy.map(column => `${table}.${quote(column)}`).join(', ')}`
     : '';
   const limit = options?.limit ? ' LIMIT 2' : '';
-  return database
+  const rows = database
     .prepare(`SELECT ${columns.join(', ')} FROM ${table} WHERE ${where}${order}${limit}`)
     .all(...parameters) as Record<string, unknown>[];
+  return rows.map(row => normalizeSqliteRow(mapping.entity, row));
 };
 
 export const selectRelationshipRef = (

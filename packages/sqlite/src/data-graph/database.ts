@@ -1,4 +1,8 @@
-import type { AnyEntityDefinition } from '@ontahi/core';
+import {
+  getEntityReferenceIdentity,
+  isReferenceFieldDefinition,
+  type AnyEntityDefinition,
+} from '@ontahi/core';
 import type { SqlDialect } from '@ontahi/sql';
 
 export type SqliteGraphParameter = string | number | null;
@@ -42,7 +46,10 @@ export const normalizeSqliteRow = (
     Object.entries(row).map(([name, value]) => {
       const field = entity.fields[name];
       if (value == null || !field) return [name, value];
-      if (field.fieldType === 'boolean') {
+      const storedField = isReferenceFieldDefinition(field)
+        ? field.target.fields[getEntityReferenceIdentity(field.target).field]
+        : field;
+      if (storedField?.fieldType === 'boolean') {
         if (value !== 0 && value !== 1)
           throw new TypeError(`Invalid SQLite boolean for ${entity.name}.${name}.`);
         return [name, value === 1];

@@ -2,13 +2,25 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createEntityRef, field, relationConstraint, relationship } from '@ontahi/core';
+import {
+  createEntityRef,
+  entity as defineEntity,
+  field,
+  query,
+  relationConstraint,
+  relationship,
+} from '@ontahi/core';
 import { entity, relation } from '@ontahi/core/entity';
 import { ontahi } from '@ontahi/core/runtime/server';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { createSqliteDataGraphStorage, type SqliteDataGraphDatabase } from './index.js';
+import {
+  createSqliteDataGraphRuntime,
+  createSqliteDataGraphStorage,
+  sqliteMapping,
+  type SqliteDataGraphDatabase,
+} from './index.js';
 
 const sqlite = process.getBuiltinModule('node:sqlite') as
   | { DatabaseSync: new (filename: string) => SqliteDataGraphDatabase & { close(): void } }
@@ -111,6 +123,66 @@ describe.skipIf(!sqlite)('SQLite direct Relationship Commands', () => {
         delta: { added: [], removed: [fact(a)] },
       });
       expect(membership(database)).toEqual([{ course: null }]);
+    }));
+
+  it('preserves both boolean identity values in comparisons and returned facts', () =>
+    withDatabase(async database => {
+      const Flag = defineEntity('Flag', { enabled: field.boolean() })
+        .locators({ byEnabled: 'enabled' })
+        .identity('byEnabled');
+      const Entry = defineEntity('Entry', {
+        id: field.id(),
+        flag: field.nullable(field.ref(Flag)),
+      });
+      database.exec(`
+        CREATE TABLE flags (enabled INTEGER PRIMARY KEY);
+        CREATE TABLE entries (id TEXT PRIMARY KEY, flag_enabled INTEGER REFERENCES flags(enabled));
+        INSERT INTO flags VALUES (0), (1);
+        INSERT INTO entries VALUES ('entry', 1);
+      `);
+      const runtime = createSqliteDataGraphRuntime({
+        database,
+        mappings: [
+          sqliteMapping({ entity: Flag, table: 'flags', columns: { enabled: 'enabled' } }),
+          sqliteMapping({
+            entity: Entry,
+            table: 'entries',
+            columns: { id: 'id', flag: 'flag_enabled' },
+          }),
+        ],
+      });
+      const entry = createEntityRef(Entry, { id: 'entry' });
+      const enabled = createEntityRef(Flag, { enabled: true });
+      const disabled = createEntityRef(Flag, { enabled: false });
+      const flag = relationship(Entry, 'flag', entry);
+      const sameTarget = flag.assign(enabled);
+      const run = (command: typeof sameTarget) =>
+        Effect.runPromise(runtime.runRelationshipCommand(command));
+      const fact = (target: typeof enabled | typeof disabled) => ({
+        relation: sameTarget.relation,
+        source: entry,
+        target,
+      });
+
+      await expect(run(sameTarget)).resolves.toEqual({
+        status: 'applied',
+        delta: { added: [], removed: [] },
+      });
+      await expect(run(flag.assign(disabled, { ifCurrent: enabled }))).resolves.toEqual({
+        status: 'applied',
+        delta: { added: [fact(disabled)], removed: [fact(enabled)] },
+      });
+      await expect(Effect.runPromise(runtime.get(query(Entry), undefined))).resolves.toEqual({
+        id: 'entry',
+        flag: disabled,
+      });
+      await expect(run({ ...flag.clear(), target: disabled })).resolves.toEqual({
+        status: 'applied',
+        delta: { added: [], removed: [fact(disabled)] },
+      });
+      expect(database.prepare('SELECT flag_enabled FROM entries').all()).toEqual([
+        { flag_enabled: null },
+      ]);
     }));
 
   it('rejects or skips stale links and preserves the stored target', () =>
