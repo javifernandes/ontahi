@@ -63,7 +63,7 @@
     "@ontahi/core": "workspace:*",
     "effect": "^3.21.0",
     "server-only": "^0.0.1",
-    "workflow": "^4.8.19"
+    "workflow": "^4.2.6"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

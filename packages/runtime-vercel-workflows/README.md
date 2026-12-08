@@ -17,6 +17,13 @@ including its task store and Node dependencies, loads inside that step. The host
 validation and task lifecycle updates. Automatic retries of the whole task are disabled.
 Use this path for bounded server work that does not need workflow-level sleeps or interactions.
 
+## Workflow SDK version
+
+Ontahi CI runs the generated workflow bundle with Workflow 4.8.19 and the corresponding Next.js
+builder. Workflow 4.8.19 pins `devalue@5.9.2` through `@workflow/core`. Ontahi CI overrides that
+transitive dependency to `5.9.3`. Hosts pinning Workflow 4.8.19 should apply the same override in
+their own package manager configuration.
+
 ## Interaction resumption
 
 Explicit Task executions can suspend on Ontahi choice, input, and approval Interactions. The executor

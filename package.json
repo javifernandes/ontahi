@@ -52,6 +52,7 @@
       "better-sqlite3"
     ],
     "overrides": {
+      "@workflow/core@4.8.19>devalue": "5.9.3",
       "effect": "3.21.0",
       "typescript": "5.9.3",
       "typia": "12.0.1",
