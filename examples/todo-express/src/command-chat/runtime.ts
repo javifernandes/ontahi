@@ -12,12 +12,12 @@ import {
 
 import { todoAuthenticationMode } from '../authentication-mode.js';
 import { todoItemMutationPolicy, todoListMutationPolicy } from '../todo-command-policies.js';
+import { isTodoListCreationResult } from '../todo-list-creation-result.js';
 import {
   todoItemReadPolicy,
   todoListReadPolicy,
   type TodoGraphReadAuthority,
 } from '../todo-read-policies.js';
-import { isTodoListCreationResult } from '../todo-list-creation-result.js';
 import { TodoItem, TodoList } from '../todo.js';
 import { uqbarScheduleNotes } from '../uqbar-schedule-notes.js';
 
