@@ -233,6 +233,21 @@ The host writes visible messages with stable IDs, a position, and a `user` or
 a pending turn with `activeRunId`. Task Storage still owns execution checkpoints
 and pending Interactions. The host controls graph exposure and authorization.
 
+When an adapter observes visible messages, it can pass them to
+`assistant.writeHistory(transaction, { conversationId, activeRunId, messages })`.
+Supply globally stable message IDs and pass newly observed messages in transcript order.
+Repeated IDs update their existing row and keep their original position. New IDs are
+appended in the order supplied. Include `runId` when the adapter can correlate a message
+with a durable turn. Only pass observed visible messages, including confirmed replies.
+Use the same Data Graph transaction for any application metadata that must commit with
+the transcript.
+
+For an engine that reports snapshots, configure `assistant.observeHistory(engine, options)`
+with the conversation ID and your Data Graph transaction function. Use the returned observer
+for the canonical snapshot of an active or recovered turn. It correlates messages with the
+run and persists them before returning the snapshot. An optional metadata writer can use the
+same transaction for adapter-specific fields. A failed engine read leaves history intact.
+
 ## Run an Assistant turn with an open question
 
 Use `assistant.turn` from `@ontahi/core/runtime/server` inside an explicit durable

@@ -512,7 +512,12 @@ user or assistant role, visible text, and an optional run association (stored as
 The host maps and authorizes both Entities through its Data Graph. The packed SQLite restart
 fixture writes messages out of order, reopens the graph from another process, and confirms the
 ordered transcript before and after delivering a reply to the original durable run. Engine
-session state and automatic writing or reconciliation of messages remain follow-up work.
+session state and recovery across Task Storage and Data Graph remain follow-up work.
+
+The first history writer accepts observed visible messages from an adapter inside the host's
+Data Graph transaction. It appends new IDs in order, preserves positions on replay, and records
+the run association when available. Wollok.ia uses the same transaction for its engine-specific
+message metadata. The writer does not submit or replay an engine reply.
 
 ## Execution slices and acceptance
 
