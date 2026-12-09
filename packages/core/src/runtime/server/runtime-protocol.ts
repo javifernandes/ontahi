@@ -21,6 +21,7 @@ import {
   durableOperationProtocolError,
   toDurableOperationSnapshotResponse,
   withRuntimeProtocolMetadata,
+  type RuntimeContextVariantCatalog,
   type RuntimeProtocolDispatcher,
   type RuntimeProtocolDurableObserver,
   type RuntimeProtocolEventObserver,
@@ -84,6 +85,12 @@ export type ApplicationRuntimeProtocolOptions<TContext extends InvocationContext
   readonly application: RuntimeProtocolApplication;
   readonly policies: readonly ApplicationRuntimePolicy<TContext>[];
   readonly modelCommand?: { readonly runtime: ModelCommandRuntime };
+  /** Return only variant groups that may be disclosed to this caller. */
+  readonly projectVariantCatalogs?: (
+    context: TContext,
+  ) =>
+    | readonly RuntimeContextVariantCatalog[]
+    | PromiseLike<readonly RuntimeContextVariantCatalog[]>;
   /** Explicit authority-scoped projection. Mutation metadata is withheld when omitted. */
   readonly projectCommittedMutations?: (
     mutations: CommittedMutationSet,
@@ -173,6 +180,7 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
   projectCommittedMutations,
   projectEventDelivery,
   taskInteractionActor = actorFromContext,
+  projectVariantCatalogs,
   reportError,
 }: ApplicationRuntimeProtocolOptions<TContext>): ApplicationRuntimeProtocol<TContext> => {
   const graphReadPolicies = policies.filter(isGraphReadPolicy);
@@ -393,6 +401,15 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
               invokeOperation(request),
             )
           : withContext(context, () => operation(request)),
+      ...(projectVariantCatalogs
+        ? {
+            'runtime.variants': (_request: unknown, context: TContext) =>
+              withContext(context, async () => ({
+                kind: 'variant-catalogs',
+                catalogs: await projectVariantCatalogs(context),
+              })),
+          }
+        : {}),
       'graph.read': (request, context) =>
         withContext(context, () => read(request, { authority: context })),
       'graph.command': (request, context) =>

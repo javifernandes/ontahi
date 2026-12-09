@@ -18,6 +18,7 @@ import { expect, it, vi } from 'vitest';
 import {
   Tag,
   TodoItem,
+  TodoItemSchedule,
   TodoList,
   TodoListCompleted,
   TodoListCreated,
@@ -55,7 +56,7 @@ it('starts TodoList.export through Express and resumes it once in a new PostgreS
       eventRuntime: createPostgresEventRuntime({ pool }),
       events: [TodoListCreated, TodoListCompleted, ...declarations],
       capabilities: { runtime: { model: { provider: undefined } } },
-      entities: [TodoList, TodoItem, Tag],
+      entities: [TodoList, TodoItem, TodoItemSchedule, Tag],
     });
     const operation = app.graph
       .listDurableDomainOperations()

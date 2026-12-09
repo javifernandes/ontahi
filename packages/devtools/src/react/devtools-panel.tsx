@@ -23,6 +23,7 @@ import { AuthoringDialectContext } from './authoring-dialect.js';
 import { AuthoringSettings } from './authoring-settings.js';
 import { CachePanel } from './cache-panel.js';
 import { ConsolePanel, type OntahiDevtoolsConsoleOptions } from './console-panel.js';
+import { ContextVariantSettings } from './context-variant-settings.js';
 import { styles } from './devtools-styles.js';
 import { EntityHistorySettings } from './entity-history-panel.js';
 import { ExchangeDetail } from './exchange-detail.js';
@@ -67,6 +68,9 @@ export const DevtoolsPanel = ({
     diagnostics.inspect,
   );
   const [view, setView] = useState<'activity' | 'console' | 'cache' | 'settings'>('activity');
+  const [settingsSection, setSettingsSection] = useState(
+    applicationSettings ? 'Application' : 'Authoring',
+  );
   const [consoleOpened, setConsoleOpened] = useState(false);
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<string>();
@@ -120,17 +124,57 @@ export const DevtoolsPanel = ({
           )}
         />
       );
-    if (view === 'settings')
+    if (view === 'settings') {
+      const sections = [
+        ...(applicationSettings ? [{ name: 'Application', content: applicationSettings }] : []),
+        { name: 'Authoring', content: <AuthoringSettings /> },
+        {
+          name: 'Variants',
+          content: (
+            <ContextVariantSettings
+              {...(runtimeTransport ? { transport: runtimeTransport } : {})}
+            />
+          ),
+        },
+        ...(history
+          ? [{ name: 'History', content: <EntityHistorySettings history={history} /> }]
+          : []),
+        ...(configurableRuntimeTransport
+          ? [
+              {
+                name: 'Transport',
+                content: (
+                  <RuntimeTransportSettings runtimeTransport={configurableRuntimeTransport} />
+                ),
+              },
+            ]
+          : []),
+      ];
+      const active = sections.find(section => section.name === settingsSection) ?? sections[0]!;
       return (
-        <section style={styles.settingsPage} aria-label='Devtools settings'>
-          {applicationSettings}
-          <AuthoringSettings />
-          {history ? <EntityHistorySettings history={history} /> : null}
-          {configurableRuntimeTransport ? (
-            <RuntimeTransportSettings runtimeTransport={configurableRuntimeTransport} />
-          ) : null}
+        <section style={styles.settingsWorkspace} aria-label='Devtools settings'>
+          <nav style={styles.settingsNav} aria-label='Settings sections'>
+            {sections.map(section => (
+              <button
+                key={section.name}
+                type='button'
+                style={{
+                  ...styles.settingsNavButton,
+                  ...(section === active ? styles.settingsNavActive : {}),
+                }}
+                aria-current={section === active ? 'true' : undefined}
+                onClick={() => setSettingsSection(section.name)}
+              >
+                {section.name}
+              </button>
+            ))}
+          </nav>
+          <section style={styles.settingsPage} aria-label={active.name}>
+            {active.content}
+          </section>
         </section>
       );
+    }
     return (
       <div style={styles.workspace}>
         <section style={styles.sidebar} aria-label='Runtime traffic'>

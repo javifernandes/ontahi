@@ -295,6 +295,12 @@ export const createModelCommandRuntime = ({
           )
         )
           return { status: 'unresolved', message: 'Operation is outside the configured scope.' };
+        if (initial.bindings?.[operationProposal.application.operationId]?.boundInput) {
+          return {
+            status: 'unresolved',
+            message: 'This operation requires no input from the chat.',
+          };
+        }
         const operation = resolveOperation(operationProposal.application.operationId);
         if (!operation || operation.input.kind !== 'schema.object')
           return { status: 'unresolved', message: 'Operation is outside the configured scope.' };
@@ -597,7 +603,9 @@ export const createModelCommandRuntime = ({
     );
     if (reason) return { status: 'unresolved', message: reason };
     signal.throwIfAborted();
-    const result = await dispatch(proposal);
+    const binding = current.bindings?.[proposal.operationId];
+    const invocation = binding?.boundInput ? { ...proposal, input: binding.boundInput } : proposal;
+    const result = await dispatch(invocation);
     if (result.kind !== 'invocation-result' || !result.result.ok)
       throw new ModelInterpretationError(
         'command_execution_failed',
@@ -617,21 +625,20 @@ export const createModelCommandRuntime = ({
         status: 'started',
         message:
           current.bindings?.[proposal.operationId]?.message?.(
-            proposal.input as Record<string, unknown>,
+            invocation.input as Record<string, unknown>,
           ) ?? 'Operation started.',
-        request: proposal,
+        request: invocation,
         run: { taskId: run.taskId, runId: run.runId },
       };
     }
-    const binding = current.bindings?.[proposal.operationId];
     const presentation = binding?.present?.(result.result.value);
     return {
       status: 'executed',
       message:
         presentation?.message ??
-        binding?.message?.(proposal.input as Record<string, unknown>) ??
+        binding?.message?.(invocation.input as Record<string, unknown>) ??
         'Operation completed.',
-      request: proposal,
+      request: invocation,
       ...(presentation?.operationOutput === undefined
         ? {}
         : { operationOutput: presentation.operationOutput }),

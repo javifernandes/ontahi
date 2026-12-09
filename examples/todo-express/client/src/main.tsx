@@ -1,5 +1,5 @@
 import { createDiagnosticRuntimeTransportRouter } from '@ontahi/devtools';
-import { OntahiDevtools } from '@ontahi/devtools/react';
+import { OntahiDevtools, useRuntimeContextVariant } from '@ontahi/devtools/react';
 import {
   createFetchRuntimeTransport,
   createRuntimeGraphClient,
@@ -24,6 +24,7 @@ import {
   observeTodoEventActivity,
   TodoListCompletedEventIdentity,
 } from './todo-app/todo-event-activity.js';
+import { UqbarExperiment, useUqbarExperimentState } from './todo-app/UqbarExperiment.js';
 import './styles.css';
 
 const queryClient = new QueryClient();
@@ -49,6 +50,7 @@ const runtimeTransport = createDiagnosticRuntimeTransportRouter({
     'graph.command': 'websocket',
     operation: 'websocket',
     'model.command': 'http',
+    'runtime.variants': 'http',
     'durable.operation.observe': 'websocket',
     'event.observe': 'websocket',
   },
@@ -61,6 +63,10 @@ const devtoolsConsole = {
 
 const TodoClient = () => {
   const isMicelioDemo = new URLSearchParams(globalThis.location.search).get('demo') === 'micelio';
+  const showExperiment =
+    new URLSearchParams(globalThis.location.search).get('experiment') === 'uqbar';
+  const contextVariant = useRuntimeContextVariant(runtimeTransport, 'TodoList.recommendNextAction');
+  const experiment = useUqbarExperimentState(contextVariant);
   const [assistantVisible, setAssistantVisible] = useState(!isMicelioDemo);
   const [authentication, setAuthentication] = useState<BootstrapState<AuthenticationSession>>({
     status: 'loading',
@@ -106,25 +112,26 @@ const TodoClient = () => {
           authentication={authentication}
           setAuthentication={setAuthentication}
           assistantVisible={assistantVisible}
+          experiment={isMicelioDemo && showExperiment ? experiment : undefined}
+          demoControls={
+            isMicelioDemo ? (
+              <details className='todo-demo-controls'>
+                <summary>Controles de la demo</summary>
+                <label className='todo-demo-assistant'>
+                  <input
+                    type='checkbox'
+                    checked={assistantVisible}
+                    onChange={event => setAssistantVisible(event.target.checked)}
+                  />
+                  Asistente de Todo
+                </label>
+                {showExperiment && <UqbarExperiment state={experiment} />}
+              </details>
+            ) : undefined
+          }
         />
       )}
-      <OntahiDevtools
-        console={devtoolsConsole}
-        applicationSettings={
-          isMicelioDemo && !isExplorer ? (
-            <section style={{ border: '1px solid #475569', borderRadius: 8, padding: 12 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600 }}>
-                <input
-                  type='checkbox'
-                  checked={assistantVisible}
-                  onChange={event => setAssistantVisible(event.target.checked)}
-                />
-                Asistente de Todo
-              </label>
-            </section>
-          ) : undefined
-        }
-      />
+      <OntahiDevtools console={devtoolsConsole} />
     </OntahiGraphProvider>
   );
 };

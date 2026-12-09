@@ -201,6 +201,8 @@ export const parseModelInterpretation = (raw: unknown): ModelInterpretationValue
 export type ModelOperationExposure = {
   operationId: string;
   description: string;
+  /** Complete invocation input supplied by the host. The model only selects the operation. */
+  boundInput?: Readonly<Record<string, unknown>>;
   validate: (
     input: Record<string, unknown>,
     context?: { kind: 'proposal' | 'choice-option' },
@@ -219,17 +221,24 @@ export const validateModelInvocation = (
       'proposal_out_of_scope',
       'Operation is outside the configured scope.',
     );
+  if (
+    exposure.boundInput &&
+    (!isRecord(invocation.input) || Object.keys(invocation.input).length)
+  ) {
+    return 'This operation has host-configured input. Select it with an empty input object.';
+  }
+  const input = exposure.boundInput ?? invocation.input;
   const operation = resolveOperation(invocation.operationId);
   if (
     !operation ||
-    !isRecord(invocation.input) ||
-    !safeParseUnknownGraphSchema(operation.input, invocation.input).success
+    !isRecord(input) ||
+    !safeParseUnknownGraphSchema(operation.input, input).success
   )
     throw new ModelInterpretationError(
       'model_output_invalid',
       'The proposal does not match the operation contract.',
     );
-  return exposure.validate(invocation.input, context);
+  return exposure.validate(input, context);
 };
 
 /** Interprets only: no dispatch, persistence, or domain argument translation. */
@@ -270,7 +279,10 @@ export const interpretModelRequest = async ({
     return {
       operationId: op.operationId,
       description: op.description,
-      input: project(toGraphJsonSchema(operation.input as GraphSchemaDefinition)),
+      input: op.boundInput
+        ? { type: 'object' as const, properties: {}, additionalProperties: false }
+        : project(toGraphJsonSchema(operation.input as GraphSchemaDefinition)),
+      bound: op.boundInput !== undefined,
     };
   });
   const commandCatalog = commands.map(command => {
@@ -378,19 +390,21 @@ export const interpretModelRequest = async ({
             },
           },
         })),
-      ...catalog.map(operation => ({
-        type: 'object' as const,
-        additionalProperties: false,
-        required: ['status', 'application', 'bindings'],
-        properties: {
-          status: { const: 'application' },
-          application: modelOperationApplicationSchema(operation.operationId, operation.input),
-          bindings: {
-            type: 'object',
-            additionalProperties: modelOperationHoleBindingSchema,
+      ...catalog
+        .filter(operation => !operation.bound)
+        .map(operation => ({
+          type: 'object' as const,
+          additionalProperties: false,
+          required: ['status', 'application', 'bindings'],
+          properties: {
+            status: { const: 'application' },
+            application: modelOperationApplicationSchema(operation.operationId, operation.input),
+            bindings: {
+              type: 'object',
+              additionalProperties: modelOperationHoleBindingSchema,
+            },
           },
-        },
-      })),
+        })),
       {
         type: 'object' as const,
         additionalProperties: false,

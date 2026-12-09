@@ -23,6 +23,7 @@ import {
   event,
   failOperation,
   getRequiredDataGraphRuntime,
+  modelOperation,
   reportOperationError,
   withEffects,
   type ModelProvider,
@@ -44,6 +45,13 @@ import {
   suggestTodoItemWithCode,
   TodoItemSuggestion,
 } from './suggest-next-item.js';
+import {
+  isRecommendationContextVariant,
+  nextActionInstructions,
+  NextActionExperimentResult,
+  NextActionRecommendation,
+  recommendationContext,
+} from './uqbar-experiment.js';
 import { uqbarScheduleAt } from './uqbar-schedule.js';
 
 const entityDefaults = {
@@ -150,6 +158,7 @@ export const TodoList = entity({
   domainOperationDefaults: entityDefaults,
   uses: { capabilities: todoModelCapabilities },
   operations: ({ self, commands, commandsFor, operation, ingress, app }) => {
+    const scheduleCommands = commandsFor(TodoItemSchedule);
     const SuggestionContext = createRecursiveEntityView(self, 'SuggestionContext', {
       id: true,
       name: true,
@@ -291,6 +300,105 @@ export const TodoList = entity({
             if (index === 0) prerequisite = taskId;
           }
           return { listId: id, created: titles.length };
+        },
+      }),
+      recommendNextAction: operation({
+        description: 'Compare scheduling context for the Uqbar demo list.',
+        input: graphSchema.object({
+          list: graphSchema.ref(self),
+          now: field.string(),
+          contextVariant: graphSchema.optional(field.string()),
+        }),
+        output: NextActionExperimentResult,
+        requires: todoAuthenticationMode === 'github' ? [app.require.authenticated()] : [],
+        *run(signals) {
+          const provider = app.runtime.model.provider;
+          if (process.env.TODO_MICELIO_EXPERIMENT !== '1' || !provider) {
+            return yield* failOperation(
+              'experiment_unavailable',
+              'The Uqbar experiment is unavailable.',
+            );
+          }
+          const variant = signals.contextVariant ?? recommendationContext.defaultVariant;
+          if (!isRecommendationContextVariant(variant)) {
+            return yield* failOperation('experiment_variant_invalid', 'Unknown context variant.');
+          }
+          const listId = String(signals.list.locator.id);
+          if (!Number.isFinite(Date.parse(signals.now))) {
+            return yield* failOperation(
+              'experiment_time_invalid',
+              'Choose a valid reference time.',
+            );
+          }
+          const lists = yield* commands.where(list => list.id.eq(listId)).run();
+          const list = [...lists][0];
+          if (!list) {
+            return yield* failOperation(
+              'experiment_list_missing',
+              'The Uqbar demo list is missing.',
+            );
+          }
+          const items = yield* todoCommands.where(item => item.list.eq(signals.list)).run();
+          const storedItems = [...items];
+          if (storedItems.length === 0 || storedItems.length > 50) {
+            return yield* failOperation(
+              'experiment_list_size',
+              'Choose a list with 1 to 50 tasks.',
+            );
+          }
+          const schedule = yield* scheduleCommands
+            .where(row => row.id.in(storedItems.map(item => item.id)))
+            .run();
+          if (![...schedule].length) {
+            return yield* failOperation(
+              'experiment_schedule_missing',
+              'Choose the scheduled list created by the chat.',
+            );
+          }
+          const byId = new Map([...schedule].map(row => [row.id, row]));
+          const context = recommendationContext.entries[variant].build(
+            { id: list.id, name: list.name },
+            storedItems.map(item => {
+              const row = byId.get(item.id);
+              return {
+                ...item,
+                dependsOn: row?.dependsOn ?? undefined,
+                availableFrom: row?.availableFrom ?? undefined,
+                availableUntil: row?.availableUntil ?? undefined,
+              };
+            }),
+            signals.now,
+          );
+          // Keep the model input identical across runs. Flags only affect the context.
+          const recommend = modelOperation({
+            provider,
+            operation: {
+              id: 'TodoList.recommendNextAction',
+              description: 'Recommend an existing unfinished task.',
+              input: graphSchema.object({}),
+              output: NextActionRecommendation,
+            },
+            instructions: nextActionInstructions,
+            context: () => Effect.succeed(context),
+            validate: recommendation =>
+              context.items.some(item => item.id === recommendation.itemId && !item.completed)
+                ? Effect.succeed(recommendation)
+                : failOperation(
+                    'recommendation_invalid',
+                    'The model did not choose an unfinished task.',
+                  ),
+          });
+          const recommendation = yield* recommend({}).pipe(Effect.orDie);
+          const item = context.items.find(item => item.id === recommendation.itemId)!;
+          return {
+            context,
+            recommendation,
+            title: item.title,
+            contextVariant: {
+              id: variant,
+              source: signals.contextVariant === undefined ? 'default' : 'override',
+            },
+          };
         },
       }),
       suggestNextItem: operation.model({

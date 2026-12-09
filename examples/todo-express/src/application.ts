@@ -20,6 +20,7 @@ import {
 import { todoEventRuntime } from './storage.js';
 import { todoRuntimePolicies, type TodoRuntimeAuthority } from './todo-runtime-policies.js';
 import { TodoListExportReady } from './todo.js';
+import { recommendationVariantCatalog } from './uqbar-experiment.js';
 
 export type CreateTodoExpressAppOptions = {
   authentication?: TodoAuthenticationAdapter;
@@ -45,6 +46,12 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
   const runtimeProtocol = createApplicationRuntimeProtocol<TodoRuntimeAuthority>({
     application: TodoApplication,
     policies: todoRuntimePolicies,
+    projectVariantCatalogs: ({ principal }) =>
+      process.env.TODO_MICELIO_EXPERIMENT === '1' &&
+      todoCommandProvider &&
+      (todoAuthenticationMode === 'disabled' || principal)
+        ? [recommendationVariantCatalog]
+        : [],
     // This example exposes one shared Todo graph, so authorized callers may receive the same
     // bounded semantic mutations that their invocation committed.
     projectCommittedMutations: mutations => mutations,

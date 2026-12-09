@@ -230,6 +230,51 @@ it.each(['reject', 'approve', 'fail'] as const)(
   },
 );
 
+it('exposes recommendation to the interpreter and rejects changed experiment settings', async () => {
+  vi.stubEnv('TODO_MICELIO_EXPERIMENT', '1');
+  try {
+    const now = '2026-12-07T19:00:00.000Z';
+    const request = {
+      text: '¿Con cuál de las pendientes arranco?',
+      language: 'es',
+      context: {
+        uqbarExperiment: { listId: 'list-1', now, contextVariant: 'withDependencies' },
+      },
+    };
+    const input = {
+      list: createEntityRef(TodoList, { id: 'list-1' }),
+      now,
+      contextVariant: 'withDependencies',
+    };
+    const invocation = {
+      kind: 'invoke' as const,
+      operationId: 'TodoList.recommendNextAction',
+      input: {},
+    };
+    const generate = vi.fn(async (_request: Parameters<ModelProvider['generate']>[0]) => ({
+      status: 'resolved',
+      request: invocation,
+    }));
+    bind(generate);
+    const signal = new AbortController().signal;
+    await expect(
+      withInvocationContext({ principal }, () => runtime.prepare(request, signal)),
+    ).resolves.toMatchObject({ status: 'proposed', request: invocation });
+    expect(JSON.stringify(generate.mock.calls[0]![0])).toContain('recommendationList');
+    await expect(
+      withInvocationContext({ principal }, () =>
+        runtime.execute(
+          request,
+          { ...invocation, input: { ...input, contextVariant: 'withAvailability' } },
+          signal,
+        ),
+      ),
+    ).resolves.toMatchObject({ status: 'unresolved' });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe('Todo canonical model requests', () => {
   it('deletes the named item while preserving lists and siblings', async () => {
     dataset().TodoList![0]!.name = 'Manuela';

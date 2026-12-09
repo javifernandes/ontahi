@@ -114,6 +114,36 @@ it('reports a durable Operation as started with its child Task identity', async 
   });
 });
 
+it('binds host-supplied arguments without allowing the model to override them', async () => {
+  const f = fixture();
+  let input: Record<string, unknown> = {};
+  const generate = vi.fn(async () => ({
+    status: 'resolved',
+    request: { kind: 'invoke', operationId: 'Document.rename', input },
+  }));
+  const runtime = createModelCommandRuntime({
+    application: f.application,
+    provider: { generate },
+    authorize: f.authorize,
+    scope: async () => ({
+      bindings: { 'Document.rename': { ...f.binding, boundInput: { name: 'Host name' } } },
+    }),
+  });
+  const signal = new AbortController().signal;
+
+  await expect(runtime.submit({ text: 'Rename the document' }, signal)).resolves.toMatchObject({
+    status: 'executed',
+    request: { input: { name: 'Host name' } },
+  });
+  expect(f.run.mock.calls[0]?.[0]).toEqual({ name: 'Host name' });
+
+  input = { name: 'Model override' };
+  await expect(runtime.submit({ text: 'Rename the document' }, signal)).resolves.toMatchObject({
+    status: 'unresolved',
+  });
+  expect(f.run).toHaveBeenCalledTimes(1);
+});
+
 it('returns only the result data selected by the operation binding', async () => {
   const f = fixture();
   const present = vi.fn(() => ({

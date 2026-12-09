@@ -108,6 +108,7 @@ describe('Runtime Transport router', () => {
       'graph.read': 'http',
       'graph.command': 'websocket',
       'model.command': 'http',
+      'runtime.variants': 'http',
       'durable.operation.observe': 'websocket',
       'graph.observe': 'websocket',
     });
@@ -120,6 +121,7 @@ describe('Runtime Transport router', () => {
           'graph.read',
           'graph.command',
           'model.command',
+          'runtime.variants',
           'durable.operation.observe',
         ],
       },
@@ -131,6 +133,7 @@ describe('Runtime Transport router', () => {
           'graph.read',
           'graph.command',
           'model.command',
+          'runtime.variants',
           'durable.operation.observe',
           'graph.observe',
         ],
@@ -143,10 +146,20 @@ describe('Runtime Transport router', () => {
     await transport.request(
       createRuntimeProtocolRequest({ id: 'command-1', family: 'graph.command', body: null }),
     );
+    await transport.request(
+      createRuntimeProtocolRequest({
+        id: 'variants-1',
+        family: 'runtime.variants',
+        body: { version: 1, kind: 'list' },
+      }),
+    );
     const graphUpdates = [];
     for await (const update of transport.graph!.observe({} as never)) graphUpdates.push(update);
 
-    expect(http.request.mock.calls.map(([request]) => request.family)).toEqual(['graph.read']);
+    expect(http.request.mock.calls.map(([request]) => request.family)).toEqual([
+      'graph.read',
+      'runtime.variants',
+    ]);
     expect(websocket.request.mock.calls.map(([request]) => request.family)).toEqual([
       'graph.command',
     ]);

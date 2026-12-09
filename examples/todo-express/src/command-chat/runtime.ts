@@ -1,4 +1,4 @@
-import { createEntityRef, isEntityRef } from '@ontahi/core';
+import { createEntityRef, isEntityRef, safeParseGraphSchema } from '@ontahi/core';
 import {
   createApplicationModelCommandRuntime,
   getCurrentInvocationContext,
@@ -9,6 +9,8 @@ import {
   type ModelProvider,
   type OntahiApplication,
 } from '@ontahi/core/runtime/server';
+import { isJsonValue } from '@ontahi/core/value/json';
+import { isRecord } from '@ontahi/core/value/object';
 
 import { todoAuthenticationMode } from '../authentication-mode.js';
 import { todoItemMutationPolicy, todoListMutationPolicy } from '../todo-command-policies.js';
@@ -19,6 +21,7 @@ import {
   type TodoGraphReadAuthority,
 } from '../todo-read-policies.js';
 import { TodoItem, TodoList } from '../todo.js';
+import { isRecommendationContextVariant, NextActionExperimentResult } from '../uqbar-experiment.js';
 import { uqbarScheduleNotes } from '../uqbar-schedule-notes.js';
 
 import { todoCommandInstructions, uqbarSchedulingInstructions } from './bindings.js';
@@ -101,9 +104,48 @@ ${uqbarSchedulingInstructions}`
       if (!graph.read)
         throw new ModelInterpretationError('context_unavailable', 'Graph reads are unavailable.');
       const current = await readTodoModelContext(graph.read, signal);
+      const supplied = isRecord(request.context) ? request.context.uqbarExperiment : undefined;
+      const configured =
+        process.env.TODO_MICELIO_EXPERIMENT === '1' &&
+        isRecord(supplied) &&
+        typeof supplied.listId === 'string' &&
+        typeof supplied.now === 'string' &&
+        Number.isFinite(Date.parse(supplied.now)) &&
+        (supplied.contextVariant === undefined ||
+          isRecommendationContextVariant(supplied.contextVariant))
+          ? current.lists.find(list => list.id === supplied.listId)
+          : undefined;
+      const experiment =
+        configured && isRecord(supplied)
+          ? {
+              list: createEntityRef(TodoList, { id: configured.id }),
+              now: supplied.now,
+              ...(isRecommendationContextVariant(supplied.contextVariant)
+                ? { contextVariant: supplied.contextVariant }
+                : {}),
+            }
+          : undefined;
       return {
         data: current,
         bindings: {
+          ...(experiment
+            ? {
+                'TodoList.recommendNextAction': {
+                  description:
+                    'Recommend an actionable existing task when asked what to do, start, or tackle now. Use input {}. The selected list and its settings are supplied by the host. For requests to add or list tasks use the corresponding action.',
+                  boundInput: experiment,
+                  validate: () => undefined,
+                  present: (output: unknown) => {
+                    const parsed = safeParseGraphSchema(NextActionExperimentResult, output);
+                    if (!parsed.success || !isJsonValue(parsed.data)) return undefined;
+                    return {
+                      message: `${parsed.data.title}. ${parsed.data.recommendation.reason}`,
+                      operationOutput: parsed.data,
+                    };
+                  },
+                },
+              }
+            : {}),
           'TodoList.createWithItems': {
             description:
               'Propose a new named list and up to 10 tasks for a goal. The user must approve before it is created.',
@@ -158,6 +200,7 @@ ${uqbarSchedulingInstructions}`
             ? 'Los datos disponibles exceden el alcance del chat.'
             : 'The available data exceeds the command scope.',
         context: {
+          ...(configured ? { recommendationList: configured.name } : {}),
           lists: current.lists.map(list => ({
             name: list.name,
             ref: createEntityRef(TodoList, { id: list.id }),

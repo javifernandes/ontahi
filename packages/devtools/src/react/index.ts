@@ -9,3 +9,4 @@ export {
   RuntimeTransportSettings,
   type RuntimeTransportSettingsProps,
 } from './runtime-transport-settings.js';
+export { useRuntimeContextVariant } from './context-variant-settings.js';

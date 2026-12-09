@@ -513,6 +513,14 @@ const ModelCommandPayloadVisual = ({ body }: { readonly body: RecordValue }) => 
     );
   }
   if (body.kind === 'model-command-result' && isRecord(body.result)) {
+    const output = body.result.operationOutput;
+    const variant =
+      isRecord(output) &&
+      isRecord(output.contextVariant) &&
+      typeof output.contextVariant.id === 'string' &&
+      (output.contextVariant.source === 'default' || output.contextVariant.source === 'override')
+        ? { id: output.contextVariant.id, source: output.contextVariant.source }
+        : undefined;
     return (
       <>
         <p style={styles.semanticHeadline}>{String(body.result.message ?? '')}</p>
@@ -521,6 +529,14 @@ const ModelCommandPayloadVisual = ({ body }: { readonly body: RecordValue }) => 
             <span style={styles.semanticLabel}>Outcome</span>
             <span style={styles.semanticValue}>{String(body.result.status ?? 'unknown')}</span>
           </div>
+          {variant && (
+            <div style={styles.semanticCard}>
+              <span style={styles.semanticLabel}>Context variant</span>
+              <span style={styles.semanticValue}>
+                {variant.id} · {variant.source}
+              </span>
+            </div>
+          )}
           {body.result.request === undefined ? null : (
             <div style={styles.semanticCard}>
               <span style={styles.semanticLabel}>
