@@ -1,5 +1,21 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.33
+
+### Patch Changes
+
+- 93d5840: Expose an optional, host-projected context variant catalog through Runtime Protocol. Discover the
+  catalog in a dedicated DevTools Settings section and share local overrides through the client
+  transport session.
+- Updated dependencies [705ff50]
+- Updated dependencies [f5c2221]
+- Updated dependencies [93d5840]
+- Updated dependencies [29d3272]
+  - @ontahi/core@1.0.0-alpha.33
+  - @ontahi/language@1.0.0-alpha.33
+  - @ontahi/react@1.0.0-alpha.33
+  - @ontahi/language-codemirror@1.0.0-alpha.33
+
 ## 1.0.0-alpha.32
 
 ### Minor Changes
