@@ -10,3 +10,9 @@ export * from './registry.js';
 export * from './session.js';
 export * from './transport.js';
 export * from './transport-router.js';
+
+export {
+  parseRuntimeVariantCatalogs,
+  runtimeVariantsListRequest,
+  type RuntimeContextVariantCatalog,
+} from './variants.js';

@@ -22,6 +22,7 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { isTodoListCreationResult } from '../../../../src/todo-list-creation-result.js';
+import { beginUqbarChatRun, type UqbarExperimentState } from '../UqbarExperiment.js';
 
 import { CommandChatApproval, getListCreationApprovalRequest } from './CommandChatApproval.js';
 import { TodoListCreated } from './TodoListCreated.js';
@@ -60,7 +61,13 @@ const inputValue = (
   return options.find(option => encodeInputOption(option) === raw);
 };
 
-export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
+export const CommandChat = ({
+  hidden = false,
+  experiment,
+}: {
+  hidden?: boolean;
+  experiment?: UqbarExperimentState;
+}) => {
   const { submit: execute, respond } = useModelCommand();
   const [text, setText] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -163,8 +170,11 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
     const entry: Entry = { id, request: text.trim(), status: 'pending' };
     setEntries(previous => [...previous, entry]);
     setText('');
+    const experimentRun = beginUqbarChatRun(experiment);
+    let experimentOutcome: RuntimeModelCommandResult | undefined;
     try {
       const result = await execute({
+        ...(experimentRun ? { context: experimentRun.context } : {}),
         text: entry.request,
         language: speech.language,
       });
@@ -177,12 +187,14 @@ export const CommandChat = ({ hidden = false }: { hidden?: boolean }) => {
         return;
       }
       const outcome = result.value;
+      experimentOutcome = outcome;
       applyOutcome(id, outcome);
     } catch (error) {
       console.error('[todo:model-command] Model command response could not be applied.', error);
       // A lost response may follow a successful write. Never automatically resubmit.
       answer(id, 'failed', 'The server response was lost. Check the list before submitting again.');
     } finally {
+      experimentRun?.finish(experimentOutcome);
       busy.current = false;
       setPending(false);
     }

@@ -2,12 +2,14 @@ import { dataGraphRuntimeProtocolFamilies } from './data-graph.js';
 import { durableOperationRuntimeProtocolFamily } from './durable-operation.js';
 import { modelCommandRuntimeProtocolFamily } from './model-command.js';
 import { operationRuntimeProtocolFamily } from './operation.js';
+import { runtimeVariantsProtocolFamily } from './variants.js';
 
 export const runtimeProtocolFamilies = [
   operationRuntimeProtocolFamily,
   durableOperationRuntimeProtocolFamily,
   ...dataGraphRuntimeProtocolFamilies,
   modelCommandRuntimeProtocolFamily,
+  runtimeVariantsProtocolFamily,
 ] as const;
 
 export type RuntimeProtocolFamily = (typeof runtimeProtocolFamilies)[number]['name'];

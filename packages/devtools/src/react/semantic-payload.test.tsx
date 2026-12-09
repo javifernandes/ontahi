@@ -8,6 +8,22 @@ import { SemanticPayload } from './semantic-payload.js';
 afterEach(cleanup);
 
 describe('SemanticPayload', () => {
+  it('shows the context variant reported by the executed operation', () => {
+    render(
+      <SemanticPayload
+        value={{
+          kind: 'model-command-result',
+          result: {
+            status: 'executed',
+            operationOutput: { contextVariant: { id: 'withDependencies', source: 'override' } },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText('Context variant')).toBeTruthy();
+    expect(screen.getByText('withDependencies · override')).toBeTruthy();
+  });
+
   it('shows Operation inputs and values without protocol wrappers', () => {
     const ui = render(
       <SemanticPayload

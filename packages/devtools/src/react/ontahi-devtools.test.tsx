@@ -277,6 +277,7 @@ describe('OntahiDevtools', () => {
       expect(screen.getByRole('region', { name: 'Runtime traffic' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
       expect(screen.getByRole('region', { name: 'Devtools settings' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Transport' }));
       expect(screen.getByRole('combobox', { name: 'Transport for graph reads' })).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Runtime traffic' })).toBeNull();
 
@@ -287,6 +288,68 @@ describe('OntahiDevtools', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /Activity/ }));
       expect(screen.getByRole('region', { name: 'Runtime traffic' })).toBeTruthy();
+    },
+    uiTestTimeoutMs,
+  );
+
+  it(
+    'discovers variants in their own settings section through Runtime Protocol',
+    async () => {
+      const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) =>
+        createRuntimeProtocolResponse(envelope, {
+          kind: 'variant-catalogs',
+          catalogs: [
+            {
+              operationId: 'Task.recommend',
+              defaultVariant: 'base',
+              options: [
+                { id: 'base', label: 'Base' },
+                { id: 'scheduled', label: 'Scheduled' },
+              ],
+            },
+          ],
+        }),
+      );
+      const ui = render(
+        <OntahiDevtools
+          diagnostics={createOntahiDiagnostics()}
+          initiallyOpen
+          runtimeTransport={{ request }}
+          applicationSettings={<p>Sample application setting</p>}
+        />,
+      );
+      const panel = within(ui.container);
+      fireEvent.click(panel.getByRole('button', { name: 'Settings' }));
+      expect(panel.getByText('Sample application setting')).toBeTruthy();
+      expect(request).not.toHaveBeenCalled();
+      fireEvent.click(panel.getByRole('button', { name: 'Variants' }));
+      const choice = await panel.findByRole('combobox', { name: 'Task.recommend' });
+      expect(panel.queryByText('Sample application setting')).toBeNull();
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          family: 'runtime.variants',
+          body: { version: 1, kind: 'list' },
+        }),
+      );
+      fireEvent.keyDown(choice, { key: 'ArrowDown' });
+      fireEvent.keyDown(choice, { key: 'End' });
+      fireEvent.keyDown(choice, { key: 'Enter' });
+      expect(choice.textContent).toBe('Scheduled');
+      fireEvent.click(choice);
+      expect(panel.getByRole('option', { name: /Scheduled/i }).getAttribute('aria-selected')).toBe(
+        'true',
+      );
+      fireEvent.keyDown(choice, { key: 'Escape' });
+      expect(panel.queryByRole('listbox')).toBeNull();
+      fireEvent.click(panel.getByRole('button', { name: 'Application' }));
+      fireEvent.click(panel.getByRole('button', { name: 'Variants' }));
+      const reopenedChoice = await panel.findByRole('combobox', { name: 'Task.recommend' });
+      expect(reopenedChoice.textContent).toBe('Scheduled');
+      fireEvent.click(reopenedChoice);
+      const defaultOption = panel.getByRole('option', { name: /default/i });
+      fireEvent.click(defaultOption);
+      expect(reopenedChoice.textContent).toMatch(/default/i);
+      expect(document.activeElement).toBe(reopenedChoice);
     },
     uiTestTimeoutMs,
   );

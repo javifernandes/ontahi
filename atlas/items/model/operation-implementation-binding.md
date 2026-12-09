@@ -55,3 +55,15 @@ credentials, and other adapter details remain protected by disclosure policy.
 This concept generalizes existing adapter boundaries without forcing every integration through
 Events. A remote Operation binding preserves request/result semantics; Events continue to represent
 facts, subscriptions, fan-out, and delivery.
+
+## Context variants in DevTools
+
+A host can expose a context variant catalog over Runtime Protocol for a model-backed operation.
+The catalog names the operation, its options and the default. DevTools discovers it through
+the current transport. The override applies in that client session, and the host still validates
+the invocation and the requested variant.
+
+In Todo, `TodoList.recommendNextAction` keeps one operation and varies what the model receives
+about the same list: basic task data, dependencies, or dependencies and availability. Activity
+shows which context ran. This catalog controls context assembly only. Operation implementation
+bindings still control which implementation satisfies the contract.

@@ -100,6 +100,29 @@ export const TodoList = defineClientEntity(TodoListSchema, {
       output: graphSchema.object({ listId: field.id(), created: graphSchema.number() }),
       execution: { atomicity: 'required' },
     }),
+    recommendNextAction: defineClientDomainOperation({
+      authority: 'server',
+      exposure: 'bridge',
+      bridge: {},
+      input: graphSchema.object({
+        list: graphSchema.ref(TodoListSchema),
+        now: field.string(),
+        question: graphSchema.optional(field.string()),
+        contextVariant: graphSchema.optional(field.string()),
+      }),
+      output: graphSchema.object({
+        context: graphSchema.json(),
+        contextVariant: graphSchema.object({
+          id: field.nonEmptyString(),
+          source: field.nonEmptyString(),
+        }),
+        recommendation: graphSchema.object({
+          itemId: field.id(),
+          reason: field.nonEmptyString({ trim: true }),
+        }),
+        title: field.nonEmptyString({ trim: true }),
+      }),
+    }),
     suggestNextItem: defineClientDomainOperation({
       authority: 'server',
       exposure: 'bridge',

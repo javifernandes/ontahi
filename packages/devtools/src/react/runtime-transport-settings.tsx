@@ -5,6 +5,7 @@ import {
 } from '@ontahi/core/runtime/protocol';
 import { useSyncExternalStore } from 'react';
 
+import { SettingsHeader } from './settings-header.js';
 import { transportSettingsStyles as styles } from './transport-settings-styles.js';
 
 export type RuntimeTransportSettingsProps = {
@@ -30,6 +31,10 @@ const capabilityCopy: Record<
   'graph.command': {
     label: 'Graph commands',
     description: 'Entity and Relationship mutations.',
+  },
+  'runtime.variants': {
+    label: 'Variant discovery',
+    description: 'Introspection of context variants available to this session.',
   },
   'model.command': {
     label: 'Model commands',
@@ -107,17 +112,12 @@ export const RuntimeTransportSettings = ({ runtimeTransport }: RuntimeTransportS
 
   return (
     <div style={styles.root}>
-      <header style={styles.header}>
-        <div style={styles.heading}>
-          <span style={styles.eyebrow}>Transport routing</span>
-          <h3 style={styles.title}>Runtime transport</h3>
-          <p style={styles.description}>
-            Choose the transport for new Runtime work. Active observations stay on the route where
-            they started.
-          </p>
-        </div>
+      <SettingsHeader
+        title='Runtime transport'
+        description='Choose the transport for new runtime work. Active observations stay on their original route.'
+      >
         <span style={styles.summary}>{routingLabel(snapshot.assignments)}</span>
-      </header>
+      </SettingsHeader>
 
       <div style={styles.presets} aria-label='Transport profiles'>
         {profiles.map(profile => (
