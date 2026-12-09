@@ -131,7 +131,13 @@ const runPhase = async (phase, directory) => {
             yield* Effect.promise(() =>
               appendFile(join(directory, 'completions.txt'), `${reply.value}\n`),
             );
-            yield* graph.runEntityMutationCommand(addMessage(replyMessage));
+            const history = {
+              conversationId,
+              activeRunId: ref.runId,
+              messages: [replyMessage, ...initialMessages, replyMessage],
+            };
+            yield* graph.transaction(tx => assistant.writeHistory(tx, history));
+            yield* graph.transaction(tx => assistant.writeHistory(tx, history));
             yield* context.progress({
               phase: 'finished',
               message: 'Delivered to the original engine call',
