@@ -232,6 +232,22 @@ See ACP [initialization](https://agentclientprotocol.com/protocol/v1/initializat
 [elicitation](https://agentclientprotocol.com/protocol/v1/elicitation), and
 [filesystem callbacks](https://agentclientprotocol.com/protocol/v1/file-system).
 
+### Default question support for interactive Assistants
+
+MCP elicitation lets a server request input through a capable client. LangGraph provides
+`interrupt()` and checkpointed resumption. Those primitives can underpin the same durable
+Ontahí input Interaction. An engine with a native model-facing question can emit the prompt
+directly. Otherwise, an adapter can project one standard open-question tool and connect it
+to the engine's wait mechanism. See the [MCP elicitation SDK guide](https://ts.sdk.modelcontextprotocol.io/v2/servers/elicitation)
+and [LangGraph interrupts](https://docs.langchain.com/oss/javascript/langgraph/interrupts).
+
+The start/resume binding supplies the projected `ask_question` tool by default. MCP and
+LangGraph bridges can use the descriptor supplied to their turn callbacks or obtain the same
+projection with `assistant.question()` when opening a session. A host can suppress the tool
+and refuse input requests with `input: false`. The native binding supplies no projected tool.
+Future adapters still own registration and capability negotiation, including choosing the native
+path or the fallback so there is one question capability per binding.
+
 ## Relationship with plan 170
 
 Plan 170 addresses the inside of a model-backed Operation. It projects granted canonical Reads,
@@ -255,6 +271,12 @@ server module that contributes Entities and a durable turn implementation to the
 The browser continues to use the existing Runtime Protocol.
 
 ### Declare the question in Wollok.ia
+
+OpenCode's built-in question can use `assistant.nativeInput()` in `Conversation.send`.
+The adapter forwards the engine-owned prompt as a native input request. The app can narrow
+reply validation without defining a model-facing tool. Use `assistant.input` when the
+adapter needs to advertise an explicitly declared tool, as in the shared MCP and LangGraph
+rehearsal below.
 
 ```ts
 const studentQuestion = assistant.input({
@@ -470,7 +492,9 @@ The server runtime exposes `assistant.input` for one app-declared open-text Inte
 Both return an input request or a completed result. The execution validates projected tool
 arguments, persists the public question ID and private reply locator, and maps the existing
 Task reply to the resume callback. Progress and resource evidence still go through the
-durable Operation context. The helper makes no external model call. Provider instrumentation
+durable Operation context. The conversation-service binding also centralizes run references, progress serialization,
+usage summary projection and native-question transitions. Wollok.ia supplies the service
+that owns its engine session and workspace artifacts. The helper makes no external model call. Provider instrumentation
 stays at the execution owner and the existing durable runtime covers the turn lifecycle.
 
 The packed SQLite fixture uses a controlled engine. It exits the process while the question

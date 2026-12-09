@@ -7,12 +7,20 @@ import {
   taskInteractionMismatchFailure,
 } from '../tasks/failures.js';
 import type {
+  TaskExecutionDefinition,
   TaskExecutionStepContext,
   TaskExecutionTransition,
   TaskFailure,
 } from '../tasks/types.js';
 
-import type { AssistantInputDefinition, AssistantInputRequest } from './input.js';
+import { bindAssistantConversation, type AssistantConversation } from './conversation.js';
+import {
+  defineAssistantNativeInput,
+  defineAssistantQuestion,
+  type AssistantInputBinding,
+  type AssistantInputRequest,
+  type AssistantInputTool,
+} from './input.js';
 
 export type AssistantTurnOutcome<TResult> =
   | { readonly kind: 'input'; readonly request: AssistantInputRequest }
@@ -29,27 +37,37 @@ type AssistantTurnState =
   | { readonly step: 'respond'; readonly interactionId: string; readonly replyTo: string };
 
 type AssistantTurnOptions<TInput, TResult> = {
-  input: AssistantInputDefinition;
+  input?: AssistantInputBinding | false;
   start: (args: {
     input: TInput;
     context: TaskExecutionStepContext;
+    questionTool?: AssistantInputTool;
   }) => Effect.Effect<AssistantTurnOutcome<TResult>, TaskFailure>;
   /** Reattach to the original request using replyTo. The durable runtime owns the public claim. */
   resume: (args: {
     input: TInput;
     reply: AssistantReply;
     context: TaskExecutionStepContext;
+    questionTool?: AssistantInputTool;
   }) => Effect.Effect<AssistantTurnOutcome<TResult>, TaskFailure>;
 };
 
-export const defineAssistantTurn = <TInput, TResult>(
-  options: AssistantTurnOptions<TInput, TResult>,
-) => {
-  const transition = (outcome: AssistantTurnOutcome<TResult>, context: TaskExecutionStepContext) =>
-    Effect.try({
-      try: (): TaskExecutionTransition<AssistantTurnState, TResult> => {
-        if (outcome.kind === 'complete') return outcome;
-        const { request } = outcome;
+const createAssistantTurn = <TInput, TResult>(options: AssistantTurnOptions<TInput, TResult>) => {
+  const binding = options.input ?? defineAssistantQuestion();
+  const questionTool = binding ? binding.tool : undefined;
+  const transition = (
+    outcome: AssistantTurnOutcome<TResult>,
+    context: TaskExecutionStepContext,
+  ): Effect.Effect<TaskExecutionTransition<AssistantTurnState, TResult>, TaskFailure> => {
+    if (outcome.kind === 'complete') return Effect.succeed(outcome);
+    if (!binding) {
+      return Effect.fail(
+        invalidTaskInteractionFailure(context, 'Assistant questions are disabled.'),
+      );
+    }
+    const { request } = outcome;
+    return Effect.try({
+      try: () => {
         return {
           kind: 'interaction',
           state: {
@@ -57,11 +75,12 @@ export const defineAssistantTurn = <TInput, TResult>(
             interactionId: request.id,
             replyTo: request.replyTo ?? request.id,
           },
-          interaction: options.input.toInteraction(request),
+          interaction: binding.toInteraction(request),
         };
       },
       catch: () => invalidTaskInteractionFailure(context, 'Invalid Assistant input request.'),
     });
+  };
 
   return defineTaskExecution<TInput, AssistantTurnState, TResult>({
     initial: () => ({ step: 'start' }),
@@ -69,7 +88,7 @@ export const defineAssistantTurn = <TInput, TResult>(
       start: defineTaskExecutionStep({
         run: ({ input, context }) =>
           options
-            .start({ input, context })
+            .start({ input, context, ...(questionTool && { questionTool }) })
             .pipe(Effect.flatMap(outcome => transition(outcome, context))),
       }),
       respond: defineTaskExecutionStep({
@@ -86,7 +105,8 @@ export const defineAssistantTurn = <TInput, TResult>(
             !response ||
             !('value' in response) ||
             typeof response.value !== 'string' ||
-            !options.input.acceptsReply(response.value)
+            !binding ||
+            !binding.acceptsReply(response.value)
           ) {
             return Effect.fail(invalidTaskInteractionResponseFailure(context, state.interactionId));
           }
@@ -96,10 +116,33 @@ export const defineAssistantTurn = <TInput, TResult>(
             value: response.value,
           };
           return options
-            .resume({ input, reply, context })
+            .resume({ input, reply, context, ...(questionTool && { questionTool }) })
             .pipe(Effect.flatMap(outcome => transition(outcome, context)));
         },
       }),
     },
   });
 };
+
+type AssistantConversationOptions<TInput> = {
+  conversation: AssistantConversation<TInput>;
+  input?: AssistantInputBinding | false;
+};
+
+export function defineAssistantTurn<TInput, TResult>(
+  options: AssistantTurnOptions<TInput, TResult>,
+): TaskExecutionDefinition<TInput, AssistantTurnState, TResult>;
+export function defineAssistantTurn<TInput>(
+  options: AssistantConversationOptions<TInput>,
+): TaskExecutionDefinition<TInput, AssistantTurnState, boolean>;
+export function defineAssistantTurn<TInput, TResult>(
+  options: AssistantConversationOptions<TInput> | AssistantTurnOptions<TInput, TResult>,
+) {
+  if ('conversation' in options) {
+    return createAssistantTurn({
+      ...bindAssistantConversation(options.conversation),
+      input: options.input ?? defineAssistantNativeInput(),
+    });
+  }
+  return createAssistantTurn(options);
+}

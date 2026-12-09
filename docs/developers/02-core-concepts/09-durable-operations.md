@@ -210,10 +210,35 @@ keep per-attempt debug details at the execution boundary.
 
 ## Run an Assistant turn with an open question
 
-Use `assistant.input` and `assistant.turn` from `@ontahi/core/runtime/server` inside
-an explicit durable execution. The application declares the model-facing name, description,
-argument schema and prompt mapping. The engine can return a projected tool request with
-arguments or a native request with an already normalized open-text prompt.
+Use `assistant.turn` from `@ontahi/core/runtime/server` inside an explicit durable
+execution. For an engine with a native open-text question, pass a conversation service:
+
+```ts
+import { assistant } from '@ontahi/core/runtime/server';
+
+const execution = assistant.turn({
+  conversation,
+  input: assistant.nativeInput({ validateReply: text => text.length <= 500 }),
+});
+```
+
+Wollok.ia's conversation service coordinates the engine session, transcript, workspace
+snapshots, diffs and tests. Ontahí supplies the run reference and progress callback,
+serializes message progress and summarizes usage, and maps the native question to a
+durable Interaction. The conversation-service form uses native input by default.
+
+### Project an open question as a tool
+
+For an engine binding built from `start` and `resume`, Ontahí supplies an open-text
+`questionTool` by default. Its name is `ask_question` and its argument is a string
+`question`. Project this descriptor as an MCP tool or as a model function in a
+LangGraph loop. Return the tool call as an input request so Ontahí can checkpoint
+the wait. If an adapter registers tools when it opens the session, it can use
+`assistant.question().tool` to obtain the same descriptor.
+
+Use `input: false` to omit the tool and reject input requests. Use
+`input: assistant.nativeInput()` when the engine already exposes a question.
+Use `assistant.input` to override the name, wording or argument schema:
 
 ```ts
 import { graphSchema } from '@ontahi/core';
@@ -228,7 +253,7 @@ const question = assistant.input({
 
 const execution = assistant.turn({
   input: question,
-  start: ({ input, context }) => engine.start(input, question.tool, context),
+  start: ({ input, context, questionTool }) => engine.start(input, questionTool, context),
   resume: ({ reply, context }) => engine.resume(reply, context),
 });
 ```
