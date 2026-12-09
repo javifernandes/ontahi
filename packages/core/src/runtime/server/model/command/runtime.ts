@@ -141,6 +141,7 @@ export type CreateModelCommandRuntimeOptions = {
     signal: AbortSignal,
   ) => Promise<GraphCommandDispatchResponse>;
   instructions?: string;
+  maxContextCharacters?: number;
   /** Localize capability presentation without asking the model to invent descriptions. */
   formatHelp?: (descriptions: readonly string[], request: ModelCommandRequest) => string;
 };
@@ -206,6 +207,7 @@ export const createModelCommandRuntime = ({
   authorize,
   scope,
   instructions,
+  maxContextCharacters,
   formatHelp,
   dispatchRead,
   dispatchCommand,
@@ -275,6 +277,7 @@ export const createModelCommandRuntime = ({
       prompt: request.text,
       signal,
       reportUsage,
+      maxContextCharacters,
       instructions: [
         instructions,
         request.language

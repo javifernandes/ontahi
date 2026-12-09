@@ -85,6 +85,7 @@ export const createTodoModelRuntime = ({
         },
       ],
     },
+    maxContextCharacters: process.env.TODO_MICELIO_EXPERIMENT === '1' ? 40_000 : undefined,
     instructions:
       process.env.TODO_MICELIO_EXPERIMENT === '1'
         ? `${todoCommandInstructions}
