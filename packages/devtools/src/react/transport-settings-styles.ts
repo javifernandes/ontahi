@@ -125,6 +125,12 @@ export const transportSettingsStyles: Record<string, CSSProperties> = {
   },
   variantOption: {
     display: 'flex',
+    width: '100%',
+    border: 0,
+    background: 'transparent',
+    color: 'inherit',
+    font: 'inherit',
+    textAlign: 'left',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,

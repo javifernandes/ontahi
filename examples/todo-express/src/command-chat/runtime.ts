@@ -121,6 +121,7 @@ ${uqbarSchedulingInstructions}`
           ? {
               list: createEntityRef(TodoList, { id: configured.id }),
               now: supplied.now,
+              question: request.text,
               ...(isRecommendationContextVariant(supplied.contextVariant)
                 ? { contextVariant: supplied.contextVariant }
                 : {}),

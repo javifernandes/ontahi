@@ -107,6 +107,7 @@ export const TodoList = defineClientEntity(TodoListSchema, {
       input: graphSchema.object({
         list: graphSchema.ref(TodoListSchema),
         now: field.string(),
+        question: graphSchema.optional(field.string()),
         contextVariant: graphSchema.optional(field.string()),
       }),
       output: graphSchema.object({

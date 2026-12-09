@@ -307,6 +307,7 @@ export const TodoList = entity({
         input: graphSchema.object({
           list: graphSchema.ref(self),
           now: field.string(),
+          question: graphSchema.optional(field.string()),
           contextVariant: graphSchema.optional(field.string()),
         }),
         output: NextActionExperimentResult,
@@ -368,6 +369,7 @@ export const TodoList = entity({
               };
             }),
             signals.now,
+            signals.question,
           );
           // Keep the model input identical across runs. Flags only affect the context.
           const recommend = modelOperation({

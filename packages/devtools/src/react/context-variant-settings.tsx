@@ -191,7 +191,9 @@ const ContextVariantChoice = ({
             style={styles.variantMenu}
           >
             {options.map((option, index) => (
-              <div
+              <button
+                type='button'
+                tabIndex={-1}
                 id={`${listId}-${index}`}
                 key={option.id}
                 role='option'
@@ -203,6 +205,13 @@ const ContextVariantChoice = ({
                 onMouseDown={event => event.preventDefault()}
                 onPointerMove={() => setActive(index)}
                 onClick={() => select(option.id)}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setActive(undefined);
+                    trigger.current?.focus();
+                  }
+                }}
               >
                 <span style={styles.routeCopy}>
                   <strong style={styles.routeLabel}>{option.label}</strong>
@@ -213,7 +222,7 @@ const ContextVariantChoice = ({
                     ✓
                   </span>
                 )}
-              </div>
+              </button>
             ))}
           </div>
         )}

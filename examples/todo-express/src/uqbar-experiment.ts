@@ -19,7 +19,7 @@ export const NextActionExperimentResult = graphSchema.object({
 });
 
 export const nextActionInstructions =
-  'Recommend exactly one existing unfinished task to do at the reference time. Consider the supplied dependencies and availability windows when present. If a prerequisite is unfinished or the reference time is outside a supplied window, that task is not actionable. A missing constraint means it was not supplied. Return the item id and a short reason in Spanish.';
+  'Recommend exactly one existing unfinished task to do at the reference time. Consider the supplied dependencies and availability windows when present. If a prerequisite is unfinished or the reference time is outside a supplied window, that task is not actionable. Use the question to prioritize actionable tasks. When the most relevant task has an actionable prerequisite, favor that prerequisite. A missing constraint means it was not supplied. Return the item id and a short reason in Spanish.';
 
 const nextActionContext = (
   list: { id: string; name: string },
@@ -31,9 +31,9 @@ const nextActionContext = (
     availableFrom?: string | undefined;
     availableUntil?: string | undefined;
   }[],
-  signals: { dependencies: boolean; availability: boolean; now: string },
+  signals: { dependencies: boolean; availability: boolean; now: string; question: string },
 ) => ({
-  question: '¿Qué puedo hacer ahora?',
+  question: signals.question,
   now: signals.now,
   list,
   items: [...items]
@@ -57,8 +57,13 @@ const variants = <const TEntries extends Record<string, { label: string; build: 
 type ContextArgs = Parameters<typeof nextActionContext>;
 const assembleContext =
   (dependencies: boolean, availability: boolean) =>
-  (list: ContextArgs[0], items: ContextArgs[1], now: string) =>
-    nextActionContext(list, items, { dependencies, availability, now });
+  (
+    list: ContextArgs[0],
+    items: ContextArgs[1],
+    now: string,
+    question = '¿Qué puedo hacer ahora?',
+  ) =>
+    nextActionContext(list, items, { dependencies, availability, now, question });
 
 export const recommendationContext = variants(
   {

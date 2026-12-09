@@ -244,6 +244,7 @@ it('exposes recommendation to the interpreter and rejects changed experiment set
     const input = {
       list: createEntityRef(TodoList, { id: 'list-1' }),
       now,
+      question: request.text,
       contextVariant: 'withDependencies',
     };
     const invocation = {

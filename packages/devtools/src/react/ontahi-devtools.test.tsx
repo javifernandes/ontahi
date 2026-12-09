@@ -341,9 +341,13 @@ describe('OntahiDevtools', () => {
     expect(panel.queryByRole('listbox')).toBeNull();
     fireEvent.click(panel.getByRole('button', { name: 'Application' }));
     fireEvent.click(panel.getByRole('button', { name: 'Variants' }));
-    expect((await panel.findByRole('combobox', { name: 'Task.recommend' })).textContent).toBe(
-      'Scheduled',
-    );
+    const reopenedChoice = await panel.findByRole('combobox', { name: 'Task.recommend' });
+    expect(reopenedChoice.textContent).toBe('Scheduled');
+    fireEvent.click(reopenedChoice);
+    const defaultOption = panel.getByRole('option', { name: /default/i });
+    fireEvent.click(defaultOption);
+    expect(reopenedChoice.textContent).toMatch(/default/i);
+    expect(document.activeElement).toBe(reopenedChoice);
   });
 
   it(
