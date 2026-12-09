@@ -1,3 +1,4 @@
+import { assistantEntities } from './entities.js';
 import {
   defineAssistantInput,
   defineAssistantNativeInput,
@@ -15,6 +16,7 @@ export type { AssistantConversation, AssistantConversationProgress } from './con
 export type { AssistantReply, AssistantTurnOutcome } from './turn.js';
 
 export const assistant = {
+  entities: assistantEntities,
   input: defineAssistantInput,
   nativeInput: defineAssistantNativeInput,
   question: defineAssistantQuestion,

@@ -504,6 +504,16 @@ reuses the existing app-owned Conversation and Message Entities, workspace snaps
 The fuller engine lifecycle API and cross-store Message replay remain design follow-ups.
 An engine must reconcile uncertain delivery after a crash during its resume callback.
 
+## Built-in transcript schema
+
+`assistant.entities` supplies Conversation with a nullable active run ID and an ordered
+`messages` relation. Message carries a stable Entity ID, its Conversation reference, position,
+user or assistant role, visible text, and an optional run association (stored as a nullable ID).
+The host maps and authorizes both Entities through its Data Graph. The packed SQLite restart
+fixture writes messages out of order, reopens the graph from another process, and confirms the
+ordered transcript before and after delivering a reply to the original durable run. Engine
+session state and automatic writing or reconciliation of messages remain follow-up work.
+
 ## Execution slices and acceptance
 
 1. Review the proposed Assistant definition, interaction declaration and adapter contract.

@@ -6,15 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import {
-  createEntityRef,
-  entity,
-  field,
-  mapEntity,
-  mapRelation,
-  mutateEntity,
-  query,
-} from '@ontahi/core';
+import { createEntityRef, mapEntity, mapRelation, mutateEntity, query } from '@ontahi/core';
 import { assistant } from '@ontahi/core/runtime/server';
 import {
   createInProcessTaskRuntime,
@@ -36,17 +28,7 @@ const answer = 'Pepita';
 const prompt = '¿Cómo se llama la clase?';
 const conversationId = 'exercise-1';
 
-const ConversationBase = entity('Conversation', { id: field.id(), activeRunId: field.string() });
-const Message = entity('Message', {
-  id: field.id(),
-  conversation: field.ref(ConversationBase),
-  position: field.number(),
-  text: field.string(),
-});
-const Conversation = ConversationBase.hasMany('messages', Message, {
-  via: 'conversation',
-  ordered: true,
-});
+const { Conversation, Message } = assistant.entities;
 const conversation = createEntityRef(Conversation, { id: conversationId });
 mapEntity(Conversation).toTable('conversations', { activeRunId: 'active_run_id' });
 mapEntity(Message).toTable('messages', { conversation: 'conversation_id' });
@@ -65,7 +47,14 @@ const mappings = [
   sqliteMapping({
     entity: Message,
     table: 'messages',
-    columns: { id: 'id', conversation: 'conversation_id', position: 'position', text: 'text' },
+    columns: {
+      id: 'id',
+      conversation: 'conversation_id',
+      position: 'position',
+      role: 'role',
+      text: 'text',
+      runId: 'run_id',
+    },
   }),
 ];
 const history = query(Conversation)
@@ -73,12 +62,26 @@ const history = query(Conversation)
   .include(row => ({
     messages: row.messages
       .orderBy(message => message.position)
-      .select(message => ({ position: message.position, text: message.text })),
+      .select(message => ({
+        id: message.id,
+        position: message.position,
+        role: message.role,
+        text: message.text,
+        runId: message.runId,
+      })),
   }));
+const message = (position, role, text) => ({
+  id: `message-${position}`,
+  position,
+  role,
+  text,
+  runId: ref.runId,
+});
 const initialMessages = [
-  { position: 1, text: 'Creá una clase nueva' },
-  { position: 2, text: prompt },
+  message(1, 'user', 'Creá una clase nueva'),
+  message(2, 'assistant', prompt),
 ];
+const replyMessage = message(3, 'user', answer);
 
 const runPhase = async (phase, directory) => {
   const filename = join(directory, 'app.sqlite');
@@ -91,13 +94,7 @@ const runPhase = async (phase, directory) => {
     const runtime = createInProcessTaskRuntime({
       storage: createSqliteTaskStorage({ database: taskConnection }),
     });
-    const addMessage = (position, text) =>
-      mutateEntity(Message).create({
-        id: `message-${position}`,
-        conversation,
-        position,
-        text,
-      });
+    const addMessage = message => mutateEntity(Message).create({ ...message, conversation });
     const task = defineTask({
       id: ref.taskId,
       execution: assistant.turn({
@@ -134,7 +131,7 @@ const runPhase = async (phase, directory) => {
             yield* Effect.promise(() =>
               appendFile(join(directory, 'completions.txt'), `${reply.value}\n`),
             );
-            yield* graph.runEntityMutationCommand(addMessage(3, reply.value));
+            yield* graph.runEntityMutationCommand(addMessage(replyMessage));
             yield* context.progress({
               phase: 'finished',
               message: 'Delivered to the original engine call',
@@ -167,10 +164,11 @@ const runPhase = async (phase, directory) => {
 
     if (phase === 'ask') {
       graphConnection.exec(`
-        CREATE TABLE conversations (id TEXT PRIMARY KEY, active_run_id TEXT NOT NULL);
+        CREATE TABLE conversations (id TEXT PRIMARY KEY, active_run_id TEXT);
         CREATE TABLE messages (
           id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
-          position INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE (conversation_id, position)
+          position INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, run_id TEXT,
+          UNIQUE (conversation_id, position)
         );
       `);
       await run(
@@ -180,8 +178,8 @@ const runPhase = async (phase, directory) => {
               mutateEntity(Conversation).create({ id: conversationId, activeRunId: ref.runId }),
             );
             // Insert the question first to make the order assertion independent of insertion order.
-            yield* tx.runEntityMutationCommand(addMessage(2, prompt));
-            yield* tx.runEntityMutationCommand(addMessage(1, initialMessages[0].text));
+            yield* tx.runEntityMutationCommand(addMessage(initialMessages[1]));
+            yield* tx.runEntityMutationCommand(addMessage(initialMessages[0]));
           }),
         ),
       );
@@ -228,7 +226,7 @@ const runPhase = async (phase, directory) => {
       assert.equal((await snapshot()).result, answer);
     } else {
       assert.equal(phase, 'verify');
-      await assertHistory([...initialMessages, { position: 3, text: answer }]);
+      await assertHistory([...initialMessages, replyMessage]);
       const completed = await snapshot();
       assert.equal(completed.runId, ref.runId);
       assert.equal(completed.status, 'completed');

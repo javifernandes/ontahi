@@ -208,6 +208,31 @@ checkpoints. While a run is waiting, a provider may still owe usage for the call
 interaction. Include that call once its usage arrives. Durable progress accepts summary evidence;
 keep per-attempt debug details at the execution boundary.
 
+## Persist Assistant history
+
+Use `assistant.entities.Conversation` and `assistant.entities.Message` from
+`@ontahi/core/runtime/server` to store a transcript through your app's Data Graph.
+The Entities have graph names `AssistantConversation` and `AssistantMessage`.
+Map them alongside the app's Entities and map the ordered `Conversation.messages`
+relation to the Message's `conversation` reference, using `position` for ordering.
+For SQLite, enforce unique positions per conversation in the table schema.
+
+```ts
+const { Conversation } = assistant.entities;
+const history = query(Conversation)
+  .where(row => row.id.eq(conversationId))
+  .include(row => ({
+    messages: row.messages
+      .orderBy(message => message.position)
+      .select(message => ({ role: message.role, text: message.text })),
+  }));
+```
+
+The host writes visible messages with stable IDs, a position, and a `user` or
+`assistant` role. It can link messages to the durable turn with `runId` and track
+a pending turn with `activeRunId`. Task Storage still owns execution checkpoints
+and pending Interactions. The host controls graph exposure and authorization.
+
 ## Run an Assistant turn with an open question
 
 Use `assistant.turn` from `@ontahi/core/runtime/server` inside an explicit durable
