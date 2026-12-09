@@ -131,13 +131,26 @@ const runPhase = async (phase, directory) => {
             yield* Effect.promise(() =>
               appendFile(join(directory, 'completions.txt'), `${reply.value}\n`),
             );
-            const history = {
-              conversationId,
-              activeRunId: ref.runId,
-              messages: [replyMessage, ...initialMessages, replyMessage],
-            };
-            yield* graph.transaction(tx => assistant.writeHistory(tx, history));
-            yield* graph.transaction(tx => assistant.writeHistory(tx, history));
+            const observe = assistant.observeHistory(
+              {
+                snapshot: async () => ({
+                  turnId: 'engine-turn',
+                  busy: true,
+                  finished: false,
+                  messages: [replyMessage, ...initialMessages, replyMessage].map(message => ({
+                    ...message,
+                    turnId: 'engine-turn',
+                  })),
+                }),
+              },
+              {
+                conversationId,
+                transaction: work => graph.transaction(work),
+              },
+            );
+            const observedRun = { runId: context.runId, started: Date.now() };
+            yield* Effect.promise(() => observe('controlled-session', observedRun));
+            yield* Effect.promise(() => observe('controlled-session', observedRun));
             yield* context.progress({
               phase: 'finished',
               message: 'Delivered to the original engine call',

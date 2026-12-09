@@ -5,6 +5,7 @@ import {
   defineAssistantNativeInput,
   defineAssistantQuestion,
 } from './input.js';
+import { observeAssistantHistory } from './observe-history.js';
 import { defineAssistantTurn } from './turn.js';
 
 export type {
@@ -20,6 +21,7 @@ export type { AssistantReply, AssistantTurnOutcome } from './turn.js';
 export const assistant = {
   entities: assistantEntities,
   writeHistory: writeAssistantHistory,
+  observeHistory: observeAssistantHistory,
   input: defineAssistantInput,
   nativeInput: defineAssistantNativeInput,
   question: defineAssistantQuestion,
