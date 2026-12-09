@@ -277,7 +277,7 @@ describe('OntahiDevtools', () => {
       expect(screen.getByRole('region', { name: 'Runtime traffic' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
       expect(screen.getByRole('region', { name: 'Devtools settings' })).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: 'Transport', exact: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Transport' }));
       expect(screen.getByRole('combobox', { name: 'Transport for graph reads' })).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Runtime traffic' })).toBeNull();
 

@@ -22,7 +22,7 @@ describe('entity history UI', { timeout: 15_000 }, () => {
       <OntahiDevtools diagnostics={createOntahiDiagnostics()} clientCache={cache} initiallyOpen />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'History', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
     const toggle = screen.getByRole('checkbox', {
       name: 'Record entity history',
     }) as HTMLInputElement;
@@ -48,7 +48,7 @@ describe('entity history UI', { timeout: 15_000 }, () => {
     expect(screen.getAllByText('"Newest"')[0]).toBeTruthy();
     expect(screen.getByText('title · changed')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'History', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Record entity history' }));
     act(() => {
       cache.writeEntity(Book, row('After stop'));
@@ -59,7 +59,7 @@ describe('entity history UI', { timeout: 15_000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Live state' }));
     expect(screen.getAllByText('"After stop"')[0]).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'History', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear entity history' }));
     expect(cache.readEntity(createEntityRef(Book, { id: 'b1' }))).toEqual(row('After stop'));
   });
@@ -90,7 +90,7 @@ describe('entity history UI', { timeout: 15_000 }, () => {
       <OntahiDevtools diagnostics={diagnostics} clientCache={cache} initiallyOpen />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'History', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Record entity history' }));
     rerender(<OntahiDevtools diagnostics={diagnostics} clientCache={next} initiallyOpen />);
     expect(removed).toHaveBeenCalledOnce();
