@@ -1,5 +1,21 @@
 # @ontahi/core
 
+## 1.0.0-alpha.33
+
+### Patch Changes
+
+- 705ff50: Add `assistant.nativeInput()` for Assistant engines with a built-in question capability. Bind the engine's open-text prompt to a durable Interaction without defining a model-facing tool.
+
+  Supply a default open-question tool to Assistant start/resume bindings, with an explicit opt-out. Allow a native conversation service to bind directly to a durable turn with shared message progress and resource-evidence reporting.
+
+- f5c2221: Expose `assistant.input` and `assistant.turn` from the server runtime. Applications can project an open question to an engine tool or bind a native question to a durable input Interaction, then resume the original turn with the claimed text reply and its persisted engine correlation.
+- 93d5840: Expose an optional, host-projected context variant catalog through Runtime Protocol. Discover the
+  catalog in a dedicated DevTools Settings section and share local overrides through the client
+  transport session.
+- 29d3272: Preserve the failure code of a failed model command task in the runtime client result so callers can distinguish a failed execution from an unobserved result.
+
+  Allow model command bindings to present selected output after a successful operation.
+
 ## 1.0.0-alpha.32
 
 ### Patch Changes

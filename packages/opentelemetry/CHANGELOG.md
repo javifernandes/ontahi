@@ -1,5 +1,15 @@
 # @ontahi/opentelemetry
 
+## 1.0.0-alpha.33
+
+### Patch Changes
+
+- Updated dependencies [705ff50]
+- Updated dependencies [f5c2221]
+- Updated dependencies [93d5840]
+- Updated dependencies [29d3272]
+  - @ontahi/core@1.0.0-alpha.33
+
 ## 1.0.0-alpha.32
 
 ### Patch Changes
