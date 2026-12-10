@@ -1,5 +1,14 @@
 # @ontahi/postgres
 
+## 1.0.0-alpha.35
+
+### Patch Changes
+
+- Updated dependencies [3d5b932]
+- Updated dependencies [dd28a5a]
+  - @ontahi/core@1.0.0-alpha.35
+  - @ontahi/sql@1.0.0-alpha.35
+
 ## 1.0.0-alpha.34
 
 ### Patch Changes

@@ -1,5 +1,21 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.35
+
+### Patch Changes
+
+- 83ea68d: Support chained ordered relationship moves in TS Console and suggest member and anchor references by display label within the selected relation.
+
+  Resolve JSON locator fields by value in memory.
+
+- Updated dependencies [83ea68d]
+- Updated dependencies [3d5b932]
+- Updated dependencies [dd28a5a]
+  - @ontahi/language@1.0.0-alpha.35
+  - @ontahi/core@1.0.0-alpha.35
+  - @ontahi/language-codemirror@1.0.0-alpha.35
+  - @ontahi/react@1.0.0-alpha.35
+
 ## 1.0.0-alpha.34
 
 ### Patch Changes

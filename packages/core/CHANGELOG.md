@@ -1,5 +1,12 @@
 # @ontahi/core
 
+## 1.0.0-alpha.35
+
+### Patch Changes
+
+- 3d5b932: Add a LangGraph Assistant engine with host-defined tools, streaming model output and checkpointed open questions. The DeepSeek provider adds streaming chat with tool calls and token usage alongside structured generation.
+- dd28a5a: Add opt-in Node workspace file tools for Assistant hosts. Enable listing, UTF-8 reads, and exact text patches under a chosen directory with an optional file filter.
+
 ## 1.0.0-alpha.34
 
 ### Patch Changes

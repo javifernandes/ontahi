@@ -1,5 +1,12 @@
 # @ontahi/language-codemirror
 
+## 1.0.0-alpha.35
+
+### Patch Changes
+
+- Updated dependencies [83ea68d]
+  - @ontahi/language@1.0.0-alpha.35
+
 ## 1.0.0-alpha.34
 
 ### Patch Changes

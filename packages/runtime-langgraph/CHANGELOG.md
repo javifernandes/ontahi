@@ -1,5 +1,14 @@
 # @ontahi/runtime-langgraph
 
+## 1.0.0-alpha.35
+
+### Patch Changes
+
+- 3d5b932: Add a LangGraph Assistant engine with host-defined tools, streaming model output and checkpointed open questions. The DeepSeek provider adds streaming chat with tool calls and token usage alongside structured generation.
+- Updated dependencies [3d5b932]
+- Updated dependencies [dd28a5a]
+  - @ontahi/core@1.0.0-alpha.35
+
 ## 1.0.0-alpha.34
 
 ### Patch Changes
