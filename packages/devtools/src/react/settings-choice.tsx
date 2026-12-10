@@ -53,8 +53,8 @@ export const SettingsChoice = ({
       popup.style.left = `${anchor.left}px`;
       popup.style.width = `${anchor.width}px`;
       popup.style.maxHeight = `${Math.min(height, placeAbove ? above : below)}px`;
-      if (placeAbove) popup.style.bottom = `${window.innerHeight - anchor.top + 5}px`;
-      else popup.style.top = `${anchor.bottom + 5}px`;
+      popup.style.bottom = placeAbove ? `${window.innerHeight - anchor.top + 5}px` : 'auto';
+      popup.style.top = placeAbove ? 'auto' : `${anchor.bottom + 5}px`;
     };
     align();
     window.addEventListener('resize', align);

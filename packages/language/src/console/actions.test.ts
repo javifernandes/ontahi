@@ -881,6 +881,51 @@ describe('Console actions', () => {
     ).toEqual(['title']);
   });
 
+  it('completes TS create and exact update only when the command is available', () => {
+    const source = 'TodoList.ref({ id: "list-1" }).update({})';
+    const cursor = source.lastIndexOf('}');
+    expect(
+      completeConsoleDocument(source, cursor, application).items.map(item => item.label),
+    ).toEqual(['name']);
+    expect(completeConsoleDocument(source, cursor + 1, application).items).toEqual([]);
+    expect(completeConsoleDocument(source, cursor, { ...application, commands: [] }).items).toEqual(
+      [],
+    );
+
+    const create = 'TodoList.create({})';
+    expect(
+      completeConsoleDocument(create, create.indexOf('}'), application).items.map(
+        item => item.label,
+      ),
+    ).toEqual(['id', 'name']);
+  });
+
+  it('suggests reflected enum and reference values when no write schema was advertised', () => {
+    const app: ConsoleLanguageApplicationReflection = {
+      ...application,
+      entities: [
+        {
+          name: 'TodoList',
+          fields: [
+            {
+              name: 'color',
+              type: 'enum',
+              enumValues: ['blue'],
+              valueType: 'Color',
+              nullable: true,
+            },
+            { name: 'parent', type: 'id', reference: { entityName: 'TodoList' }, nullable: true },
+          ],
+        },
+      ],
+    };
+    const source = 'TodoList.create({})';
+    expect(completeConsoleDocument(source, source.indexOf('}'), app).items).toMatchObject([
+      { label: 'color', apply: 'color: "blue"' },
+      { label: 'parent', apply: 'parent: {}' },
+    ]);
+  });
+
   it('completes Declarative action keywords and their eligible Entities', () => {
     expect(completeConsoleDocument('up', 2, application, { dialect: 'declarative' }).items).toEqual(
       [expect.objectContaining({ label: 'update', apply: 'update ' })],
