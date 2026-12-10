@@ -81,7 +81,11 @@ export function createOpenCodeEngine({
       const decoder = new TextDecoder();
       for await (const chunk of body) {
         buffer += decoder.decode(chunk, { stream: true });
-        for (let boundary; (boundary = /\r?\n\r?\n/.exec(buffer)); ) {
+        for (
+          let boundary = /\r?\n\r?\n/.exec(buffer);
+          boundary;
+          boundary = /\r?\n\r?\n/.exec(buffer)
+        ) {
           const frame = buffer.slice(0, boundary.index);
           buffer = buffer.slice(boundary.index + boundary[0].length);
           const data = frame
@@ -131,9 +135,9 @@ export function createOpenCodeEngine({
       const agents = await call<OpenCodeAgent[]>('/agent');
       const agent = agents.find(candidate => candidate.name === agentName);
       validateAgent?.(agent);
-      const rule = agent?.permission
-        ?.filter(rule => rule.permission === 'question' && rule.pattern === '*')
-        .at(-1);
+      const rule = agent?.permission?.findLast(
+        rule => rule.permission === 'question' && rule.pattern === '*',
+      );
       if (rule?.action !== 'allow')
         throw new Error('OpenCode must allow the question tool for the selected agent.');
     },
@@ -157,6 +161,10 @@ export function createOpenCodeEngine({
       );
       const pending = questions.find(question => question.sessionID === session);
       const question = openQuestion(pending);
+      let error = '';
+      if (pending && !question)
+        error = 'OpenCode pidió una interacción que esta versión no admite.';
+      else if (messages.at(-1)?.info.error) error = 'OpenCode no pudo completar el turno.';
       return {
         turnId: user?.info.id,
         usage: turnUsage(messages, user?.info.id),
@@ -167,12 +175,7 @@ export function createOpenCodeEngine({
             assistant.info.finish !== 'tool-calls'),
         ),
         messages: messages.flatMap(conversationParts),
-        error:
-          pending && !question
-            ? 'OpenCode pidió una interacción que esta versión no admite.'
-            : messages.at(-1)?.info.error
-              ? 'OpenCode no pudo completar el turno.'
-              : '',
+        error,
         question,
         pendingQuestionId: pending?.id,
         busy: ['busy', 'retry'].includes(statuses[session]?.type ?? ''),

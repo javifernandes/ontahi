@@ -97,6 +97,43 @@ function progressFor(
   };
 }
 
+async function observeUntilQuestion(
+  {
+    inspect,
+    isActive,
+    reportProgress,
+    signal,
+  }: Pick<AssistantTurnOptions, 'inspect' | 'isActive' | 'reportProgress' | 'signal'>,
+  turn: AssistantTurnOptions['turn'],
+  parts: ReadonlyMap<string, AssistantTextPart>,
+  updates: { refresh: boolean; changed: boolean },
+): Promise<AssistantQuestion | null> {
+  let state: AssistantTurnSnapshot | undefined;
+  let nextRefresh = 0;
+  let lastProgress: string | undefined;
+  while (isActive() && !signal.aborted) {
+    if (!state || updates.refresh || Date.now() >= nextRefresh) {
+      updates.refresh = false;
+      state = await inspect();
+      nextRefresh = Date.now() + 500;
+      updates.changed = true;
+    }
+    if (updates.changed && isActive()) {
+      updates.changed = false;
+      const progress = progressFor(state, turn.previous, parts);
+      const serialized = JSON.stringify(progress);
+      if (serialized !== lastProgress) {
+        await reportProgress(progress);
+        lastProgress = serialized;
+      }
+    }
+    if (state.question) return state.question;
+    if (isActive()) await Effect.runPromise(Effect.sleep(80), { signal });
+  }
+
+  return null;
+}
+
 // The conversation owns the durable run and its workspace artifacts. The engine owns the
 // session, pending question and translation of provider events.
 async function runAssistantTurn({
@@ -112,15 +149,14 @@ async function runAssistantTurn({
 }: AssistantTurnOptions): Promise<AssistantQuestion | null> {
   const controller = new AbortController();
   const streamSignal = AbortSignal.any([controller.signal, signal]);
-  let refresh = true;
-  let changed = false;
+  const updates = { refresh: true, changed: false };
   let sent = !text;
   try {
     let parts: ReadonlyMap<string, AssistantTextPart> = new Map();
     try {
       parts = await engine.observeTurn(session, streamSignal, kind => {
-        if (kind === 'snapshot') refresh = true;
-        else changed = true;
+        if (kind === 'snapshot') updates.refresh = true;
+        else updates.changed = true;
       });
     } catch {
       // Snapshots still track the turn if the event stream is unavailable.
@@ -138,28 +174,13 @@ async function runAssistantTurn({
       }
     }
 
-    let state: AssistantTurnSnapshot | undefined;
-    let nextRefresh = 0;
-    let lastProgress: string | undefined;
-    while (isActive() && !signal.aborted) {
-      if (!state || refresh || Date.now() >= nextRefresh) {
-        refresh = false;
-        state = await inspect();
-        nextRefresh = Date.now() + 500;
-        changed = true;
-      }
-      if (changed && isActive()) {
-        changed = false;
-        const progress = progressFor(state, turn.previous, parts);
-        const serialized = JSON.stringify(progress);
-        if (serialized !== lastProgress) {
-          await reportProgress(progress);
-          lastProgress = serialized;
-        }
-      }
-      if (state.question) return state.question;
-      if (isActive()) await Effect.runPromise(Effect.sleep(80), { signal });
-    }
+    const question = await observeUntilQuestion(
+      { inspect, isActive, reportProgress, signal },
+      turn,
+      parts,
+      updates,
+    );
+    if (question) return question;
 
     const complete = await inspect();
     if (complete.turnId && complete.turnId !== turn.previous) {

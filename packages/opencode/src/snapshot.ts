@@ -1,6 +1,6 @@
 import type { ModelResourceUsage } from '@ontahi/core/runtime/contracts';
 
-import type { OpenCodeMessage, OpenCodeQuestion } from './protocol.js';
+import type { OpenCodeMessage, OpenCodePart, OpenCodeQuestion } from './protocol.js';
 
 type VisibleMessage = {
   id: string;
@@ -13,22 +13,29 @@ type VisibleMessage = {
 export const validCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
+const tokenCounts = ({ input, output, total }: NonNullable<OpenCodePart['tokens']>) => ({
+  ...(validCount(input) && { inputTokens: input }),
+  ...(validCount(output) && { outputTokens: output }),
+  ...(validCount(total) && { totalTokens: total }),
+});
+
 export function turnUsage(messages: OpenCodeMessage[], turnId?: string) {
   const steps = new Map<string, ModelResourceUsage>();
   for (const { info, parts } of messages) {
-    if (info.role !== 'assistant' || info.parentID !== turnId) continue;
-    if (!info.providerID || !info.modelID) continue;
+    if (
+      info.role !== 'assistant' ||
+      info.parentID !== turnId ||
+      !info.providerID ||
+      !info.modelID
+    ) {
+      continue;
+    }
     for (const part of parts) {
       if (part.type !== 'step-finish' || !part.id || !part.tokens) continue;
-      const { input, output, total } = part.tokens;
-      if (!validCount(input) && !validCount(output) && !validCount(total)) continue;
-      steps.set(part.id, {
-        provider: info.providerID,
-        model: info.modelID,
-        ...(validCount(input) && { inputTokens: input }),
-        ...(validCount(output) && { outputTokens: output }),
-        ...(validCount(total) && { totalTokens: total }),
-      });
+      const usage = tokenCounts(part.tokens);
+      if (Object.keys(usage).length) {
+        steps.set(part.id, { provider: info.providerID, model: info.modelID, ...usage });
+      }
     }
   }
   return [...steps.values()];
