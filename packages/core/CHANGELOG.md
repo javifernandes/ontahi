@@ -1,5 +1,14 @@
 # @ontahi/core
 
+## 1.0.0-alpha.34
+
+### Patch Changes
+
+- b9505a0: Add `assistant.engineTurn` to run an engine-backed durable turn with streamed progress, open-question suspension, and continuation through the existing Assistant binding.
+- b6acae4: Add `assistant.writeHistory` to persist visible messages and the active run through the application's Data Graph transaction. Engine snapshot replays preserve message identity and order.
+- b6acae4: Allow Assistant to attach history persistence to engine snapshot observation, correlate visible messages with the durable run, and write optional adapter metadata in the same Data Graph transaction.
+- 8849e39: Expose built-in Assistant Conversation and Message Entities through `assistant.entities`, with ordered transcript history and durable run associations on the application's Data Graph.
+
 ## 1.0.0-alpha.33
 
 ### Patch Changes
