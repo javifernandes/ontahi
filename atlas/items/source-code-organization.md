@@ -59,13 +59,15 @@ This is intentionally not the same thing as the extraction plan. The plan is the
 13. [`@ontahi/postgres`](./source-code-organization/postgres.md): independently composable PostgreSQL implementations of Data Graph, Task Storage, and durable Event Runtime concerns.
 14. [`@ontahi/mysql`](./source-code-organization/mysql.md): independently composable MySQL implementations of Data Graph, Task Storage, and durable Event Runtime concerns.
 
+15. [`@ontahi/opencode`](./source-code-organization/opencode.md): local OpenCode engine adapter for Assistant.
+
 ## Repository Topology
 
 Ontahi and BookOps now have separate source ownership:
 
 ```text
 ontahi/                    # public framework repository
-  packages/{core,opentelemetry,codegen,supabase,runtime-http,runtime-express,runtime-nextjs,runtime-vercel-workflows,runtime-langgraph,react,explorer-react}
+  packages/{core,opencode,opentelemetry,codegen,supabase,runtime-http,runtime-express,runtime-nextjs,runtime-vercel-workflows,runtime-langgraph,react,explorer-react}
   examples/
 
 bookops/                   # private host application repository
