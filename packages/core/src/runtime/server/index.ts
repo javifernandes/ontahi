@@ -634,3 +634,11 @@ export {
   defineDerivedEntityVariant,
   type DerivedEntityVariantStorage,
 } from './derived-entity-variant.js';
+
+export type {
+  AssistantChatModel,
+  ModelChatMessage,
+  ModelAssistantMessage,
+  ModelToolDefinition,
+  ModelToolCall,
+} from './model/chat.js';

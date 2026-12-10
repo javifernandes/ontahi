@@ -1,6 +1,8 @@
 import { isRecord } from '../../../../value/object.js';
+import type { AssistantChatModel } from '../chat.js';
 import { ModelInterpretationError, type ModelProvider } from '../interpretation.js';
 
+import { deepSeekChat } from './deepseek-chat.js';
 import { cloudModelUsage } from './usage.js';
 
 export type DeepSeekModelProviderOptions = {
@@ -35,7 +37,8 @@ export const createDeepSeekModelProvider = ({
   reasoningEffort = 'none',
   maxOutputTokens,
   fetchRequest = globalThis.fetch,
-}: DeepSeekModelProviderOptions): ModelProvider => ({
+}: DeepSeekModelProviderOptions): ModelProvider & AssistantChatModel => ({
+  streamChat: deepSeekChat({ model, apiKey, baseUrl, timeoutMs, maxOutputTokens, fetchRequest }),
   generate: async ({
     instructions,
     context,

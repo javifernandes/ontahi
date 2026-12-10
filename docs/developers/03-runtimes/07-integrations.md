@@ -18,3 +18,18 @@ contract, setup, and evidence.
 Use the linked matrix and provider notes for guarantees such as checkpoint recovery,
 Interaction or Event-wait resumption, and ownership of claims and leases.
 An OTLP destination is a host export choice and has its own setup requirements.
+
+## LangGraph Assistant engine
+
+Use `createLangGraphAssistantEngine` from `@ontahi/runtime-langgraph` to provide
+an engine to Assistant. Pass instructions, a LangGraph checkpointer, a model
+with `streamChat`, and the tools the application can execute. The DeepSeek
+provider from `@ontahi/core/runtime/server` supports both streaming chat and
+structured generation.
+
+The engine enables the Assistant open-question tool by default. Use a durable
+checkpointer and reuse the same engine session ID to resume a pending question
+after restarting. Pass `question: false` to disable questions. Assistant keeps
+the visible transcript on the Data Graph. The LangGraph checkpointer keeps the
+model and tool history used to continue the turn. Host tools that mutate state
+can use the call ID to handle retries.
