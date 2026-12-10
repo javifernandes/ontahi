@@ -1,5 +1,3 @@
-import type { GraphSchemaDescriptor, GraphSchemaScalarType } from '@ontahi/core';
-
 import {
   completionWordRange,
   consoleEntityCompletionItems,
@@ -10,10 +8,9 @@ import {
 import { resolveConsoleContext } from '../console/context.js';
 import { completeConsoleFactory } from '../console/factories.js';
 import { completeRelationshipCommand } from '../console/relationship-completion.js';
-import { completeStructuredInput } from '../console/structured-value.js';
+import { completeStructuredInput, reflectedObjectDescriptor } from '../console/structured-value.js';
 import type {
   SelectionLanguageEntityReflection,
-  SelectionLanguageFieldReflection,
   ConsoleLanguageApplicationReflection,
   ConsoleGraphReadSyntax,
   ConsoleLanguageCompletionItem,
@@ -33,33 +30,6 @@ const locatorValue = (type: string, enumValues: readonly string[] | undefined) =
       : type === 'enum'
         ? JSON.stringify(enumValues?.[0] ?? '')
         : '""';
-
-const reflectedFieldDescriptor = (
-  field: SelectionLanguageFieldReflection,
-): GraphSchemaDescriptor => {
-  const descriptor: GraphSchemaDescriptor = field.reference
-    ? { kind: 'entity-ref', entityName: field.reference.entityName }
-    : {
-        kind: 'scalar',
-        type: (['id', 'string', 'number', 'boolean', 'date', 'json', 'enum'].includes(field.type)
-          ? field.type
-          : 'string') as GraphSchemaScalarType,
-        ...(field.enumValues ? { enumValues: [...field.enumValues] } : {}),
-        ...(field.valueType ? { valueType: field.valueType } : {}),
-      };
-  return field.nullable ? { kind: 'nullable', item: descriptor } : descriptor;
-};
-
-const reflectedObjectDescriptor = (
-  entity: SelectionLanguageEntityReflection,
-  fields: readonly SelectionLanguageFieldReflection[],
-): GraphSchemaDescriptor => ({
-  kind: 'object',
-  role: 'entity',
-  entityName: entity.name,
-  unknownKeys: 'strict',
-  fields: Object.fromEntries(fields.map(field => [field.name, reflectedFieldDescriptor(field)])),
-});
 
 export const completeDeclarativeConsoleDocument = (
   document: string,

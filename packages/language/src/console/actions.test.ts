@@ -817,6 +817,70 @@ describe('Console actions', () => {
     );
   });
 
+  it('completes writable TS update fields and applies a conjunction independently of the patch', () => {
+    const todoApplication: ConsoleLanguageApplicationReflection = {
+      entities: [
+        {
+          name: 'TodoItem',
+          fields: [
+            { name: 'id', type: 'id', nullable: false },
+            { name: 'title', type: 'string', nullable: false },
+            { name: 'completed', type: 'boolean', nullable: false },
+          ],
+          relations: [],
+        },
+      ],
+      commands: [{ entityName: 'TodoItem', actions: [], selectionActions: ['update'] }],
+    };
+    const prefix = 'TodoItem.where(title = "Item viejo" and completed = false).update(';
+    const empty = prefix + '{})';
+    const completion = completeConsoleDocument(empty, prefix.length + 1, todoApplication);
+    expect(completion.items.map(item => item.label)).toEqual(['title', 'completed']);
+    expect(completeConsoleDocument(prefix + '{', prefix.length + 1, todoApplication).items).toEqual(
+      completion.items,
+    );
+    expect(analyzeConsoleDocument(empty, todoApplication).semanticDiagnostics).toEqual([
+      expect.objectContaining({
+        from: prefix.length,
+        to: prefix.length + 2,
+        message: 'Update needs at least one field to change inside the braces.',
+      }),
+    ]);
+    expect(
+      analyzeConsoleDocument(prefix + '{ title: "Item nuevo" })', todoApplication),
+    ).toMatchObject({
+      semanticDiagnostics: [],
+      execution: {
+        family: 'graph.command',
+        body: {
+          command: {
+            action: 'update',
+            values: { title: 'Item nuevo' },
+            target: {
+              expression: {
+                kind: 'and',
+                operands: [
+                  { fieldName: 'title', operator: 'eq', value: 'Item viejo' },
+                  { fieldName: 'completed', operator: 'eq', value: false },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('uses the runtime write affordance for TS update completion', () => {
+    const prefix = 'Document.where(title = "Old").update({';
+    const source = prefix + '})';
+    expect(
+      completeConsoleDocument(source, prefix.length, affordedApplication).items.map(
+        item => item.label,
+      ),
+    ).toEqual(['title']);
+  });
+
   it('completes Declarative action keywords and their eligible Entities', () => {
     expect(completeConsoleDocument('up', 2, application, { dialect: 'declarative' }).items).toEqual(
       [expect.objectContaining({ label: 'update', apply: 'update ' })],

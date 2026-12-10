@@ -1621,7 +1621,9 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
         <div style={styles.consoleHeading}>
           <span>
             <strong style={styles.consoleTitle}>Semantic Console</strong>
-            <span style={styles.consoleHint}>Read · Command · Operation · Mod-Enter to run</span>
+            <span style={styles.consoleHint}>
+              Mod-Enter to run · Esc, then Tab to leave the editor
+            </span>
           </span>
           <span style={styles.consoleResultControls}>
             <fieldset style={{ ...styles.modes, margin: 0 }} aria-label='Console dialect'>

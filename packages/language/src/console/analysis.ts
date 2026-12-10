@@ -65,7 +65,7 @@ const selectionAffordanceError = (
 
 const diagnostic = (
   parsed: ConsoleDocumentParseResult,
-  expression: NonNullable<ConsoleDocumentParseResult['syntax']['expression']>,
+  expression: { from: number; to: number },
   code:
     | 'console.semantic.unknown-operation'
     | 'console.semantic.invalid-input'
@@ -357,10 +357,23 @@ export const analyzeConsoleSyntax = (
     const values = affordance?.values
       ? normalizeStructuredInput(expression.valuesValue, affordance.values)
       : expression.valuesValue;
+    if (
+      expression.action === 'update' &&
+      expression.values &&
+      values &&
+      typeof values === 'object' &&
+      !Array.isArray(values) &&
+      Object.keys(values).length === 0
+    )
+      return diagnostic(
+        parsed,
+        expression.values,
+        'console.semantic.invalid-command',
+        'Update needs at least one field to change inside the braces.',
+      );
     if (affordance?.values) {
       const error = validateStructuredInput(values, affordance.values, {
         requireFields: expression.action === 'create',
-        requireOne: expression.action === 'update',
       });
       if (error) return diagnostic(parsed, expression, 'console.semantic.invalid-command', error);
     }

@@ -1691,6 +1691,38 @@ describe('Selection CodeMirror adapter', () => {
     },
   );
 
+  it('uses Tab for Console indentation and Escape followed by Tab to leave the editor', () => {
+    const parent = document.createElement('div');
+    document.body.append(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: 'TodoItem.exists()',
+        extensions: consoleExpressionExtensions({ entities: [TodoItem] }),
+      }),
+    });
+    const key = (value: 'Tab' | 'Escape') =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: value,
+          keyCode: value === 'Tab' ? 9 : 27,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    try {
+      view.focus();
+      expect(key('Tab')).toBe(false);
+      expect(view.state.doc.toString()).toMatch(/^\s+TodoItem/);
+      expect(document.activeElement).toBe(view.contentDOM);
+      key('Escape');
+      expect(key('Tab')).toBe(true);
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
+
   it('runs the current Console document through Mod-Enter without changing source', () => {
     const parent = document.createElement('div');
     document.body.append(parent);

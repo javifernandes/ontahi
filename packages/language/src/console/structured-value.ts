@@ -1,9 +1,38 @@
-import type { GraphSchemaDescriptor } from '@ontahi/core';
+import type { GraphSchemaDescriptor, GraphSchemaScalarType } from '@ontahi/core';
 
 import type {
   ConsoleLanguageCompletionItem,
   ConsoleLanguageCompletionResult,
+  SelectionLanguageEntityReflection,
+  SelectionLanguageFieldReflection,
 } from '../model/contracts.js';
+
+const reflectedFieldDescriptor = (
+  field: SelectionLanguageFieldReflection,
+): GraphSchemaDescriptor => {
+  const descriptor: GraphSchemaDescriptor = field.reference
+    ? { kind: 'entity-ref', entityName: field.reference.entityName }
+    : {
+        kind: 'scalar',
+        type: (['id', 'string', 'number', 'boolean', 'date', 'json', 'enum'].includes(field.type)
+          ? field.type
+          : 'string') as GraphSchemaScalarType,
+        ...(field.enumValues ? { enumValues: [...field.enumValues] } : {}),
+        ...(field.valueType ? { valueType: field.valueType } : {}),
+      };
+  return field.nullable ? { kind: 'nullable', item: descriptor } : descriptor;
+};
+
+export const reflectedObjectDescriptor = (
+  entity: SelectionLanguageEntityReflection,
+  fields: readonly SelectionLanguageFieldReflection[],
+): GraphSchemaDescriptor => ({
+  kind: 'object',
+  role: 'entity',
+  entityName: entity.name,
+  unknownKeys: 'strict',
+  fields: Object.fromEntries(fields.map(field => [field.name, reflectedFieldDescriptor(field)])),
+});
 
 class Reader {
   private position = 0;

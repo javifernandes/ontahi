@@ -1,11 +1,12 @@
 import {
+  acceptCompletion,
   autocompletion,
   startCompletion,
   type Completion,
   type CompletionResult,
   type CompletionSource,
 } from '@codemirror/autocomplete';
-import { deleteCharBackward, invertedEffects } from '@codemirror/commands';
+import { deleteCharBackward, indentLess, indentMore, invertedEffects } from '@codemirror/commands';
 import { LRLanguage, LanguageSupport } from '@codemirror/language';
 import { linter, type Diagnostic, type LintSource } from '@codemirror/lint';
 import {
@@ -513,6 +514,11 @@ const consoleDialectExtensions = (
     consoleExpressionLanguageSupport(options.dialect),
     ontahiSyntaxHighlighting(options.colorScheme),
     keymap.of([
+      {
+        key: 'Tab',
+        run: view => acceptCompletion(view) || indentMore(view),
+        shift: indentLess,
+      },
       {
         key: 'Backspace',
         run: deleteCharBackward,
