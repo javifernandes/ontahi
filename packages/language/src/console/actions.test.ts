@@ -520,7 +520,7 @@ describe('Console actions', () => {
     (marked, entityName, query) => {
       const cursor = marked.indexOf('|');
       expect(
-        completeConsoleDocument(marked.replace('|', ''), cursor, relationshipApplication, {
+        completeConsoleDocument(marked.replaceAll('|', ''), cursor, relationshipApplication, {
           dialect: 'declarative',
         }).referenceValue,
       ).toEqual({ entityName, locatorField: 'id', query });
@@ -530,7 +530,7 @@ describe('Console actions', () => {
   it('does not look up ordered members when the source locator is malformed', () => {
     const marked = 'move TodoList { id: } items TodoItem { id: "arv|" } at end';
     const completion = completeConsoleDocument(
-      marked.replace('|', ''),
+      marked.replaceAll('|', ''),
       marked.indexOf('|'),
       relationshipApplication,
       { dialect: 'declarative' },
@@ -558,7 +558,7 @@ describe('Console actions', () => {
     'attach TodoItem { id: "item" } tags Tag { id: "tag" } |',
   ])('only looks up locators at supported cursor positions: %s', marked => {
     const completion = completeConsoleDocument(
-      marked.replace('|', ''),
+      marked.replaceAll('|', ''),
       marked.indexOf('|'),
       relationshipApplication,
       { dialect: 'declarative' },
