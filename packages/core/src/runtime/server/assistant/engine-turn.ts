@@ -21,6 +21,8 @@ export type AssistantTurnSnapshot = {
   question: AssistantQuestion | null;
   usage?: readonly ModelResourceUsage[];
   error: string;
+  /** True after the engine has settled this turn, even if the host retains its checkpoint. */
+  settled?: boolean;
 };
 
 export type AssistantTurnProgress = {
@@ -61,6 +63,8 @@ type AssistantTurnOptions = {
   input: TurnInput;
   inspect: () => Promise<AssistantTurnSnapshot>;
   isActive: () => boolean;
+  assertNotReplaced: () => void;
+  assertActive: () => void;
   onStartFailed: () => Promise<void>;
   reportProgress: (progress: AssistantTurnProgress) => Promise<void>;
   signal: AbortSignal;
@@ -97,17 +101,21 @@ function progressFor(
   };
 }
 
-async function observeUntilQuestion(
+async function observeUntilSettled(
   {
     inspect,
     isActive,
+    assertNotReplaced,
     reportProgress,
     signal,
-  }: Pick<AssistantTurnOptions, 'inspect' | 'isActive' | 'reportProgress' | 'signal'>,
+  }: Pick<
+    AssistantTurnOptions,
+    'inspect' | 'isActive' | 'assertNotReplaced' | 'reportProgress' | 'signal'
+  >,
   turn: AssistantTurnOptions['turn'],
   parts: ReadonlyMap<string, AssistantTextPart>,
   updates: { refresh: boolean; changed: boolean },
-): Promise<AssistantQuestion | null> {
+): Promise<AssistantTurnSnapshot | null> {
   let state: AssistantTurnSnapshot | undefined;
   let nextRefresh = 0;
   let lastProgress: string | undefined;
@@ -115,10 +123,12 @@ async function observeUntilQuestion(
     if (!state || updates.refresh || Date.now() >= nextRefresh) {
       updates.refresh = false;
       state = await inspect();
+      assertNotReplaced();
       nextRefresh = Date.now() + 500;
       updates.changed = true;
     }
-    if (updates.changed && isActive()) {
+    if (state.settled || !isActive()) return state;
+    if (updates.changed) {
       updates.changed = false;
       const progress = progressFor(state, turn.previous, parts);
       const serialized = JSON.stringify(progress);
@@ -127,11 +137,18 @@ async function observeUntilQuestion(
         lastProgress = serialized;
       }
     }
-    if (state.question) return state.question;
+    assertNotReplaced();
+    if (state.question) return state;
     if (isActive()) await Effect.runPromise(Effect.sleep(80), { signal });
   }
 
-  return null;
+  assertNotReplaced();
+  // A host can release the checkpoint while another caller inspects the engine.
+  // Read the final snapshot only if we can correlate it with a snapshot already seen.
+  if (!state?.turnId || state.turnId === turn.previous) return null;
+  const final = await inspect();
+  assertNotReplaced();
+  return final.turnId === state.turnId ? final : null;
 }
 
 // The conversation owns the durable run and its workspace artifacts. The engine owns the
@@ -143,6 +160,8 @@ async function runAssistantTurn({
   input: { text, response },
   inspect,
   isActive,
+  assertActive,
+  assertNotReplaced,
   onStartFailed,
   reportProgress,
   signal,
@@ -161,28 +180,30 @@ async function runAssistantTurn({
     } catch {
       // Snapshots still track the turn if the event stream is unavailable.
     }
-    signal.throwIfAborted();
+    assertActive();
     if (text) {
       await engine.send(session, text);
       sent = true;
     }
     if (response) {
       const { pendingQuestionId } = await engine.snapshot(session);
+      assertActive();
       if (pendingQuestionId === response.interactionId) {
         turn.recovered = false;
         await engine.answer(session, response.interactionId, response.value);
       }
     }
 
-    const question = await observeUntilQuestion(
-      { inspect, isActive, reportProgress, signal },
+    const complete = await observeUntilSettled(
+      { inspect, isActive, assertNotReplaced, reportProgress, signal },
       turn,
       parts,
       updates,
     );
-    if (question) return question;
+    assertNotReplaced();
+    if (!complete) throw new Error('Assistant turn ended without a correlated snapshot.');
+    if (complete.question) return complete.question;
 
-    const complete = await inspect();
     if (complete.turnId && complete.turnId !== turn.previous) {
       await reportProgress({
         phase: complete.error ? 'failed' : 'finished',
@@ -228,6 +249,11 @@ export const bindAssistantEngineTurn = <TTurn extends EngineTurn>({
   ) => {
     const currentSession = session();
     if (!currentSession) throw missingTurnError();
+    const assertNotReplaced = () => {
+      signal.throwIfAborted();
+      const active = activeTurn();
+      if (active && active !== turn) throw missingTurnError();
+    };
     return runAssistantTurn({
       engine,
       session: currentSession,
@@ -237,6 +263,11 @@ export const bindAssistantEngineTurn = <TTurn extends EngineTurn>({
       reportProgress,
       signal,
       isActive: () => activeTurn() === turn,
+      assertActive: () => {
+        signal.throwIfAborted();
+        if (activeTurn() !== turn) throw missingTurnError();
+      },
+      assertNotReplaced,
       onStartFailed: () => onStartFailed(turn),
     });
   };

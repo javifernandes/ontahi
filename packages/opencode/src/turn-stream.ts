@@ -72,7 +72,11 @@ export async function observeOpenCodeTurn(
         }
       },
     );
-    void stream.closed.catch(() => {});
+    const refreshSnapshot = () => {
+      parts.clear();
+      if (!signal.aborted) onUpdate('snapshot');
+    };
+    void stream.closed.then(refreshSnapshot, refreshSnapshot);
     return parts;
   } finally {
     clearTimeout(timeout);

@@ -252,7 +252,9 @@ For snapshot-based engines, `assistant.engineTurn(options)` produces a conversat
 binding for `assistant.turn({ conversation })`. It sends the initial prompt, observes
 streamed text, and delivers a reply to the pending engine question on the original turn.
 The host provides the current session, the active turn checkpoint, and its snapshot
-handler. That handler can use the history observer and attach workspace-specific results.
+handler. Return `settled: true` in the current turn snapshot once the engine is idle
+and the host considers the turn complete, or release the active checkpoint as part of
+that snapshot inspection. That handler can use the history observer and attach workspace-specific results.
 
 Use [`@ontahi/opencode`](../../../packages/opencode/README.md) to create an engine
 for an existing local OpenCode server. The host selects the workspace, agent, and
