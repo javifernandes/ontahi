@@ -6,10 +6,12 @@ import { EditorView, keymap } from '@codemirror/view';
 import {
   createEntityRef,
   isEntityMutationDelta,
+  isEntityRefLocatorValue,
   isGraphReadCapabilities,
   isReferenceFieldDefinition,
   graphOutput,
   selectionAll,
+  selectionReferences,
   toGraphSchemaDescriptor,
   type GraphClientCache,
   type AnyEntityDefinition,
@@ -1002,29 +1004,7 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
             let scopedRead: { request: GraphReadRequest; relationName: string } | undefined;
             if (relationScope) {
               const { entityName: source, locator, relationName } = relationScope;
-              const entries = Object.entries(locator);
-              if (
-                !entries.length ||
-                !entries.every(
-                  ([field, value]) =>
-                    /^[A-Za-z_]\w*$/.test(field) &&
-                    (typeof value === 'string' ||
-                      typeof value === 'number' ||
-                      typeof value === 'boolean'),
-                )
-              )
-                return [];
-              const filter = entries
-                .map(([field, value]) => `${field} = ${JSON.stringify(value)}`)
-                .join(' and ');
-              const sourceRead = analyzeConsoleDocument(
-                `${source}.where(${filter}).many()`,
-                {
-                  entities: entityDefinitions.map(entity => reflectSelectionLanguageEntity(entity)),
-                },
-                { dialect: 'ts' },
-              ).request;
-              if (!sourceRead) return [];
+              if (Object.keys(locator).length === 0 || !isEntityRefLocatorValue(locator)) return [];
               const primary = target.displayMetadata?.primary;
               const fields = [
                 locatorField,
@@ -1034,7 +1014,16 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
               scopedRead = {
                 relationName,
                 request: {
-                  ...sourceRead,
+                  version: 1,
+                  kind: 'graph-read',
+                  mode: 'run',
+                  cardinality: 'many',
+                  orderBy: [],
+                  selection: {
+                    kind: 'selection',
+                    entityName: source,
+                    expression: selectionReferences([createEntityRef(source, locator)]),
+                  },
                   view: {
                     version: 1,
                     kind: 'entity-view',

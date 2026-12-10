@@ -468,11 +468,22 @@ describe('Console actions', uiTestOptions, () => {
     ['ts', 'List.ref({ id: "list-1" }).items.move(Item.ref({ id: "arv" }), { at: "end" })'],
     ['declarative', 'move List { id: "list-1" } items Item { id: "arv" } at end'],
     ['ts', 'List.ref({ id: "list-1" }).items.move(Item.ref({ id: "2" }), { at: "end" })'],
+    ['declarative', 'move List { key: { bucket: "later" } } items Item { id: "arv" } at end'],
   ] as const)(
     'discovers ordered relationship members and executes the command in %s',
     async (initialDialect, initialDocument) => {
       const searchesByTitle = initialDocument.includes('"arv"');
       const query = searchesByTitle ? 'arv' : '2';
+      const usesJsonLocator = initialDocument.includes('bucket');
+      const source = usesJsonLocator
+        ? {
+            definition: entity('List', { key: field.json<{ bucket: string }>() })
+              .locators({ byKey: 'key' })
+              .identity('byKey'),
+            domain: {},
+          }
+        : List;
+      const locator = usesJsonLocator ? { key: { bucket: 'later' } } : { id: 'list-1' };
       const target = searchesByTitle
         ? ItemSchema.display({ primary: 'name', secondary: ['id'] })
         : entity('Item', { id: field.id() });
@@ -503,7 +514,9 @@ describe('Console actions', uiTestOptions, () => {
                             kind: 'object',
                             role: 'object',
                             unknownKeys: 'strict',
-                            fields: { id: { kind: 'scalar', type: 'id' } },
+                            fields: usesJsonLocator
+                              ? { key: { kind: 'scalar', type: 'json' } }
+                              : { id: { kind: 'scalar', type: 'id' } },
                           },
                         },
                         member: {
@@ -546,7 +559,7 @@ describe('Console actions', uiTestOptions, () => {
       render(
         <ConsolePanel
           options={{
-            entities: [List, target],
+            entities: [source, target],
             initialDialect,
             initialDocument,
           }}
@@ -577,7 +590,10 @@ describe('Console actions', uiTestOptions, () => {
           selection: {
             kind: 'selection',
             entityName: 'List',
-            expression: { kind: 'predicate', fieldName: 'id', operator: 'eq', value: 'list-1' },
+            expression: {
+              kind: 'references',
+              refs: [{ kind: 'entity-ref', entityName: 'List', locator }],
+            },
           },
           view: expect.objectContaining({
             fields: {
@@ -611,7 +627,7 @@ describe('Console actions', uiTestOptions, () => {
           command: {
             kind: 'ordered-relationship-command',
             relation: { relationName: 'items' },
-            source: { locator: { id: 'list-1' } },
+            source: { locator },
             member: { locator: { id: 'item-2' } },
             position: { at: 'end' },
           },

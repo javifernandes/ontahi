@@ -139,6 +139,13 @@ describe('structured Console values', () => {
     ).toBe('Field count: Expected number.');
   });
 
+  it('keeps the boolean value suggestion for a locator field', () => {
+    const input = '{ active: f';
+    expect(completeStructuredInput(input, input.length, 0, strictInput, 'Flag')).toMatchObject({
+      items: [{ label: 'false', apply: 'false' }],
+    });
+  });
+
   it('derives completion placeholders and details from descriptor kinds', () => {
     const descriptor = {
       kind: 'object',

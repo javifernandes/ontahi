@@ -164,6 +164,28 @@ export const completeRelationshipCommand = (
     endpoint.entityName,
   );
   if (position <= syntax.endpoint.to && endpointCompletion) return scoped(endpointCompletion);
+  if (chained) {
+    const placement = /^\s*\)\s*,\s*\{\s*at\s*:\s*/.exec(
+      document.slice(syntax.endpoint.to, position),
+    );
+    if (placement) {
+      const from = syntax.endpoint.to + placement[0].length;
+      const token = /^(?:"(?:[^"\\]|\\.)*"?|\w+)/.exec(document.slice(from))?.[0] ?? '';
+      const prefix = document.slice(from, position).replace(/^"/, '');
+      return {
+        from,
+        to: from + token.length,
+        items: ['start', 'end']
+          .filter(value => value.startsWith(prefix))
+          .map(value => ({
+            label: value,
+            apply: JSON.stringify(value),
+            kind: 'value' as const,
+            detail: 'Move placement',
+          })),
+      };
+    }
+  }
   if (chained && !syntax.placement)
     return result([
       { label: 'before', apply: 'before: ', kind: 'keyword', detail: 'Place before a member' },

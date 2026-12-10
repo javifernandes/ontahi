@@ -501,6 +501,40 @@ describe('Console actions', () => {
     expect(complete(`${move}${member}, { at: "end" })`)).toEqual([]);
   });
 
+  it.each(['|"side"', '"s|"', '|', '"|end"'])(
+    'replaces only the at value while editing %s',
+    marked => {
+      const before =
+        'TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "item" }), { at: ';
+      const document = `${before}${marked.replaceAll('|', '')} })`;
+      const position = before.length + marked.indexOf('|');
+      const completion = completeConsoleDocument(document, position, relationshipApplication, {
+        dialect: 'ts',
+      });
+      const candidate = completion.items.find(item => item.label === 'start');
+      expect(candidate?.apply).toBe('"start"');
+      expect(
+        document.slice(0, completion.from) + candidate!.apply + document.slice(completion.to),
+      ).toBe(`${before}"start" })`);
+    },
+  );
+
+  it('does not interpret relation prefixes inside member reference values', () => {
+    const marked =
+      'TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "x).ite|" }), { at: "end" })';
+    const completion = completeConsoleDocument(
+      marked.replaceAll('|', ''),
+      marked.indexOf('|'),
+      relationshipApplication,
+      { dialect: 'ts' },
+    );
+    expect(completion.referenceValue).toMatchObject({
+      entityName: 'TodoItem',
+      query: 'x).ite',
+      relationScope: { relationName: 'items', locator: { id: 'list-later' } },
+    });
+  });
+
   it.each([
     ['before: TodoItem.ref({ id: "anchor" })', { before: { locator: { id: 'anchor' } } }],
     ['at: "start"', { at: 'start' }],

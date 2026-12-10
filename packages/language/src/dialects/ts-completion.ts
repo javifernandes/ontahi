@@ -56,9 +56,10 @@ export const completeTsConsoleDocument = (
     };
   }
 
-  const relationPrefix = /^\s*(\w+)\s*\.\s*ref\s*\(.*\)\s*\.\s*(\w*)(?:\s*\.\s*(\w*))?$/s.exec(
-    rootPrefix,
-  );
+  const relationPrefix =
+    /^\s*(\w+)\s*\.\s*ref\s*\((?:[^()"\\]|"(?:[^"\\]|\\.)*")*\)\s*\.\s*(\w*)(?:\s*\.\s*(\w*))?$/s.exec(
+      rootPrefix,
+    );
   if (relationPrefix) {
     const [, entity, relation, method] = relationPrefix;
     const affordances =

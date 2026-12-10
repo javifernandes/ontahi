@@ -350,14 +350,16 @@ export const completeStructuredInput = (
     const name = (fieldValue[1] ?? fieldValue[2])!;
     const prefix = fieldValue[3]!.trimStart();
     const from = position - prefix.length;
-    if (object.kind === 'entity-ref' || locatorEntityName) {
+    const locatorField = object.kind === 'object' ? object.fields[name] : undefined;
+    const locatorType = locatorField && unwrapDescriptor(locatorField);
+    if (
+      object.kind === 'entity-ref' ||
+      (locatorEntityName &&
+        locatorType?.kind === 'scalar' &&
+        ['id', 'string', 'number', 'enum'].includes(locatorType.type))
+    ) {
       const entityName = object.kind === 'entity-ref' ? object.entityName : locatorEntityName!;
-      if (
-        object.kind === 'entity-ref'
-          ? !object.identity?.fields.includes(name)
-          : !object.fields[name]
-      )
-        return;
+      if (object.kind === 'entity-ref' && !object.identity?.fields.includes(name)) return;
       const quoted = prefix.startsWith('"');
       if (!(quoted ? /^"(?:[^"\\\r\n]|\\.)*$/ : /^[\w -]*$/).test(prefix)) return;
       const query = quoted ? prefix.slice(1) : prefix;
