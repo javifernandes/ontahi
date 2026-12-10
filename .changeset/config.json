@@ -13,6 +13,7 @@
       "@ontahi/mysql",
       "@ontahi/opencode",
       "@ontahi/opentelemetry",
+      "@ontahi/pi",
       "@ontahi/postgres",
       "@ontahi/react",
       "@ontahi/runtime-express",
