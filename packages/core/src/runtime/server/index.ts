@@ -7,6 +7,9 @@ export {
   type AssistantInputRequest,
   type AssistantInputTool,
   type AssistantReply,
+  type AssistantTextPart,
+  type AssistantTurnEngine,
+  type AssistantTurnUpdate,
   type AssistantTurnOutcome,
 } from './assistant/index.js';
 export { applyLayerConcerns, combineConcerns } from './concerns.js';

@@ -11,6 +11,7 @@
       "@ontahi/language",
       "@ontahi/language-codemirror",
       "@ontahi/mysql",
+      "@ontahi/opencode",
       "@ontahi/opentelemetry",
       "@ontahi/postgres",
       "@ontahi/react",

@@ -248,6 +248,18 @@ for the canonical snapshot of an active or recovered turn. It correlates message
 run and persists them before returning the snapshot. An optional metadata writer can use the
 same transaction for adapter-specific fields. A failed engine read leaves history intact.
 
+For snapshot-based engines, `assistant.engineTurn(options)` produces a conversation
+binding for `assistant.turn({ conversation })`. It sends the initial prompt, observes
+streamed text, and delivers a reply to the pending engine question on the original turn.
+The host provides the current session, the active turn checkpoint, and its snapshot
+handler. Return `settled: true` in the current turn snapshot once the engine is idle
+and the host considers the turn complete, or release the active checkpoint as part of
+that snapshot inspection. That handler can use the history observer and attach workspace-specific results.
+
+Use [`@ontahi/opencode`](../../../packages/opencode/README.md) to create an engine
+for an existing local OpenCode server. The host selects the workspace, agent, and
+model. The package translates OpenCode snapshots, native questions, and text events.
+
 ## Run an Assistant turn with an open question
 
 Use `assistant.turn` from `@ontahi/core/runtime/server` inside an explicit durable
