@@ -113,25 +113,27 @@ const TodoClient = () => {
           setAuthentication={setAuthentication}
           assistantVisible={assistantVisible}
           experiment={isMicelioDemo && showExperiment ? experiment : undefined}
-          demoControls={
-            isMicelioDemo ? (
-              <details className='todo-demo-controls'>
-                <summary>Controles de la demo</summary>
-                <label className='todo-demo-assistant'>
-                  <input
-                    type='checkbox'
-                    checked={assistantVisible}
-                    onChange={event => setAssistantVisible(event.target.checked)}
-                  />
-                  Asistente de Todo
-                </label>
-                {showExperiment && <UqbarExperiment state={experiment} />}
-              </details>
-            ) : undefined
-          }
         />
       )}
-      <OntahiDevtools console={devtoolsConsole} />
+      <OntahiDevtools
+        console={devtoolsConsole}
+        applicationSettings={
+          isMicelioDemo && !isExplorer ? (
+            <section className='todo-demo-settings' aria-label='Funciones de Todo'>
+              <h3>Funciones de Todo</h3>
+              <label className='todo-demo-assistant'>
+                <input
+                  type='checkbox'
+                  checked={assistantVisible}
+                  onChange={event => setAssistantVisible(event.target.checked)}
+                />
+                Asistente de Todo
+              </label>
+              {showExperiment && assistantVisible && <UqbarExperiment state={experiment} />}
+            </section>
+          ) : undefined
+        }
+      />
     </OntahiGraphProvider>
   );
 };

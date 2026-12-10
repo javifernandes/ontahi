@@ -46,16 +46,23 @@ describe('RuntimeTransportSettings', () => {
 
     expect(screen.getAllByRole('combobox')).toHaveLength(8);
     const graphRead = screen.getByRole('combobox', { name: 'Transport for graph reads' });
-    fireEvent.change(graphRead, { target: { value: 'http' } });
+    fireEvent.keyDown(graphRead, { key: 'ArrowDown' });
+    fireEvent.keyDown(graphRead, { key: 'Home' });
+    fireEvent.keyDown(graphRead, { key: 'Enter' });
 
     expect(runtimeTransport.routing.inspect().assignments['graph.read']).toBe('http');
-    expect((graphRead as HTMLSelectElement).value).toBe('http');
+    expect(graphRead.textContent).toBe('HTTP');
     const graphObserve = screen.getByRole('combobox', {
       name: 'Transport for graph observation',
     });
-    expect(
-      (within(graphObserve).getByRole('option', { name: 'HTTP' }) as HTMLOptionElement).disabled,
-    ).toBe(true);
+    fireEvent.click(graphObserve);
+    const options = screen.getByRole('listbox', { name: 'Transport for graph observation' });
+    const unavailable = within(options).getByRole('option', { name: 'HTTP' }) as HTMLButtonElement;
+    expect(unavailable.disabled).toBe(true);
+    fireEvent.click(unavailable);
+    fireEvent.keyDown(graphObserve, { key: 'Home' });
+    fireEvent.keyDown(graphObserve, { key: 'Enter' });
+    expect(runtimeTransport.routing.inspect().assignments['graph.observe']).toBe('websocket');
   });
 
   it('derives preferred-transport profiles from registered capabilities', () => {

@@ -1,5 +1,5 @@
 import type { GraphReadRequest } from '@ontahi/core';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { styles } from './devtools-styles.js';
 
@@ -15,8 +15,8 @@ export const ConsoleResultLimit = ({
   readonly onApply: (limit: number) => void;
 }) => {
   const limit = request.limit ?? defaultLimit;
-  const [draft, setDraft] = useState(String(limit));
-  useEffect(() => setDraft(String(limit)), [request, limit]);
+  const [edit, setEdit] = useState<{ request: GraphReadRequest; limit: number; value: string }>();
+  const draft = edit?.request === request && edit.limit === limit ? edit.value : String(limit);
   const nextLimit = Number(draft);
   const valid = draft.trim() !== '' && Number.isSafeInteger(nextLimit) && nextLimit >= 0;
   const disabled = Boolean(disabledReason) || !valid;
@@ -28,8 +28,8 @@ export const ConsoleResultLimit = ({
       onSubmit={event => {
         event.preventDefault();
         if (disabled) return;
+        setEdit(undefined);
         onApply(nextLimit);
-        setDraft(String(limit));
       }}
     >
       <label>
@@ -44,7 +44,7 @@ export const ConsoleResultLimit = ({
           required
           value={draft}
           disabled={Boolean(disabledReason)}
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => setEdit({ request, limit, value: event.target.value })}
           style={styles.consoleLimitInput}
         />
       </label>

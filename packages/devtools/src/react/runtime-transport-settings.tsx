@@ -5,6 +5,7 @@ import {
 } from '@ontahi/core/runtime/protocol';
 import { useSyncExternalStore } from 'react';
 
+import { SettingsChoice } from './settings-choice.js';
 import { SettingsHeader } from './settings-header.js';
 import { transportSettingsStyles as styles } from './transport-settings-styles.js';
 
@@ -143,32 +144,24 @@ export const RuntimeTransportSettings = ({ runtimeTransport }: RuntimeTransportS
           const copy = capabilityCopy[capability];
           const transportId = snapshot.assignments[capability]!;
           return (
-            <label style={styles.route} key={capability}>
+            <div style={styles.route} key={capability}>
               <span style={styles.routeIcon}>{transportId.slice(0, 2)}</span>
               <span style={styles.routeCopy}>
                 <strong style={styles.routeLabel}>{copy.label}</strong>
                 <code style={styles.capability}>{capability}</code>
                 <small style={styles.routeDescription}>{copy.description}</small>
               </span>
-              <select
-                style={styles.select}
-                aria-label={`Transport for ${copy.label.toLowerCase()}`}
+              <SettingsChoice
+                label={`Transport for ${copy.label.toLowerCase()}`}
                 value={transportId}
-                onChange={event =>
-                  runtimeTransport.routing.configure(capability, event.currentTarget.value)
-                }
-              >
-                {snapshot.transports.map(transport => (
-                  <option
-                    key={transport.id}
-                    value={transport.id}
-                    disabled={!transport.capabilities.includes(capability)}
-                  >
-                    {displayName(transport.id)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={snapshot.transports.map(transport => ({
+                  id: transport.id,
+                  label: displayName(transport.id),
+                  disabled: !transport.capabilities.includes(capability),
+                }))}
+                onChange={id => runtimeTransport.routing.configure(capability, id)}
+              />
+            </div>
           );
         })}
       </div>

@@ -1707,19 +1707,28 @@ a {
   margin-top: 10px;
 }
 
-.todo-demo-controls {
+.todo-demo-settings {
+  display: grid;
+  gap: 12px;
   max-width: 440px;
-  margin-bottom: 18px;
-  padding: 10px 14px;
-  border: 1px solid #bccbc0;
-  border-radius: 10px;
-  background: #f6f8f3;
-  color: #183f31;
 }
 
-.todo-demo-controls summary {
-  cursor: pointer;
-  font-weight: 650;
+.todo-demo-settings h3,
+.todo-demo-settings p {
+  margin: 0;
+}
+
+.todo-demo-settings .uqbar-experiment select {
+  color: inherit;
+  background: #15251d;
+  border: 1px solid #456456;
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+
+.todo-demo-settings .uqbar-experiment p {
+  margin-top: 7px;
+  opacity: 0.75;
 }
 
 .todo-demo-assistant {

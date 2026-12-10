@@ -7,7 +7,7 @@ import {
 import { resolveConsoleContext } from '../console/context.js';
 import { completeConsoleFactory } from '../console/factories.js';
 import { completeRelationshipCommand } from '../console/relationship-completion.js';
-import { completeStructuredInput } from '../console/structured-value.js';
+import { completeStructuredInput, reflectedObjectDescriptor } from '../console/structured-value.js';
 import type {
   ConsoleLanguageApplicationReflection,
   ConsoleLanguageCompletionResult,
@@ -81,6 +81,40 @@ export const completeTsConsoleDocument = (
   }
 
   const entity = resolveConsoleContext(syntax, application, safePosition);
+  if (
+    entity &&
+    syntax?.kind === 'entity-mutation' &&
+    syntax.action &&
+    syntax.action !== 'delete' &&
+    syntax.values &&
+    safePosition > syntax.values.from &&
+    (safePosition < syntax.values.to ||
+      (safePosition === syntax.values.to && document[syntax.values.to - 1] !== '}'))
+  ) {
+    const commands = application.commands?.find(command => command.entityName === entity.name);
+    const affordance = commands?.affordances?.find(candidate => candidate.action === syntax.action);
+    const selectionUpdate = syntax.action === 'update' && syntax.steps.length > 0;
+    const allowed = commands?.affordances
+      ? selectionUpdate
+        ? affordance?.target?.selection
+        : affordance
+      : selectionUpdate
+        ? commands?.selectionActions?.includes('update')
+        : commands?.actions.includes(syntax.action);
+    if (allowed) {
+      const fields =
+        syntax.action === 'update'
+          ? entity.fields.filter(field => field.type !== 'id')
+          : entity.fields;
+      const completion = completeStructuredInput(
+        document,
+        safePosition,
+        syntax.values.from,
+        affordance?.values ?? reflectedObjectDescriptor(entity, fields),
+      );
+      if (completion) return completion;
+    }
+  }
   const factoryCompletion = completeConsoleFactory(
     document,
     safePosition,
@@ -149,6 +183,7 @@ export const completeTsConsoleDocument = (
               {
                 label: 'create',
                 apply: 'create({})',
+                cursorOffset: 'create({'.length,
                 kind: 'member' as const,
                 detail: 'Entity create Command',
               },
@@ -169,6 +204,7 @@ export const completeTsConsoleDocument = (
               {
                 label: 'update',
                 apply: 'update({})',
+                cursorOffset: 'update({'.length,
                 kind: 'member' as const,
                 detail: 'Update the selected Entities',
               },
