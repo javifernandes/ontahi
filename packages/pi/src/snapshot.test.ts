@@ -74,3 +74,42 @@ it('does not reconstruct ambiguous or invalid pending tool calls', () => {
     expect(state.finished).toBe(false);
   }
 });
+
+it.each(['length', 'aborted', 'error'] as const)(
+  'settles a response ending in %s with an error',
+  reason => {
+    const state = piSnapshot(
+      [user, model([{ type: 'text', text: 'Partial.' }], reason)],
+      question,
+      false,
+      undefined,
+      '',
+    );
+    expect(state.finished).toBe(true);
+    expect(state.error).toBeTruthy();
+    expect(state.messages.at(-1)?.text).toBe('Partial.');
+  },
+);
+
+it('preserves text from both sides of a tool call with separate IDs', () => {
+  const beforeTool = model([{ type: 'text', text: 'I will inspect.' }, call], 'toolUse');
+  const state = piSnapshot(
+    [
+      user,
+      beforeTool,
+      entry('answer', questionResult(call.name, call.id, 'Pepita')),
+      model([{ type: 'text', text: 'Done.' }], 'stop'),
+    ],
+    question,
+    false,
+    undefined,
+    '',
+  );
+  expect(state.messages.map(({ id, text }) => [id, text])).toEqual([
+    ['user', 'Make a class.'],
+    ['user:assistant:0', 'I will inspect.'],
+    ['question', 'What name?'],
+    ['question:reply', 'Pepita'],
+    ['user:assistant:1', 'Done.'],
+  ]);
+});

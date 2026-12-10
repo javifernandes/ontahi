@@ -14,7 +14,14 @@ import {
   type AssistantTurnUpdate,
 } from '@ontahi/core/runtime/server';
 
-import { piSnapshot, questionResult, turnEntries } from './snapshot.js';
+import {
+  assistantTextId,
+  piSnapshot,
+  questionResult,
+  savedQuestionAnswer,
+  turnEntries,
+} from './snapshot.js';
+import { tracePiModelRuntime } from './telemetry.js';
 
 export type PiEngineOptions = {
   directory: string;
@@ -73,6 +80,7 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
       modelsPath: join(state, 'models.json'),
       modelsStorePath: join(state, 'models-store.json'),
     }));
+  const tracedRuntime = tracePiModelRuntime(runtime);
   const model = runtime.getModel(options.model.provider, options.model.id);
   if (!model) throw new Error('Pi does not recognize the configured model.');
   const question = options.question ?? assistant.question();
@@ -97,7 +105,7 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
     const { session } = await createAgentSession({
       cwd,
       agentDir: state,
-      modelRuntime: runtime,
+      modelRuntime: tracedRuntime,
       model,
       thinkingLevel: 'off',
       sessionManager: current.manager,
@@ -149,9 +157,11 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
     session.subscribe(event => {
       if (event.type !== 'message_update' || event.assistantMessageEvent.type !== 'text_delta')
         return;
-      const turnId = turnEntries(current.manager.getBranch())[0]?.id;
+      const turn = turnEntries(current.manager.getBranch());
+      const turnId = turn[0]?.id;
       if (!turnId) return;
-      const id = turnId + ':assistant';
+      const completed = turn.filter(entry => entry.message.role === 'assistant').length;
+      const id = assistantTextId(turnId, completed);
       const text = (current.parts.get(id)?.text ?? '') + event.assistantMessageEvent.delta;
       current.parts.set(id, { text, streamed: true });
       notify(live, 'text');
@@ -231,7 +241,7 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
     },
     async send(id, text) {
       const current = await open(id);
-      if (current.running || current.recovering || snapshot(current).question)
+      if (current.running || current.recovering || snapshot(current).pendingQuestionId)
         throw new Error('A Pi turn is already active.');
       launch(current, () => current.session.prompt(text));
     },
@@ -240,7 +250,7 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
       if (
         !question ||
         current.recovering ||
-        snapshot(current).question?.id !== questionId ||
+        snapshot(current).pendingQuestionId !== questionId ||
         !text.trim()
       )
         throw new Error('The Pi question is no longer pending or the answer is invalid.');
@@ -253,7 +263,11 @@ export async function createPiEngine(options: PiEngineOptions): Promise<PiEngine
       }
       current.recovering = true;
       try {
-        current.manager.appendMessage(questionResult(question.tool.name, questionId, text));
+        const saved = savedQuestionAnswer(current.manager.getBranch(), question);
+        if (saved && saved.text !== text) throw new Error('The saved Pi answer does not match.');
+        if (!saved) {
+          current.manager.appendMessage(questionResult(question.tool.name, questionId, text));
+        }
         await current.session.dispose();
         await attach(current);
         launch(current, () => current.session.agent.continue());

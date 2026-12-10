@@ -4,11 +4,15 @@ import { join } from 'node:path';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type {
+  AgentSessionEventListener,
   CreateAgentSessionOptions,
+  ExtensionToolContext,
   SessionMessageEntry,
 } from '@earendil-works/pi-coding-agent';
 import { assistant } from '@ontahi/core/runtime/server';
 import { expect, it, vi } from 'vitest';
+
+import { questionResult } from './snapshot.js';
 
 import { createPiEngine } from './index.js';
 
@@ -19,6 +23,8 @@ const fixture = vi.hoisted(() => ({
   dispose: vi.fn(),
   reload: vi.fn(async () => {}),
   session: vi.fn(),
+  prompt: vi.fn(),
+  subscribe: vi.fn<(listener: AgentSessionEventListener) => void>(),
 }));
 
 vi.mock('@earendil-works/pi-coding-agent', () => {
@@ -45,7 +51,8 @@ vi.mock('@earendil-works/pi-coding-agent', () => {
     createAgentSession: fixture.session.mockImplementation(async () => ({
       session: {
         model: fixture.model,
-        subscribe: vi.fn(),
+        subscribe: fixture.subscribe,
+        prompt: fixture.prompt,
         getContextUsage: () => ({ tokens: 1234, contextWindow: 100_000 }),
         dispose: fixture.dispose,
         agent: { continue: fixture.continue },
@@ -54,34 +61,37 @@ vi.mock('@earendil-works/pi-coding-agent', () => {
   };
 });
 
-it('recovers a saved question, records its answer once, and continues the same Pi session', async () => {
+const asking = (name: string): AssistantMessage => ({
+  role: 'assistant',
+  api: 'openai-completions',
+  provider: 'deepseek',
+  model: 'deepseek-flash',
+  timestamp: 2,
+  stopReason: 'toolUse',
+  content: [
+    {
+      type: 'toolCall',
+      id: 'call',
+      name,
+      arguments: { question: 'What name?' },
+    },
+  ],
+  usage: {
+    input: 12,
+    output: 7,
+    cacheRead: 1,
+    cacheWrite: 0,
+    totalTokens: 20,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  },
+});
+
+it.each([false, true])('continues the same Pi session with a saved answer: %s', async saved => {
+  vi.clearAllMocks();
   const root = await mkdtemp(join(tmpdir(), 'ontahi-pi-'));
   const question = assistant.question();
   try {
-    const assistantMessage: AssistantMessage = {
-      role: 'assistant',
-      api: 'openai-completions',
-      provider: 'deepseek',
-      model: 'deepseek-flash',
-      timestamp: 2,
-      stopReason: 'toolUse',
-      content: [
-        {
-          type: 'toolCall',
-          id: 'call',
-          name: question.tool.name,
-          arguments: { question: 'What name?' },
-        },
-      ],
-      usage: {
-        input: 12,
-        output: 7,
-        cacheRead: 1,
-        cacheWrite: 0,
-        totalTokens: 20,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    };
+    const assistantMessage = asking(question.tool.name);
     fixture.entries = [
       {
         type: 'message',
@@ -98,6 +108,14 @@ it('recovers a saved question, records its answer once, and continues the same P
         message: assistantMessage,
       },
     ];
+    if (saved)
+      fixture.entries.push({
+        type: 'message',
+        parentId: 'ask',
+        id: 'answer',
+        timestamp: '2026-12-10',
+        message: questionResult(question.tool.name, 'call', 'Pepita'),
+      });
     fixture.continue.mockImplementation(async () => {
       fixture.entries.push({
         type: 'message',
@@ -122,7 +140,10 @@ it('recovers a saved question, records its answer once, and continues the same P
     await expect(engine.snapshot('missing')).rejects.toThrow('session history');
     const pending = await engine.snapshot('fixture');
     expect(pending.turnId).toBe('user');
-    expect(pending.question?.id).toBe('call');
+    expect(pending.pendingQuestionId).toBe('call');
+    expect(pending.question?.id).toBe(saved ? undefined : 'call');
+    if (saved)
+      await expect(engine.answer('fixture', 'call', 'Other')).rejects.toThrow('does not match');
     await expect(engine.send('fixture', 'Skip question')).rejects.toThrow('already active');
     const [options] = fixture.session.mock.calls[0] as [CreateAgentSessionOptions];
     expect(options.tools).toContain('edit');
@@ -142,6 +163,7 @@ it('recovers a saved question, records its answer once, and continues the same P
       'Pepita',
       'Done.',
     ]);
+    expect(fixture.entries.filter(entry => entry.message.role === 'toolResult')).toHaveLength(1);
     expect(fixture.continue).toHaveBeenCalledOnce();
     expect(fixture.dispose).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith('snapshot');
@@ -151,6 +173,89 @@ it('recovers a saved question, records its answer once, and continues the same P
       context: { usedTokens: 1234, limitTokens: 100_000 },
     });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('streams separate model messages and accepts a live open question', async () => {
+  vi.clearAllMocks();
+  fixture.entries = [];
+  const root = await mkdtemp(join(tmpdir(), 'ontahi-pi-live-'));
+  const question = assistant.question();
+  const asked = asking(question.tool.name);
+  const controller = new AbortController();
+  try {
+    const engine = await createPiEngine({
+      directory: root,
+      stateDirectory: root,
+      model: fixture.model,
+      instructions: 'Fixture',
+    });
+    const { id } = await engine.create();
+    const [options] = fixture.session.mock.calls[0] as [CreateAgentSessionOptions];
+    const event = fixture.subscribe.mock.calls[0][0];
+    const tool = options.customTools?.[0];
+    if (!tool) throw new Error('Expected a question tool.');
+    const append = (id: string, message: SessionMessageEntry['message']) =>
+      fixture.entries.push({
+        type: 'message',
+        parentId: null,
+        id,
+        timestamp: '2026-12-10',
+        message,
+      });
+    const delta = (text: string) =>
+      event({
+        type: 'message_update',
+        message: asked,
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text, partial: asked },
+      });
+    const updates = vi.fn();
+    const parts = await engine.observeTurn(id, controller.signal, updates);
+    fixture.prompt.mockImplementation(async () => {
+      append('user', { role: 'user', content: 'Make a class.', timestamp: 1 });
+      delta('I will ask.');
+      append('ask', {
+        ...asked,
+        content: [{ type: 'text', text: 'I will ask.' }, ...asked.content],
+      });
+      const response = await tool.execute(
+        'call',
+        { question: 'What name?' },
+        controller.signal,
+        undefined,
+        {} as ExtensionToolContext,
+      );
+      append('answer', {
+        ...questionResult(question.tool.name, 'call', 'Pepita'),
+        content: response.content,
+      });
+      delta('Done.');
+      expect([...parts.keys()]).toEqual(['user:assistant:0', 'user:assistant:1']);
+      append('final', { ...asked, stopReason: 'stop', content: [{ type: 'text', text: 'Done.' }] });
+    });
+    await engine.send(id, 'Make a class.');
+    const pending = await engine.snapshot(id);
+    expect(pending.question?.id).toBe('call');
+    expect(pending.messages.at(-1)?.text).toBe('I will ask.');
+    expect(parts.get('user:assistant:0')?.text).toBe('I will ask.');
+    await engine.answer(id, 'call', 'Pepita');
+    await vi.waitFor(async () => {
+      const actual = await engine.snapshot(id);
+      expect(actual.finished).toBe(true);
+      expect(actual.messages.map(message => message.text)).toEqual([
+        'Make a class.',
+        'I will ask.',
+        'What name?',
+        'Pepita',
+        'Done.',
+      ]);
+    });
+    expect(parts.size).toBe(0);
+    expect(updates).toHaveBeenCalledWith('text');
+    expect(fixture.continue).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -31,6 +31,30 @@ export function questionResult(name: string, id: string, value: string): ToolRes
   };
 }
 
+export const assistantTextId = (turnId: string, index: number) => `${turnId}:assistant:${index}`;
+
+export function savedQuestionAnswer(
+  entries: readonly SessionEntry[],
+  definition: AssistantInputDefinition | false,
+) {
+  if (!definition) return undefined;
+  const turn = turnEntries(entries);
+  const result = turn.at(-1)?.message;
+  const request = turn.at(-2)?.message;
+  if (
+    result?.role !== 'toolResult' ||
+    result.isError ||
+    result.toolName !== definition.tool.name ||
+    request?.role !== 'assistant' ||
+    request.stopReason !== 'toolUse'
+  )
+    return undefined;
+  const calls = request.content.filter(part => part.type === 'toolCall');
+  if (calls.length !== 1 || calls[0].id !== result.toolCallId || calls[0].name !== result.toolName)
+    return undefined;
+  return { id: result.toolCallId, text: textOf(result) };
+}
+
 export function piSnapshot(
   entries: readonly SessionEntry[],
   definition: AssistantInputDefinition | false,
@@ -48,9 +72,13 @@ export function piSnapshot(
     messages.push({ id: turnId, turnId, role: 'user', text: textOf(initial.message) });
   }
 
+  let assistantIndex = 0;
   for (const { message } of turn.slice(1)) {
     if (!turnId) break;
     if (message.role === 'assistant') {
+      const id = assistantTextId(turnId, assistantIndex++);
+      const text = textOf(message);
+      if (text) messages.push({ id, turnId, role: 'assistant', text });
       if (message.usage)
         usage.push({
           provider: message.provider,
@@ -100,13 +128,20 @@ export function piSnapshot(
       : undefined;
   const question = activeQuestion ?? recovered ?? null;
   const final = last?.role === 'assistant' && last.stopReason === 'stop' && !pending.length;
-  if (turnId && final && textOf(last)) {
-    messages.push({ id: turnId + ':assistant', turnId, role: 'assistant', text: textOf(last) });
-  }
+  const terminalFailures = {
+    error: 'Pi could not complete the model request.',
+    length: 'Pi reached the model output limit.',
+    aborted: 'The Pi model request was aborted.',
+  } as const;
+  const reason = last?.role === 'assistant' ? last.stopReason : undefined;
   const failure =
     error ||
-    (last?.role === 'assistant' && last.stopReason === 'error' ? last.errorMessage : '') ||
-    '';
+    (last?.role === 'assistant' &&
+    (reason === 'error' || reason === 'length' || reason === 'aborted')
+      ? last.errorMessage || terminalFailures[reason]
+      : '');
+  const savedAnswer = !running && savedQuestionAnswer(entries, definition);
+  const pendingQuestionId = question?.id || (savedAnswer ? savedAnswer.id : undefined);
   return {
     ...(turnId ? { turnId } : {}),
     messages,
@@ -115,6 +150,6 @@ export function piSnapshot(
     busy: running && !question,
     error: failure,
     finished: !running && Boolean(final || failure),
-    ...(question ? { pendingQuestionId: question.id } : {}),
+    ...(pendingQuestionId ? { pendingQuestionId } : {}),
   };
 }
