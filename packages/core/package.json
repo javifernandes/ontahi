@@ -79,6 +79,11 @@
       "import": "./dist/runtime/server/index.js",
       "require": "./dist/runtime/server/index.js"
     },
+    "./runtime/server/workspace-files": {
+      "types": "./dist/runtime/server/workspace-files.d.ts",
+      "import": "./dist/runtime/server/workspace-files.js",
+      "require": "./dist/runtime/server/workspace-files.js"
+    },
     "./runtime/server/ingress": {
       "types": "./dist/runtime/server/ingress.d.ts",
       "import": "./dist/runtime/server/ingress.js",
