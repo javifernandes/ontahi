@@ -34,7 +34,14 @@ the visible transcript on the Data Graph. The LangGraph checkpointer keeps the
 model and tool history used to continue the turn. Host tools that mutate state
 can use the call ID to handle retries.
 
-### File tools for an Assistant workspace
+## Pi Assistant engine
+
+Use [`@ontahi/pi`](../../../packages/pi/README.md) to embed Pi with its native
+coding tools and a host-selected model. Pass a dedicated session directory and
+the tool allowlist. The adapter can resume an open question saved as a single
+pending tool call. The Pi adapter requires Node.js 22.19 or newer.
+
+## File tools for an Assistant workspace
 
 In a Node host, import `workspaceFileTools` from
 `@ontahi/core/runtime/server/workspace-files` and pass the returned tools to the engine.

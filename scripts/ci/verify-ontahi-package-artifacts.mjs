@@ -73,7 +73,11 @@ const validateSourceManifests = () => {
     const packageDirectory = `packages/${path.basename(directory)}`;
     assert(manifest.version === expectedVersion, `${manifest.name} must use ${expectedVersion}.`);
     assert(manifest.license === 'Apache-2.0', `${manifest.name} must declare Apache-2.0.`);
-    assert(manifest.engines?.node === '>=20.19.0', `${manifest.name} must declare Node >=20.19.0.`);
+    const nodeRange = manifest.name === '@ontahi/pi' ? '>=22.19.0' : '>=20.19.0';
+    assert(
+      manifest.engines?.node === nodeRange,
+      `${manifest.name} must declare Node ${nodeRange}.`,
+    );
     assert(manifest.publishConfig?.access === 'public', `${manifest.name} must publish publicly.`);
     assert(manifest.publishConfig?.provenance === true, `${manifest.name} must enable provenance.`);
     assert(
