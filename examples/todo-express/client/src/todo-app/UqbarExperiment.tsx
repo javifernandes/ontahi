@@ -55,7 +55,7 @@ export const UqbarExperiment = ({ state }: { state: UqbarExperimentState }) => {
     <section className='uqbar-experiment' aria-label='Experimento Uqbar'>
       <h3>Experimento Uqbar</h3>
       <label>
-        Lista del chat
+        Lista para las recomendaciones
         <select
           value={listId}
           disabled={running !== undefined}
@@ -72,6 +72,7 @@ export const UqbarExperiment = ({ state }: { state: UqbarExperimentState }) => {
           ))}
         </select>
       </label>
+      <p>Fija la misma lista para comparar las variantes de contexto.</p>
     </section>
   );
 };

@@ -281,9 +281,8 @@ describe('OntahiDevtools', () => {
       expect(screen.getByRole('combobox', { name: 'Transport for graph reads' })).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Runtime traffic' })).toBeNull();
 
-      fireEvent.change(screen.getByRole('combobox', { name: 'Transport for graph reads' }), {
-        target: { value: 'websocket' },
-      });
+      fireEvent.click(screen.getByRole('combobox', { name: 'Transport for graph reads' }));
+      fireEvent.click(screen.getByRole('option', { name: 'WebSocket' }));
       expect(runtimeTransport.routing.inspect().assignments['graph.read']).toBe('websocket');
 
       fireEvent.click(screen.getByRole('button', { name: /Activity/ }));
