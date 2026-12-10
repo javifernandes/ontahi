@@ -1,6 +1,6 @@
 {
   "name": "@ontahi/sqlite",
-  "version": "1.0.0-alpha.34",
+  "version": "1.0.0-alpha.35",
   "description": "SQLite Data Graph and Task Storage for Ontahi applications",
   "homepage": "https://github.com/javifernandes/ontahi/tree/main/packages/sqlite",
   "license": "Apache-2.0",
