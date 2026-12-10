@@ -209,38 +209,48 @@ describe('assistant.engineTurn execution', () => {
   );
 
   it('updates streamed text without refetching or repeating identical progress', async () => {
-    const turn = fixture();
-    const parts = new Map<string, { text: string; streamed: boolean }>();
-    let notify: ((kind: 'snapshot' | 'text') => void) | undefined;
-    turn.observeTurn.mockImplementationOnce(async (_session, _signal, update) => {
-      notify = update;
-      return parts;
-    });
-    const running = { ...finished, messages: [message] };
-    turn.inspect
-      .mockResolvedValueOnce(running)
-      .mockResolvedValueOnce({ ...finished, settled: true });
-    turn.report
-      .mockImplementationOnce(async () => {
-        parts.set(message.id, { text: 'A longer response', streamed: true });
-        notify?.('text');
-      })
-      .mockImplementationOnce(async () => {
-        notify?.('text');
-        setTimeout(() => notify?.('snapshot'), 100);
+    vi.useFakeTimers();
+    try {
+      const turn = fixture();
+      const parts = new Map<string, { text: string; streamed: boolean }>();
+      let notify: ((kind: 'snapshot' | 'text') => void) | undefined;
+      turn.observeTurn.mockImplementationOnce(async (_session, _signal, update) => {
+        notify = update;
+        return parts;
       });
-    await expect(turn.run()).resolves.toBeNull();
-    expect(turn.inspect).toHaveBeenCalledTimes(2);
-    expect(turn.report.mock.calls).toEqual([
-      [expect.objectContaining({ phase: 'responding', messages: [message] })],
-      [
-        expect.objectContaining({
-          phase: 'responding',
-          messages: [{ ...message, text: 'A longer response' }],
-        }),
-      ],
-      [expect.objectContaining({ phase: 'finished', messages: [message] })],
-    ]);
+      const running = { ...finished, messages: [message] };
+      turn.inspect
+        .mockResolvedValueOnce(running)
+        .mockResolvedValueOnce({ ...finished, settled: true });
+      turn.report
+        .mockImplementationOnce(async () => {
+          parts.set(message.id, { text: 'A longer response', streamed: true });
+          notify?.('text');
+        })
+        .mockImplementationOnce(async () => {
+          notify?.('text');
+        });
+      const result = turn.run();
+      await vi.advanceTimersByTimeAsync(160);
+      expect(turn.inspect).toHaveBeenCalledTimes(1);
+      expect(turn.report).toHaveBeenCalledTimes(2);
+      notify?.('snapshot');
+      await vi.advanceTimersByTimeAsync(80);
+      await expect(result).resolves.toBeNull();
+      expect(turn.inspect).toHaveBeenCalledTimes(2);
+      expect(turn.report.mock.calls).toEqual([
+        [expect.objectContaining({ phase: 'responding', messages: [message] })],
+        [
+          expect.objectContaining({
+            phase: 'responding',
+            messages: [{ ...message, text: 'A longer response' }],
+          }),
+        ],
+        [expect.objectContaining({ phase: 'finished', messages: [message] })],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports a terminal engine error from the same turn', async () => {
