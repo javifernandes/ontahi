@@ -17,29 +17,50 @@ function fixture() {
   const send = vi.fn<AssistantTurnEngine['send']>(async () => {});
   const observeTurn = vi.fn<AssistantTurnEngine['observeTurn']>(async () => new Map());
   const inspect = vi.fn<() => Promise<AssistantTurnSnapshot>>(async () => finished);
-  const report = vi.fn(async () => {});
+  const report = vi.fn(async (_progress: unknown) => {});
+  const snapshot = vi.fn<AssistantTurnEngine['snapshot']>(async () => ({
+    ...finished,
+    busy: false,
+    finished: true,
+  }));
+  const answer = vi.fn<AssistantTurnEngine['answer']>(async () => {});
+  const onStartFailed = vi.fn(async () => {});
   const conversation = bindAssistantEngineTurn({
     engine: {
       send,
       observeTurn,
-      snapshot: async () => ({ ...finished, busy: false, finished: true }),
-      answer: async () => {},
+      snapshot,
+      answer,
     },
     session: () => 'session',
     activeTurn: () => active,
     start: async () => (active = original),
     inspect,
-    onStartFailed: async () => {},
+    onStartFailed,
     missingTurnError: () => new Error('Turn replaced'),
   });
   return {
     send,
+    answer,
+    snapshot,
+    onStartFailed,
     observeTurn,
     inspect,
     report,
     setActive: (turn: typeof active) => {
       active = turn;
     },
+    resume: (runRef = run) =>
+      conversation.resume(
+        runRef,
+        {
+          interactionId: 'question',
+          replyTo: 'question',
+          value: 'Pedido',
+        },
+        report,
+        new AbortController().signal,
+      ),
     run: () =>
       conversation.send({ text: 'Create a class.' }, run, report, new AbortController().signal),
   };
@@ -90,5 +111,93 @@ describe('assistant.engineTurn ownership', () => {
       messages: [message],
       usage: undefined,
     });
+  });
+});
+
+describe('assistant.engineTurn execution', () => {
+  const question = { id: 'question', text: 'Name?' };
+  const userMessage = {
+    id: 'user',
+    role: 'user' as const,
+    text: 'Create a class.',
+    turnId: 'current',
+  };
+
+  it('streams merged parts, exposes a question, and resumes the same engine turn', async () => {
+    const turn = fixture();
+    let notify: ((kind: 'snapshot') => void) | undefined;
+    turn.observeTurn.mockImplementationOnce(async (_session, _signal, update) => {
+      notify = update;
+      return new Map([
+        [message.id, { text: 'Partial text', streamed: true }],
+        ['extra', { text: 'More', streamed: true }],
+      ]);
+    });
+    turn.inspect
+      .mockResolvedValueOnce({ ...finished, messages: [userMessage, message] })
+      .mockResolvedValueOnce({ ...finished, question });
+    turn.report.mockImplementationOnce(async () => {
+      notify?.('snapshot');
+    });
+    await expect(turn.run()).resolves.toEqual(question);
+    expect(turn.report.mock.calls[0]?.[0]).toMatchObject({
+      phase: 'responding',
+      messages: [
+        userMessage,
+        { ...message, text: 'Partial text' },
+        { id: 'extra', role: 'assistant', text: 'More', turnId: 'current' },
+      ],
+    });
+    expect(turn.report).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'question' }));
+    turn.snapshot.mockResolvedValueOnce({
+      ...finished,
+      question,
+      pendingQuestionId: 'question',
+      busy: false,
+      finished: false,
+    });
+    turn.inspect.mockResolvedValueOnce({ ...finished, settled: true });
+    await expect(turn.resume()).resolves.toBeNull();
+    expect(turn.answer).toHaveBeenCalledExactlyOnceWith('session', 'question', 'Pedido');
+    expect(turn.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('reattaches to the existing run when its event subscription is unavailable', async () => {
+    const turn = fixture();
+    turn.setActive(original);
+    turn.observeTurn.mockRejectedValueOnce(new Error('Stream unavailable'));
+    turn.inspect.mockResolvedValueOnce({ ...finished, question });
+    await expect(turn.run()).resolves.toEqual(question);
+    expect(turn.send).not.toHaveBeenCalled();
+    expect(turn.report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'question' }));
+  });
+
+  it('reports a terminal engine error from the same turn', async () => {
+    const turn = fixture();
+    turn.inspect.mockResolvedValueOnce({ ...finished, settled: true, error: 'Engine failed' });
+    await expect(turn.run()).rejects.toThrow('Engine failed');
+    expect(turn.report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'failed' }));
+  });
+
+  it('cleans up a checkpoint if sending its prompt fails', async () => {
+    const turn = fixture();
+    turn.send.mockRejectedValueOnce(new Error('Could not send'));
+    await expect(turn.run()).rejects.toThrow('Could not send');
+    expect(turn.onStartFailed).toHaveBeenCalledExactlyOnceWith(original);
+  });
+
+  it('rejects replies for a different run before contacting the engine', async () => {
+    const turn = fixture();
+    turn.setActive(replacement);
+    await expect(turn.resume()).rejects.toThrow('Turn replaced');
+    expect(turn.answer).not.toHaveBeenCalled();
+  });
+
+  it('does not send an answer when the engine no longer has the pending question', async () => {
+    const turn = fixture();
+    turn.setActive(original);
+    turn.inspect.mockResolvedValueOnce({ ...finished, settled: true });
+    await expect(turn.resume()).resolves.toBeNull();
+    expect(turn.answer).not.toHaveBeenCalled();
   });
 });
