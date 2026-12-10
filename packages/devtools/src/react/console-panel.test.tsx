@@ -467,9 +467,15 @@ describe('Console actions', uiTestOptions, () => {
   it.each([
     ['ts', 'List.ref({ id: "list-1" }).items.move(Item.ref({ id: "arv" }), { at: "end" })'],
     ['declarative', 'move List { id: "list-1" } items Item { id: "arv" } at end'],
+    ['ts', 'List.ref({ id: "list-1" }).items.move(Item.ref({ id: "2" }), { at: "end" })'],
   ] as const)(
     'discovers ordered relationship members and executes the command in %s',
     async (initialDialect, initialDocument) => {
+      const searchesByTitle = initialDocument.includes('"arv"');
+      const query = searchesByTitle ? 'arv' : '2';
+      const target = searchesByTitle
+        ? ItemSchema.display({ primary: 'name', secondary: ['id'] })
+        : entity('Item', { id: field.id() });
       const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) => {
         if ((envelope.body as { kind?: string }).kind === 'graph-command-capabilities') {
           const entityName = (envelope.body as { entityName: string }).entityName;
@@ -521,7 +527,15 @@ describe('Console actions', uiTestOptions, () => {
           return createRuntimeProtocolResponse(envelope, {
             version: 1,
             kind: 'graph-read-result',
-            value: [{ items: [{ id: 'item-2', name: 'arvejas' }] }],
+            value: [
+              {},
+              {
+                items: [
+                  { id: 'item-2', name: 'arvejas' },
+                  { id: 'item-3', name: 'porotos' },
+                ],
+              },
+            ],
           });
         }
         return createRuntimeProtocolResponse(envelope, {
@@ -532,7 +546,7 @@ describe('Console actions', uiTestOptions, () => {
       render(
         <ConsolePanel
           options={{
-            entities: [List, ItemSchema.display({ primary: 'name' })],
+            entities: [List, target],
             initialDialect,
             initialDocument,
           }}
@@ -550,10 +564,13 @@ describe('Console actions', uiTestOptions, () => {
       )!;
       act(() => {
         view.focus();
-        view.dispatch({ selection: { anchor: initialDocument.indexOf('arv') + 3 } });
+        view.dispatch({ selection: { anchor: initialDocument.lastIndexOf(query) + query.length } });
         fireEvent.keyDown(view.contentDOM, { key: ' ', code: 'Space', ctrlKey: true });
       });
-      const suggestion = await screen.findByRole('option', { name: /arvejas/ });
+      const suggestion = await screen.findByRole('option', {
+        name: searchesByTitle ? /arvejas/ : 'item-2',
+      });
+      expect(screen.getAllByRole('option')).toHaveLength(1);
       expect(request.mock.calls.map(([envelope]) => envelope.body)).toContainEqual(
         expect.objectContaining({
           kind: 'graph-read',
