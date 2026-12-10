@@ -136,6 +136,50 @@ describe('OpenCode engine', () => {
     });
   });
 
+  it('ignores incomplete tool results and invalid token counts on a busy session', async () => {
+    const incomplete: OpenCodeMessage = {
+      ...reply,
+      parts: [
+        { id: 'summary', type: 'text', text: 'Synthetic', synthetic: true },
+        { id: 'ignored', type: 'text', text: 'Ignored', ignored: true },
+        { id: 'tool', type: 'tool', tool: 'question', state: { status: 'completed' } },
+        {
+          id: 'question',
+          type: 'tool',
+          tool: 'question',
+          state: {
+            status: 'completed',
+            input: { questions: [{ question: 'Name?' }, {}] },
+            metadata: { answers: [[], ['unexpected']] },
+          },
+        },
+        { id: 'tokens', type: 'step-finish', tokens: { input: -1, total: -1 } },
+      ],
+    };
+    const engine = fixture(async input => {
+      switch (new URL(String(input)).pathname) {
+        case '/session/session/message':
+          return Response.json([user, incomplete]);
+        case '/session/status':
+          return Response.json({ session: { type: 'retry' } });
+        case '/question':
+          return Response.json([{ ...question, questions: [] }]);
+        case '/provider':
+          return Response.json({ all: [] });
+        default:
+          throw new Error('Unexpected endpoint');
+      }
+    });
+    await expect(engine.readUsage('session')).resolves.toMatchObject({ context: null });
+    await expect(engine.snapshot('session')).resolves.toMatchObject({
+      busy: true,
+      question: null,
+      error: expect.stringContaining('interacción'),
+      messages: [expect.objectContaining({ text: 'Create a class.' })],
+      usage: [],
+    });
+  });
+
   it('rejects unsupported questions, failed replies, and HTTP failures', async () => {
     let pending: OpenCodeQuestion = {
       ...question,
@@ -196,9 +240,27 @@ describe('OpenCode engine', () => {
     chunk(frame('question.asked', { sessionID: 'session' }));
     await vi.waitFor(() => expect(updates).toEqual(['text', 'text', 'snapshot']));
     expect(parts.get('p')).toEqual({ text: 'Hi', streamed: true });
+    chunk(
+      frame('message.part.updated', {
+        sessionID: 'session',
+        part: { id: 'p', type: 'text', text: 'Hidden', ignored: true },
+      }),
+    );
+    chunk(
+      frame('message.part.delta', {
+        sessionID: 'session',
+        field: 'text',
+        partID: 'p',
+        delta: 'Stale',
+      }),
+    );
     chunk(frame('message.part.removed', { sessionID: 'session', partID: 'p' }));
-    await vi.waitFor(() => expect(parts.has('p')).toBe(false));
+    chunk(frame('session.idle', { sessionID: 'session' }));
+    await vi.waitFor(() =>
+      expect(updates).toEqual(['text', 'text', 'snapshot', 'text', 'snapshot']),
+    );
+    expect(parts.has('p')).toBe(false);
     stream.close();
-    await vi.waitFor(() => expect(updates.at(-1)).toBe('snapshot'));
+    await vi.waitFor(() => expect(updates).toHaveLength(6));
   });
 });

@@ -172,6 +172,87 @@ describe('assistant.engineTurn execution', () => {
     expect(turn.report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'question' }));
   });
 
+  it.each([
+    { previous: 'current', final: 'current', completes: true },
+    { previous: 'current', final: 'next', completes: false },
+    { previous: 'prior', final: 'next', completes: false },
+    { previous: undefined, final: 'next', completes: false },
+  ])(
+    'correlates settlement after an external checkpoint release ($previous → $final)',
+    async ({ previous, final, completes }) => {
+      const turn = fixture();
+      turn.inspect
+        .mockResolvedValueOnce({
+          ...finished,
+          turnId: previous,
+          messages: previous ? [{ ...message, turnId: previous }] : [],
+        })
+        .mockResolvedValueOnce({
+          ...finished,
+          turnId: final,
+          messages: [{ ...message, turnId: final }],
+        });
+      turn.report.mockImplementationOnce(async () => {
+        turn.setActive(undefined);
+      });
+      const result = turn.run();
+      if (completes) {
+        await expect(result).resolves.toBeNull();
+        expect(turn.report).toHaveBeenLastCalledWith(
+          expect.objectContaining({ phase: 'finished' }),
+        );
+      } else {
+        await expect(result).rejects.toThrow('without a correlated snapshot');
+        expect(turn.report).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it('updates streamed text without refetching or repeating identical progress', async () => {
+    vi.useFakeTimers();
+    try {
+      const turn = fixture();
+      const parts = new Map<string, { text: string; streamed: boolean }>();
+      let notify: ((kind: 'snapshot' | 'text') => void) | undefined;
+      turn.observeTurn.mockImplementationOnce(async (_session, _signal, update) => {
+        notify = update;
+        return parts;
+      });
+      const running = { ...finished, messages: [message] };
+      turn.inspect
+        .mockResolvedValueOnce(running)
+        .mockResolvedValueOnce({ ...finished, settled: true });
+      turn.report
+        .mockImplementationOnce(async () => {
+          parts.set(message.id, { text: 'A longer response', streamed: true });
+          notify?.('text');
+        })
+        .mockImplementationOnce(async () => {
+          notify?.('text');
+        });
+      const result = turn.run();
+      await vi.advanceTimersByTimeAsync(160);
+      expect(turn.inspect).toHaveBeenCalledTimes(1);
+      expect(turn.report).toHaveBeenCalledTimes(2);
+      notify?.('snapshot');
+      await vi.advanceTimersByTimeAsync(80);
+      await expect(result).resolves.toBeNull();
+      expect(turn.inspect).toHaveBeenCalledTimes(2);
+      expect(turn.report.mock.calls).toEqual([
+        [expect.objectContaining({ phase: 'responding', messages: [message] })],
+        [
+          expect.objectContaining({
+            phase: 'responding',
+            messages: [{ ...message, text: 'A longer response' }],
+          }),
+        ],
+        [expect.objectContaining({ phase: 'finished', messages: [message] })],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports a terminal engine error from the same turn', async () => {
     const turn = fixture();
     turn.inspect.mockResolvedValueOnce({ ...finished, settled: true, error: 'Engine failed' });
