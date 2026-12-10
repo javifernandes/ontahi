@@ -179,6 +179,7 @@ export const analyzeConsoleSyntax = (
       );
     const sourceError = validateStructuredInput(expression.sourceValue, reflection.source.locator, {
       requireFields: true,
+      locator: true,
     });
     if (sourceError)
       return diagnostic(parsed, expression, 'console.semantic.invalid-command', sourceError);
@@ -192,6 +193,7 @@ export const analyzeConsoleSyntax = (
       );
     const endpointError = validateStructuredInput(expression.endpointValue, endpoint.locator, {
       requireFields: true,
+      locator: true,
     });
     if (endpointError)
       return diagnostic(parsed, expression, 'console.semantic.invalid-command', endpointError);
@@ -246,6 +248,7 @@ export const analyzeConsoleSyntax = (
           );
         const anchorError = validateStructuredInput(expression.anchorValue, endpoint.locator, {
           requireFields: true,
+          locator: true,
         });
         if (anchorError)
           return diagnostic(parsed, expression, 'console.semantic.invalid-command', anchorError);
@@ -351,6 +354,7 @@ export const analyzeConsoleSyntax = (
     if (affordance?.target && !selectionMutation) {
       const error = validateStructuredInput(target, affordance.target.exact.locator, {
         requireFields: true,
+        locator: true,
       });
       if (error) return diagnostic(parsed, expression, 'console.semantic.invalid-command', error);
     }

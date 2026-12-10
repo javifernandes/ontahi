@@ -96,11 +96,26 @@ export const consoleSyntaxFromTree = (document: string, tree: Tree): ConsoleDocu
     };
   }
   const relationshipCommand =
+    consoleExpression?.getChild('TsOrderedRelationshipMoveExpression') ??
     consoleExpression?.getChild('RelationshipCommandExpression')?.firstChild ??
     declarativeExpression?.getChild('RelationshipCommandExpression')?.firstChild;
   if (relationshipCommand) {
-    const entities = relationshipCommand.getChildren('EntityName');
-    const objects = relationshipCommand.getChildren('StructuredObject');
+    const members = relationshipCommand.getChildren('RelationshipMemberRef');
+    const chained = relationshipCommand.name === 'TsOrderedRelationshipMoveExpression';
+    const entities = chained
+      ? [
+          relationshipCommand.getChild('EntityName'),
+          ...members.map(member => member.getChild('EntityName')),
+        ]
+      : relationshipCommand.getChildren('EntityName');
+    const objects = chained
+      ? [
+          relationshipCommand.getChild('StructuredObject'),
+          ...members.map(member => member.getChild('StructuredObject')),
+        ]
+      : relationshipCommand.getChildren('StructuredObject');
+    const [source, endpoint, anchor] = objects;
+    const at = parsedStructuredValue(document, relationshipCommand.getChild('StringLiteral'));
     const relationshipAction = relationshipCommand.name.includes('Attach')
       ? 'attach'
       : relationshipCommand.name.includes('Detach')
@@ -110,9 +125,9 @@ export const consoleSyntaxFromTree = (document: string, tree: Tree): ConsoleDocu
       ? 'before'
       : relationshipCommand.getChild('After')
         ? 'after'
-        : relationshipCommand.getChild('Start')
+        : relationshipCommand.getChild('Start') || at === 'start'
           ? 'start'
-          : relationshipCommand.getChild('End')
+          : relationshipCommand.getChild('End') || at === 'end'
             ? 'end'
             : undefined;
     return {
@@ -127,20 +142,20 @@ export const consoleSyntaxFromTree = (document: string, tree: Tree): ConsoleDocu
         navigations: [],
         relationshipAction,
         entity: tokenOf('entity-name', entities[0], document),
-        source: objects[0] && rangeOf(objects[0]),
-        sourceValue: parsedStructuredValue(document, objects[0]),
+        source: source ? rangeOf(source) : undefined,
+        sourceValue: parsedStructuredValue(document, source),
         relation: tokenOf(
           'relation-name',
           relationshipCommand.getChild('RelationName')?.getChild('Identifier') ?? null,
           document,
         ),
         endpointEntity: tokenOf('entity-name', entities[1], document),
-        endpoint: objects[1] && rangeOf(objects[1]),
-        endpointValue: parsedStructuredValue(document, objects[1]),
+        endpoint: endpoint ? rangeOf(endpoint) : undefined,
+        endpointValue: parsedStructuredValue(document, endpoint),
         placement,
         anchorEntity: tokenOf('entity-name', entities[2], document),
-        anchor: objects[2] && rangeOf(objects[2]),
-        anchorValue: parsedStructuredValue(document, objects[2]),
+        anchor: anchor ? rangeOf(anchor) : undefined,
+        anchorValue: parsedStructuredValue(document, anchor),
       },
     };
   }

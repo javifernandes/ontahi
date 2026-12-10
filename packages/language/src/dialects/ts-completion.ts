@@ -56,6 +56,37 @@ export const completeTsConsoleDocument = (
     };
   }
 
+  const relationPrefix =
+    /^\s*(\w+)\s*\.\s*ref\s*\((?:[^()"\\]|"(?:[^"\\]|\\.)*")*\)\s*\.\s*(\w*)(?:\s*\.\s*(\w*))?$/s.exec(
+      rootPrefix,
+    );
+  if (relationPrefix) {
+    const [, entity, relation, method] = relationPrefix;
+    const affordances =
+      application.commands?.find(command => command.entityName === entity)
+        ?.relationshipAffordances ?? [];
+    const names = affordances.flatMap(affordance =>
+      affordance.relationKind === 'ordered' && affordance.actions.includes('move')
+        ? [affordance.relation.relationName]
+        : [],
+    );
+    const range = completionWordRange(document, safePosition);
+    const items =
+      method === undefined
+        ? names
+            .filter(name => name.startsWith(relation!))
+            .map(name => ({
+              label: name,
+              apply: `${name}.`,
+              kind: 'member' as const,
+              detail: 'Ordered Relationship',
+            }))
+        : names.includes(relation!) && 'move'.startsWith(method)
+          ? [{ label: 'move', apply: 'move(', kind: 'member' as const, detail: 'Move a member' }]
+          : [];
+    if (items.length || method !== undefined) return { ...range, items };
+  }
+
   const relationshipCompletion = completeRelationshipCommand(
     document,
     safePosition,

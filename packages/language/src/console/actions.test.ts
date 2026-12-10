@@ -437,6 +437,169 @@ describe('Console actions', () => {
     expect(analysis.execution).toBeUndefined();
   });
 
+  it.each([
+    [
+      'ts',
+      'TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "arv|" }), { after: TodoItem.ref({ id: "por|" }) })',
+    ],
+    [
+      'declarative',
+      'move TodoList { id: "list-later" } items TodoItem { id: "arv|" } after TodoItem { id: "por|" }',
+    ],
+  ] as const)('scopes member and anchor completion to the list in %s', (dialect, marked) => {
+    const [source, member, anchor] = marked.split('|');
+    const document = source! + member! + anchor!;
+    for (const [cursor, query] of [
+      [source!.length, 'arv'],
+      [source!.length + member!.length, 'por'],
+    ] as const) {
+      expect(
+        completeConsoleDocument(document, cursor, relationshipApplication, { dialect })
+          .referenceValue,
+      ).toEqual({
+        entityName: 'TodoItem',
+        locatorField: 'id',
+        query,
+        relationScope: {
+          entityName: 'TodoList',
+          relationName: 'items',
+          locator: { id: 'list-later' },
+        },
+      });
+    }
+  });
+
+  it('offers the ordered relationship and move after a TS reference', () => {
+    for (const [source, expected] of [
+      ['TodoList.ref({ id: "list-later" }).ite', 'items'],
+      ['TodoList.ref({ id: "list-later" }).items.mo', 'move'],
+    ] as const) {
+      expect(
+        completeConsoleDocument(source, source.length, relationshipApplication, { dialect: 'ts' })
+          .items,
+      ).toContainEqual(expect.objectContaining({ label: expected }));
+    }
+  });
+
+  it('completes TS move members and placements as the command is typed', () => {
+    const move = 'TodoList.ref({ id: "list-later" }).items.move(';
+    const member = 'TodoItem.ref({ id: "arvejas" })';
+    const complete = (source: string) =>
+      completeConsoleDocument(source, source.length, relationshipApplication, { dialect: 'ts' })
+        .items;
+    const item = expect.objectContaining({ label: 'TodoItem', apply: 'TodoItem.ref({ id: "" })' });
+
+    expect(complete(move)).toEqual([item]);
+    expect(complete(`${move}${member}, {`).map(option => option.apply)).toEqual([
+      'before: ',
+      'after: ',
+      'at: "start"',
+      'at: "end"',
+    ]);
+    expect(complete(`${move}${member}, { before: `)).toEqual([item]);
+    expect(complete(`${move}${member}, { after: `)).toEqual([item]);
+    expect(complete(`${move}${member}, { at: "end" })`)).toEqual([]);
+  });
+
+  it.each(['|"side"', '"s|"', '|', '"|end"'])(
+    'replaces only the at value while editing %s',
+    marked => {
+      const before =
+        'TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "item" }), { at: ';
+      const document = `${before}${marked.replaceAll('|', '')} })`;
+      const position = before.length + marked.indexOf('|');
+      const completion = completeConsoleDocument(document, position, relationshipApplication, {
+        dialect: 'ts',
+      });
+      const candidate = completion.items.find(item => item.label === 'start');
+      expect(candidate?.apply).toBe('"start"');
+      expect(
+        document.slice(0, completion.from) + candidate!.apply + document.slice(completion.to),
+      ).toBe(`${before}"start" })`);
+    },
+  );
+
+  it('does not interpret relation prefixes inside member reference values', () => {
+    const marked =
+      'TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "x).ite|" }), { at: "end" })';
+    const completion = completeConsoleDocument(
+      marked.replaceAll('|', ''),
+      marked.indexOf('|'),
+      relationshipApplication,
+      { dialect: 'ts' },
+    );
+    expect(completion.referenceValue).toMatchObject({
+      entityName: 'TodoItem',
+      query: 'x).ite',
+      relationScope: { relationName: 'items', locator: { id: 'list-later' } },
+    });
+  });
+
+  it.each([
+    ['before: TodoItem.ref({ id: "anchor" })', { before: { locator: { id: 'anchor' } } }],
+    ['at: "start"', { at: 'start' }],
+    ['at: "end"', { at: 'end' }],
+  ] as const)('lowers a chained TS move with %s', (placement, position) => {
+    const source = `TodoList.ref({ id: "list-later" }).items.move(TodoItem.ref({ id: "item" }), { ${placement} })`;
+    expect(
+      analyzeConsoleDocument(source, relationshipApplication, { dialect: 'ts' }).execution,
+    ).toMatchObject({ family: 'graph.command', body: { command: { position } } });
+  });
+
+  it.each([
+    ['move TodoList { id: "La|" } items TodoItem { id: "item" } at end', 'TodoList', 'La'],
+    ['attach TodoItem { id: "item" } tags Tag { id: "im|" }', 'Tag', 'im'],
+  ] as const)(
+    'completes locators with an independent identity in %s',
+    (marked, entityName, query) => {
+      const cursor = marked.indexOf('|');
+      expect(
+        completeConsoleDocument(marked.replaceAll('|', ''), cursor, relationshipApplication, {
+          dialect: 'declarative',
+        }).referenceValue,
+      ).toEqual({ entityName, locatorField: 'id', query });
+    },
+  );
+
+  it('does not look up ordered members when the source locator is malformed', () => {
+    const marked = 'move TodoList { id: } items TodoItem { id: "arv|" } at end';
+    const completion = completeConsoleDocument(
+      marked.replaceAll('|', ''),
+      marked.indexOf('|'),
+      relationshipApplication,
+      { dialect: 'declarative' },
+    );
+    expect(completion.referenceValue).toBeUndefined();
+  });
+
+  it.each([
+    'TodoList.ref({ id: "list-later" }).unknown.mo',
+    'TodoList.ref({ id: "list-later" }).items.notAMove',
+    'TodoList.ref({ id: "list-later" }).unknown',
+    'TodoItem.ref({ id: "item" }).tags.mo',
+    'Other.ref({ id: "list-later" }).items.mo',
+  ])('does not offer TS move for an unavailable relation or prefix: %s', source => {
+    expect(
+      completeConsoleDocument(source, source.length, relationshipApplication, {
+        dialect: 'ts',
+      }).items.map(item => item.label),
+    ).not.toContain('move');
+  });
+
+  it.each([
+    'move TodoList { id: "list-later" } items TodoItem { title: "arv|" } at end',
+    'move TodoList { id: "list-later" } items TodoItem { id: "item" } after TodoItem { id: "anchor" } |',
+    'attach TodoItem { id: "item" } tags Tag { id: "tag" } |',
+  ])('only looks up locators at supported cursor positions: %s', marked => {
+    const completion = completeConsoleDocument(
+      marked.replaceAll('|', ''),
+      marked.indexOf('|'),
+      relationshipApplication,
+      { dialect: 'declarative' },
+    );
+    expect(completion.referenceValue).toBeUndefined();
+  });
+
   it('preserves Relationship Command intent when switching dialects', () => {
     const source =
       'move TodoList { id: "list-1" } items TodoItem { id: "item-2" } after TodoItem { id: "item-1" }';
@@ -453,7 +616,9 @@ describe('Console actions', () => {
       convertConsoleDocument(converted!, relationshipApplication, 'ts', {
         dialect: 'declarative',
       }),
-    ).toBe(converted);
+    ).toBe(
+      'TodoList.ref({"id":"list-1"}).items.move(TodoItem.ref({"id":"item-2"}), { after: TodoItem.ref({"id":"item-1"}) })',
+    );
     for (const [command, sourceDialect, targetDialect] of [
       ['attach TodoItem { id: "item-1" } tags Tag { id: "tag-1" }', 'ts', 'declarative'],
       ['attach TodoItem { id: "item-1" } tags Tag { id: "tag-1" }', 'declarative', 'ts'],
@@ -493,7 +658,7 @@ describe('Console actions', () => {
     ],
     [
       'attach TodoItem { missing: "item-1" } tags Tag { id: "tag-1" }',
-      'Field missing is not writable.',
+      'Field missing is not part of the locator. Use: id.',
     ],
     [
       'attach TodoItem { id: "item-1" } tags Course { id: "tag-1" }',
@@ -501,7 +666,7 @@ describe('Console actions', () => {
     ],
     [
       'attach TodoItem { id: "item-1" } tags Tag { missing: "tag-1" }',
-      'Field missing is not writable.',
+      'Field missing is not part of the locator. Use: id.',
     ],
     [
       'move TodoList { id: "list-1" } items TodoItem { id: "item-2" } before Tag { id: "item-1" }',
@@ -509,7 +674,11 @@ describe('Console actions', () => {
     ],
     [
       'move TodoList { id: "list-1" } items TodoItem { id: "item-2" } after TodoItem { missing: "item-1" }',
-      'Field missing is not writable.',
+      'Field missing is not part of the locator. Use: id.',
+    ],
+    [
+      'move TodoList { id: "list-later" } items TodoItem { title: "arvejas" } after TodoItem { title: "porotos" }',
+      'Field title is not part of the locator. Use: id.',
     ],
   ] as const)('diagnoses invalid Relationship Command authoring: %s', (source, message) => {
     const analysis = analyzeConsoleDocument(source, relationshipApplication);

@@ -52,7 +52,9 @@ export const completeRelationshipCommand = (
     | 'detach'
     | 'move'
     | undefined;
-  if (!action) return undefined;
+  const chained =
+    /^\s*\w+\s*\.\s*ref\s*\(/.test(document) && expression?.kind === 'relationship-command';
+  if (!action && !chained) return undefined;
   const range = completionWordRange(document, position);
   const prefix = document.slice(range.from, position);
   const result = (items: readonly ConsoleLanguageCompletionItem[]) => ({
@@ -62,8 +64,8 @@ export const completeRelationshipCommand = (
   const eligible = (application.commands ?? []).flatMap(command =>
     (command.relationshipAffordances ?? [])
       .filter(affordance =>
-        action === 'move'
-          ? affordance.relationKind === 'ordered'
+        action === 'move' || chained
+          ? affordance.relationKind === 'ordered' && affordance.actions.includes('move')
           : affordance.actions.some(
               candidate => candidate === (action === 'attach' ? 'link' : 'unlink'),
             ),
@@ -99,6 +101,7 @@ export const completeRelationshipCommand = (
         position,
         syntax.source.from,
         candidates[0].affordance.source.locator,
+        candidates[0].affordance.source.entityName,
       )
     : undefined;
   if (position <= syntax.source.to && sourceCompletion) return sourceCompletion;
@@ -120,25 +123,77 @@ export const completeRelationshipCommand = (
       : affordance.relation.relationName === syntax.relation?.text,
   )?.affordance;
   if (!selected) return result([]);
+  const scoped = (completion: ConsoleLanguageCompletionResult | undefined) => {
+    if (!completion?.referenceValue || selected.relationKind !== 'ordered') return completion;
+    const locator = syntax.sourceValue;
+    const relationScope = {
+      entityName: selected.source.entityName,
+      relationName: selected.relation.relationName,
+      locator: locator as Record<string, unknown>,
+    };
+    return locator && typeof locator === 'object'
+      ? { ...completion, referenceValue: { ...completion.referenceValue, relationScope } }
+      : result([]);
+  };
   const endpoint = selected.relationKind === 'ordered' ? selected.member : selected.target;
-  if (!syntax.endpointEntity)
-    return result([
-      {
+  const endpointItem = () => {
+    if (!chained)
+      return {
         label: endpoint.entityName,
         apply: `${endpoint.entityName} `,
-        kind: 'entity',
+        kind: 'entity' as const,
         detail: 'Relationship target Entity',
-      },
-    ]);
+      };
+    const locator = locatorItem(endpoint.entityName, endpoint.locator);
+    const ref = `${endpoint.entityName}.ref(`;
+    return {
+      ...locator,
+      label: endpoint.entityName,
+      apply: `${ref}${locator.apply})`,
+      cursorOffset: ref.length + (locator.cursorOffset ?? locator.apply.length),
+      kind: 'entity' as const,
+    };
+  };
+  if (!syntax.endpointEntity) return result([endpointItem()]);
   if (!syntax.endpoint) return result([locatorItem(endpoint.entityName, endpoint.locator)]);
   const endpointCompletion = completeStructuredInput(
     document,
     position,
     syntax.endpoint.from,
     endpoint.locator,
+    endpoint.entityName,
   );
-  if (position <= syntax.endpoint.to && endpointCompletion) return endpointCompletion;
-  if (action !== 'move') return result([]);
+  if (position <= syntax.endpoint.to && endpointCompletion) return scoped(endpointCompletion);
+  if (chained) {
+    const placement = /^\s*\)\s*,\s*\{\s*at\s*:\s*/.exec(
+      document.slice(syntax.endpoint.to, position),
+    );
+    if (placement) {
+      const from = syntax.endpoint.to + placement[0].length;
+      const token = /^(?:"(?:[^"\\]|\\.)*"?|\w+)/.exec(document.slice(from))?.[0] ?? '';
+      const prefix = document.slice(from, position).replace(/^"/, '');
+      return {
+        from,
+        to: from + token.length,
+        items: ['start', 'end']
+          .filter(value => value.startsWith(prefix))
+          .map(value => ({
+            label: value,
+            apply: JSON.stringify(value),
+            kind: 'value' as const,
+            detail: 'Move placement',
+          })),
+      };
+    }
+  }
+  if (chained && !syntax.placement)
+    return result([
+      { label: 'before', apply: 'before: ', kind: 'keyword', detail: 'Place before a member' },
+      { label: 'after', apply: 'after: ', kind: 'keyword', detail: 'Place after a member' },
+      { label: 'at: "start"', apply: 'at: "start"', kind: 'keyword', detail: 'Place first' },
+      { label: 'at: "end"', apply: 'at: "end"', kind: 'keyword', detail: 'Place last' },
+    ]);
+  if (action !== 'move' && !chained) return result([]);
   if (!syntax.placement)
     return result([
       { label: 'before', apply: 'before ', kind: 'keyword', detail: 'Place before a member' },
@@ -147,6 +202,7 @@ export const completeRelationshipCommand = (
       { label: 'at end', apply: 'at end', kind: 'keyword', detail: 'Place last' },
     ]);
   if (syntax.placement === 'start' || syntax.placement === 'end') return result([]);
+  if (!syntax.anchorEntity && chained) return result([endpointItem()]);
   if (!syntax.anchorEntity)
     return result([
       {
@@ -162,6 +218,7 @@ export const completeRelationshipCommand = (
     position,
     syntax.anchor.from,
     endpoint.locator,
+    endpoint.entityName,
   );
-  return position <= syntax.anchor.to && anchorCompletion ? anchorCompletion : result([]);
+  return position <= syntax.anchor.to && anchorCompletion ? scoped(anchorCompletion) : result([]);
 };

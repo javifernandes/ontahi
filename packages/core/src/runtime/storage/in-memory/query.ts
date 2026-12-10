@@ -5,6 +5,7 @@ import {
   type SelectionExpression,
   type SelectionPredicate,
 } from '../../../model/query/selection-ast.js';
+import { isJsonValue, stringifyCanonicalJson } from '../../../value/json.js';
 
 type OrderSpec = {
   kind: 'order';
@@ -25,7 +26,18 @@ const matchesSelectionPredicate = (
   predicate: SelectionPredicate,
 ): boolean => {
   if (predicate.operator === 'eq') {
-    return row[predicate.fieldName] === predicate.value;
+    const value = row[predicate.fieldName];
+    const expected = predicate.value;
+    return (
+      value === expected ||
+      (expected !== null &&
+        typeof expected === 'object' &&
+        value !== null &&
+        typeof value === 'object' &&
+        isJsonValue(value) &&
+        isJsonValue(expected) &&
+        stringifyCanonicalJson(value) === stringifyCanonicalJson(expected))
+    );
   }
 
   if (predicate.operator === 'in') {

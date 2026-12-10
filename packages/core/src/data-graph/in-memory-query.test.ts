@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyOrder, applyPredicates } from './in-memory/query.js';
+import { applyOrder, applyPredicates, applySelectionExpression } from './in-memory/query.js';
 
 describe('in-memory query helpers', () => {
   const rows = [
@@ -37,6 +37,32 @@ describe('in-memory query helpers', () => {
         [{ kind: 'predicate', operator: 'lte', fieldName: 'order', value: 2 }],
       ),
     ).toEqual([{ order: 2 }]);
+  });
+
+  it('reads JSON locator values by structure after transport', () => {
+    const selected = { key: { bucket: 'later', path: ['todo', 1] } };
+    const expression = {
+      kind: 'references',
+      refs: [
+        {
+          kind: 'entity-ref',
+          entityName: 'List',
+          locator: { key: { path: ['todo', 1], bucket: 'later' } },
+        },
+      ],
+    } as const;
+    expect(
+      applySelectionExpression(
+        [
+          selected,
+          { key: { bucket: 'inbox', path: ['todo', 1] } },
+          { key: null },
+          { key: 'later' },
+          { key: { bucket: 'later', path: [undefined] } },
+        ],
+        expression,
+      ),
+    ).toEqual([selected]);
   });
 
   it('orders in-memory rows by multiple fields and handles nullish values', () => {
