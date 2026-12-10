@@ -433,12 +433,13 @@ const readConsoleReferenceCandidates = async (
   reference: ConsoleReferenceHole,
   runtimeTransport: RuntimeTransport<any>,
   signal: AbortSignal,
+  scopedRead?: { request: GraphReadRequest; relationName: string },
 ): Promise<readonly ConsoleReferenceCandidate[]> => {
   const exchange = createRuntimeProtocolExchange({ transport: runtimeTransport });
   const response = await exchange(
     {
       family: 'graph.read',
-      body: {
+      body: scopedRead?.request ?? {
         version: 1,
         kind: 'graph-read',
         mode: 'run',
@@ -458,7 +459,13 @@ const readConsoleReferenceCandidates = async (
   if (!Array.isArray(result.value)) throw new Error('Reference discovery expected a list.');
   const primary = reference.target.displayMetadata?.primary;
   const secondary = reference.target.displayMetadata?.secondary ?? [];
-  return result.value.flatMap(row => {
+  const rows = scopedRead
+    ? result.value.flatMap(row => {
+        const members = isRecord(row) ? row[scopedRead.relationName] : undefined;
+        return Array.isArray(members) ? members : [];
+      })
+    : result.value;
+  return rows.flatMap(row => {
     if (!isRecord(row)) return [];
     const identity = row[reference.identityField];
     if (typeof identity !== 'string' && typeof identity !== 'number') return [];
@@ -988,14 +995,77 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
   const searchReferenceValues = useMemo<ConsoleExpressionExtensionOptions['searchReferenceValues']>(
     () =>
       runtimeTransport
-        ? async ({ entityName, locatorField, query }, signal) => {
+        ? async ({ entityName, locatorField, query, relationScope }, signal) => {
             setReferenceSearchError(undefined);
             const target = entityDefinitions.find(entity => entity.name === entityName);
             if (!target) return [];
+            let scopedRead: { request: GraphReadRequest; relationName: string } | undefined;
+            if (relationScope) {
+              const { entityName: source, locator, relationName } = relationScope;
+              const entries = Object.entries(locator);
+              if (
+                !entries.length ||
+                !entries.every(
+                  ([field, value]) =>
+                    /^[A-Za-z_]\w*$/.test(field) &&
+                    (typeof value === 'string' ||
+                      typeof value === 'number' ||
+                      typeof value === 'boolean'),
+                )
+              )
+                return [];
+              const filter = entries
+                .map(([field, value]) => `${field} = ${JSON.stringify(value)}`)
+                .join(' and ');
+              const sourceRead = analyzeConsoleDocument(
+                `${source}.where(${filter}).many()`,
+                {
+                  entities: entityDefinitions.map(entity => reflectSelectionLanguageEntity(entity)),
+                },
+                { dialect: 'ts' },
+              ).request;
+              if (!sourceRead) return [];
+              const primary = target.displayMetadata?.primary;
+              const fields = [
+                locatorField,
+                ...(primary ? [primary] : []),
+                ...(target.displayMetadata?.secondary ?? []),
+              ];
+              scopedRead = {
+                relationName,
+                request: {
+                  ...sourceRead,
+                  view: {
+                    version: 1,
+                    kind: 'entity-view',
+                    name: 'ConsoleRelationshipMembers',
+                    entity: source,
+                    fields: {
+                      [relationName]: {
+                        kind: 'relation-view',
+                        relation: `${source}.${relationName}`,
+                        direction: 'inverse',
+                        targetEntity: entityName,
+                        cardinality: 'many',
+                        nullable: false,
+                        view: {
+                          kind: 'view-node',
+                          entity: entityName,
+                          fields: Object.fromEntries(
+                            fields.map(field => [field, { kind: 'field-view', field }]),
+                          ),
+                        },
+                      },
+                    },
+                  },
+                },
+              };
+            }
             const candidates = await readConsoleReferenceCandidates(
               { target, identityField: locatorField },
               runtimeTransport,
               signal,
+              scopedRead,
             );
             return candidates.filter(option =>
               matchesConsoleReference(option, query.toLocaleLowerCase()),

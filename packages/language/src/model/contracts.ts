@@ -390,6 +390,11 @@ export type ConsoleLanguageCompletionResult = SelectionLanguageRange & {
   readonly referenceValue?: {
     readonly entityName: string;
     readonly locatorField: string;
+    readonly relationScope?: {
+      readonly entityName: string;
+      readonly relationName: string;
+      readonly locator: Readonly<Record<string, unknown>>;
+    };
     readonly query: string;
   };
 };

@@ -18,9 +18,12 @@ const print = (document: string, expression: ConsoleGraphReadSyntax): string => 
   if (expression.kind === 'relationship-command') {
     const base = `${expression.relationshipAction} ${entity} ${value(expression.sourceValue)} ${expression.relation!.text} ${expression.endpointEntity!.text} ${value(expression.endpointValue)}`;
     if (expression.relationshipAction !== 'move') return base;
-    if (expression.placement === 'start' || expression.placement === 'end')
-      return `${base} at ${expression.placement}`;
-    return `${base} ${expression.placement} ${expression.anchorEntity!.text} ${value(expression.anchorValue)}`;
+    const member = `${expression.endpointEntity!.text}.ref(${value(expression.endpointValue)})`;
+    const placement =
+      expression.placement === 'start' || expression.placement === 'end'
+        ? `at: ${value(expression.placement)}`
+        : `${expression.placement}: ${expression.anchorEntity!.text}.ref(${value(expression.anchorValue)})`;
+    return `${entity}.ref(${value(expression.sourceValue)}).${expression.relation!.text}.move(${member}, { ${placement} })`;
   }
   if (expression.kind === 'operation')
     return `${entity}.${expression.operation!.text}(${expression.input ? value(expression.inputValue) : ''})`;

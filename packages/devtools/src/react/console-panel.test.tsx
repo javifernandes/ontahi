@@ -66,7 +66,6 @@ describe('Console actions', uiTestOptions, () => {
     },
   });
   const ItemSchema = entity('Item', { id: field.id(), name: field.string() });
-  const Item = defineClientEntity(ItemSchema);
 
   it('invokes a reflected Operation through its canonical Runtime Protocol family', async () => {
     const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) =>
@@ -465,104 +464,144 @@ describe('Console actions', uiTestOptions, () => {
     });
   });
 
-  it('discovers and executes a Relationship Command authored in Console', async () => {
-    const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) => {
-      if ((envelope.body as { kind?: string }).kind === 'graph-command-capabilities') {
-        const entityName = (envelope.body as { entityName: string }).entityName;
+  it.each([
+    ['ts', 'List.ref({ id: "list-1" }).items.move(Item.ref({ id: "arv" }), { at: "end" })'],
+    ['declarative', 'move List { id: "list-1" } items Item { id: "arv" } at end'],
+  ] as const)(
+    'discovers ordered relationship members and executes the command in %s',
+    async (initialDialect, initialDocument) => {
+      const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) => {
+        if ((envelope.body as { kind?: string }).kind === 'graph-command-capabilities') {
+          const entityName = (envelope.body as { entityName: string }).entityName;
+          return createRuntimeProtocolResponse(envelope, {
+            kind: 'graph-command-capabilities-result',
+            entityName,
+            capabilities: {
+              entityMutations: [],
+              relationshipCommandAffordances:
+                entityName === 'List'
+                  ? [
+                      {
+                        kind: 'relationship-command-affordance',
+                        relationKind: 'ordered',
+                        relation: {
+                          sourceEntityName: 'List',
+                          relationName: 'items',
+                          targetEntityName: 'Item',
+                          cardinality: 'ordered-many',
+                        },
+                        actions: ['move'],
+                        source: {
+                          entityName: 'List',
+                          locator: {
+                            kind: 'object',
+                            role: 'object',
+                            unknownKeys: 'strict',
+                            fields: { id: { kind: 'scalar', type: 'id' } },
+                          },
+                        },
+                        member: {
+                          entityName: 'Item',
+                          locator: {
+                            kind: 'object',
+                            role: 'object',
+                            unknownKeys: 'strict',
+                            fields: { id: { kind: 'scalar', type: 'id' } },
+                          },
+                        },
+                        placements: ['before', 'after', 'start', 'end'],
+                        precondition: true,
+                      },
+                    ]
+                  : [],
+            },
+          });
+        }
+        if ((envelope.body as { kind?: string }).kind === 'graph-read') {
+          return createRuntimeProtocolResponse(envelope, {
+            version: 1,
+            kind: 'graph-read-result',
+            value: [{ items: [{ id: 'item-2', name: 'arvejas' }] }],
+          });
+        }
         return createRuntimeProtocolResponse(envelope, {
-          kind: 'graph-command-capabilities-result',
-          entityName,
-          capabilities: {
-            entityMutations: [],
-            relationshipCommandAffordances:
-              entityName === 'List'
-                ? [
-                    {
-                      kind: 'relationship-command-affordance',
-                      relationKind: 'ordered',
-                      relation: {
-                        sourceEntityName: 'List',
-                        relationName: 'items',
-                        targetEntityName: 'Item',
-                        cardinality: 'ordered-many',
-                      },
-                      actions: ['move'],
-                      source: {
-                        entityName: 'List',
-                        locator: {
-                          kind: 'object',
-                          role: 'object',
-                          unknownKeys: 'strict',
-                          fields: { id: { kind: 'scalar', type: 'id' } },
-                        },
-                      },
-                      member: {
-                        entityName: 'Item',
-                        locator: {
-                          kind: 'object',
-                          role: 'object',
-                          unknownKeys: 'strict',
-                          fields: { id: { kind: 'scalar', type: 'id' } },
-                        },
-                      },
-                      placements: ['before', 'after', 'start', 'end'],
-                      precondition: true,
-                    },
-                  ]
-                : [],
-          },
+          kind: 'graph-command-result',
+          value: { created: [], updated: [], deleted: [] },
         });
-      }
-      return createRuntimeProtocolResponse(envelope, {
-        kind: 'graph-command-result',
-        value: { created: [], updated: [], deleted: [] },
       });
-    });
-    render(
-      <ConsolePanel
-        options={{
-          entities: [List, Item],
-          initialDocument: 'move List { id: "list-1" } items Item { id: "item-2" } at end',
-        }}
-        runtimeTransport={{ request }}
-      />,
-    );
+      render(
+        <ConsolePanel
+          options={{
+            entities: [List, ItemSchema.display({ primary: 'name' })],
+            initialDialect,
+            initialDocument,
+          }}
+          runtimeTransport={{ request }}
+        />,
+      );
 
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'Run' }) as HTMLButtonElement).disabled).toBe(
-        false,
-      ),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    await waitFor(() =>
+      await waitFor(() =>
+        expect((screen.getByRole('button', { name: 'Run' }) as HTMLButtonElement).disabled).toBe(
+          false,
+        ),
+      );
+      const view = EditorView.findFromDOM(
+        screen.getByRole('textbox', { name: 'Ontahí Console expression' }),
+      )!;
+      act(() => {
+        view.focus();
+        view.dispatch({ selection: { anchor: initialDocument.indexOf('arv') + 3 } });
+        fireEvent.keyDown(view.contentDOM, { key: ' ', code: 'Space', ctrlKey: true });
+      });
+      const suggestion = await screen.findByRole('option', { name: /arvejas/ });
+      expect(request.mock.calls.map(([envelope]) => envelope.body)).toContainEqual(
+        expect.objectContaining({
+          kind: 'graph-read',
+          selection: {
+            kind: 'selection',
+            entityName: 'List',
+            expression: { kind: 'predicate', fieldName: 'id', operator: 'eq', value: 'list-1' },
+          },
+          view: expect.objectContaining({
+            fields: {
+              items: expect.objectContaining({ kind: 'relation-view', relation: 'List.items' }),
+            },
+          }),
+        }),
+      );
+      fireEvent.mouseDown(suggestion);
+      await waitFor(() => expect(view.state.doc.toString()).toContain('"item-2"'));
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+      await waitFor(() =>
+        expect(
+          request.mock.calls.some(
+            ([envelope]) =>
+              envelope.family === 'graph.command' &&
+              (envelope.body as { kind?: string }).kind === 'graph-command',
+          ),
+        ).toBe(true),
+      );
       expect(
-        request.mock.calls.some(
+        request.mock.calls.find(
           ([envelope]) =>
             envelope.family === 'graph.command' &&
             (envelope.body as { kind?: string }).kind === 'graph-command',
-        ),
-      ).toBe(true),
-    );
-    expect(
-      request.mock.calls.find(
-        ([envelope]) =>
-          envelope.family === 'graph.command' &&
-          (envelope.body as { kind?: string }).kind === 'graph-command',
-      )![0],
-    ).toMatchObject({
-      family: 'graph.command',
-      body: {
-        version: 2,
-        command: {
-          kind: 'ordered-relationship-command',
-          relation: { relationName: 'items' },
-          source: { locator: { id: 'list-1' } },
-          member: { locator: { id: 'item-2' } },
-          position: { at: 'end' },
+        )![0],
+      ).toMatchObject({
+        family: 'graph.command',
+        body: {
+          version: 2,
+          command: {
+            kind: 'ordered-relationship-command',
+            relation: { relationName: 'items' },
+            source: { locator: { id: 'list-1' } },
+            member: { locator: { id: 'item-2' } },
+            position: { at: 'end' },
+          },
         },
-      },
-    });
-  });
+      });
+    },
+  );
 
   it('executes a Selection update and reconciles every returned Entity', async () => {
     const clientCache = createGraphClientCache();

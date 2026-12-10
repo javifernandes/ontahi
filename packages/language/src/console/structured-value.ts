@@ -235,7 +235,7 @@ const isOptionalDescriptor = (descriptor: GraphSchemaDescriptor) =>
 export const validateStructuredInput = (
   value: unknown,
   descriptor: GraphSchemaDescriptor,
-  options: { requireFields?: boolean; requireOne?: boolean } = {},
+  options: { requireFields?: boolean; requireOne?: boolean; locator?: boolean } = {},
 ): string | undefined => {
   if (descriptor.kind === 'nullable' && value === null) return;
   if (
@@ -279,7 +279,10 @@ export const validateStructuredInput = (
     const names = Object.keys(value);
     if (options.requireOne && names.length === 0) return 'At least one Field is required.';
     const unknown = names.find(name => !descriptor.fields[name]);
-    if (unknown && descriptor.unknownKeys === 'strict') return `Field ${unknown} is not writable.`;
+    if (unknown && descriptor.unknownKeys === 'strict')
+      return options.locator
+        ? `Field ${unknown} is not part of the locator. Use: ${Object.keys(descriptor.fields).join(', ')}.`
+        : `Field ${unknown} is not writable.`;
     if (options.requireFields) {
       const missing = Object.entries(descriptor.fields).find(
         ([name, field]) => !isOptionalDescriptor(field) && !(name in value),
@@ -329,6 +332,7 @@ export const completeStructuredInput = (
   position: number,
   inputFrom: number,
   descriptor: GraphSchemaDescriptor,
+  locatorEntityName?: string,
 ): ConsoleLanguageCompletionResult | undefined => {
   const object = unwrapDescriptor(descriptor);
   if (
@@ -346,8 +350,14 @@ export const completeStructuredInput = (
     const name = (fieldValue[1] ?? fieldValue[2])!;
     const prefix = fieldValue[3]!.trimStart();
     const from = position - prefix.length;
-    if (object.kind === 'entity-ref') {
-      if (!object.identity?.fields.includes(name)) return;
+    if (object.kind === 'entity-ref' || locatorEntityName) {
+      const entityName = object.kind === 'entity-ref' ? object.entityName : locatorEntityName!;
+      if (
+        object.kind === 'entity-ref'
+          ? !object.identity?.fields.includes(name)
+          : !object.fields[name]
+      )
+        return;
       const quoted = prefix.startsWith('"');
       if (!(quoted ? /^"(?:[^"\\\r\n]|\\.)*$/ : /^[\w -]*$/).test(prefix)) return;
       const query = quoted ? prefix.slice(1) : prefix;
@@ -359,7 +369,7 @@ export const completeStructuredInput = (
         from,
         to: position + (suffix?.length ?? 0),
         items: [],
-        referenceValue: { entityName: object.entityName, locatorField: name, query },
+        referenceValue: { entityName, locatorField: name, query },
       };
     }
     const field = object.fields[name];

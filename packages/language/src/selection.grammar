@@ -33,7 +33,7 @@ DeclarativeOrderByClause { Order By FieldName DeclarativeOrderDirection? }
 DeclarativeOrderDirection { Ascending | Descending }
 DeclarativeLimitClause { Limit NumberLiteral }
 
-ConsoleExpression { GraphReadExpression | OperationInvocationExpression | EntityMutationExpression | RelationshipCommandExpression }
+ConsoleExpression { GraphReadExpression | OperationInvocationExpression | EntityMutationExpression | RelationshipCommandExpression | TsOrderedRelationshipMoveExpression }
 RelationshipCommandExpression { RelationshipAttachExpression | RelationshipDetachExpression | OrderedRelationshipMoveExpression }
 RelationshipAttachExpression { Attach (EntityName (StructuredObject (RelationName (EntityName StructuredObject?)?)?)?)? }
 RelationshipDetachExpression { Detach (EntityName (StructuredObject (RelationName (EntityName StructuredObject?)?)?)?)? }
@@ -42,6 +42,13 @@ OrderedRelationshipMoveExpression {
     ((Before | After) (EntityName StructuredObject?)? | At (Start | End)?)?
   )?)?)?)?)?
 }
+TsOrderedRelationshipMoveExpression {
+  EntityName Dot Ref OpenParen StructuredObject CloseParen Dot RelationName Dot Move
+  OpenParen RelationshipMemberRef Comma OpenBrace
+  ((Before | After) Colon RelationshipMemberRef | At Colon (Start | End | StringLiteral))
+  CloseBrace CloseParen
+}
+RelationshipMemberRef { EntityName Dot Ref OpenParen StructuredObject CloseParen }
 RelationName { Identifier }
 OperationInvocationExpression { EntityName Dot OperationName OpenParen StructuredValue? CloseParen }
 EntityMutationExpression { EntityCreateExpression | EntityUpdateExpression | EntityDeleteExpression }
