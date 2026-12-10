@@ -40,3 +40,22 @@ Use [`@ontahi/pi`](../../../packages/pi/README.md) to embed Pi with its native
 coding tools and a host-selected model. Pass a dedicated session directory and
 the tool allowlist. The adapter can resume an open question saved as a single
 pending tool call. The Pi adapter requires Node.js 22.19 or newer.
+
+## File tools for an Assistant workspace
+
+In a Node host, import `workspaceFileTools` from
+`@ontahi/core/runtime/server/workspace-files` and pass the returned tools to the engine.
+
+```ts
+const tools = await workspaceFileTools({
+  root: exerciseDirectory,
+  allow: ['list', 'read', 'applyPatch'],
+  include: path => path.endsWith('.wlk'),
+});
+```
+
+The tools accept relative paths, use UTF-8 text, and reject symbolic links in
+tool paths. Patches require a single exact match and can create a file with
+`before: null`. The host chooses the working directory and permitted filenames.
+For a workspace modified by untrusted local processes, enforce filesystem
+isolation at the OS level. A Git repository is optional.
