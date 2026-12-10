@@ -1,5 +1,19 @@
 # @ontahi/explorer-react
 
+## 1.0.0-alpha.34
+
+### Patch Changes
+
+- Updated dependencies [b9505a0]
+- Updated dependencies [b6acae4]
+- Updated dependencies [b6acae4]
+- Updated dependencies [8849e39]
+- Updated dependencies [423dd5d]
+  - @ontahi/core@1.0.0-alpha.34
+  - @ontahi/language@1.0.0-alpha.34
+  - @ontahi/language-codemirror@1.0.0-alpha.34
+  - @ontahi/react@1.0.0-alpha.34
+
 ## 1.0.0-alpha.33
 
 ### Patch Changes
