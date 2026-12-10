@@ -20,7 +20,7 @@ const visible = (name: string) =>
     name !== 'node_modules' &&
     !name.includes('\\') &&
     !name.includes(':') &&
-    Array.from(name).every(character => character.charCodeAt(0) >= 32),
+    Array.from(name).every(character => (character.codePointAt(0) ?? 0) >= 32),
   );
 const text = { type: 'string' as const, maxLength: maxBytes };
 type ToolProperty = typeof text | { anyOf: (typeof text | { type: 'null' })[] };
@@ -47,7 +47,7 @@ async function readText(path: string) {
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > maxBytes)
-      throw Error('Expected a regular file within the size limit.');
+      throw new Error('Expected a regular file within the size limit.');
     const data = Buffer.allocUnsafe(maxBytes + 1);
     let length = 0;
     while (length < data.length) {
@@ -55,7 +55,7 @@ async function readText(path: string) {
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (length > maxBytes) throw Error('File exceeds the size limit.');
+    if (length > maxBytes) throw new Error('File exceeds the size limit.');
     return {
       text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
         data.subarray(0, length),
@@ -73,45 +73,52 @@ export async function workspaceFileTools({
   include = () => true,
 }: WorkspaceFileToolsOptions) {
   const root = await realpath(directory);
-  if (!(await lstat(root)).isDirectory()) throw Error('Workspace root must be a directory.');
+  if (!(await lstat(root)).isDirectory()) throw new Error('Workspace root must be a directory.');
   let writes = Promise.resolve();
 
   async function pathFor(file: unknown) {
     if (typeof file !== 'string' || !file.split('/').every(visible) || !include(file)) {
-      throw Error('Expected a permitted path relative to the workspace.');
+      throw new Error('Expected a permitted path relative to the workspace.');
     }
     const target = join(root, file);
     if ((await realpath(dirname(target))) !== dirname(target))
-      throw Error('Workspace paths may not traverse symbolic links.');
+      throw new Error('Workspace paths may not traverse symbolic links.');
     return target;
   }
 
   async function list(directory: string, prefix: string, files: string[]) {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (!visible(entry.name)) continue;
-      const relative = prefix + entry.name;
-      const path = join(directory, entry.name);
-      if (entry.isDirectory() && (await realpath(path)) === path)
-        await list(path, relative + '/', files);
-      if (entry.isFile() && include(relative)) files.push(relative);
-    }
+    const entries = await readdir(directory, { withFileTypes: true });
+    // Queue sibling directories so a wide tree does not open many directories at once.
+    await entries.reduce(
+      (previous, entry) =>
+        previous.then(async () => {
+          if (!visible(entry.name)) return;
+          const relative = prefix + entry.name;
+          const path = join(directory, entry.name);
+          if (entry.isDirectory() && (await realpath(path)) === path) {
+            return list(path, relative + '/', files);
+          }
+          if (entry.isFile() && include(relative)) files.push(relative);
+        }),
+      Promise.resolve(),
+    );
   }
 
   async function patch({ path, before, after }: Record<string, unknown>) {
     if (typeof after !== 'string' || (before !== null && (typeof before !== 'string' || !before)))
-      throw Error('Expected a nonempty text match or null, and replacement text.');
+      throw new Error('Expected a nonempty text match or null, and replacement text.');
     const target = await pathFor(path);
     let updated = after;
     let previous: Awaited<ReturnType<typeof readText>> | undefined;
     if (before !== null) {
       previous = await readText(target);
       const start = previous.text.indexOf(before);
-      if (start < 0 || previous.text.indexOf(before, start + 1) >= 0)
-        throw Error('Expected exactly one match. Read the current file before retrying.');
+      if (start < 0 || previous.text.includes(before, start + 1))
+        throw new Error('Expected exactly one match. Read the current file before retrying.');
       updated = previous.text.slice(0, start) + after + previous.text.slice(start + before.length);
       if (updated === previous.text) return { path, changed: false };
     }
-    if (Buffer.byteLength(updated) > maxBytes) throw Error('File exceeds the size limit.');
+    if (Buffer.byteLength(updated) > maxBytes) throw new Error('File exceeds the size limit.');
 
     const temporary = join(dirname(target), '.ontahi-' + randomUUID());
     const file = await open(temporary, 'wx', previous?.mode ?? 0o666);
@@ -128,7 +135,7 @@ export async function workspaceFileTools({
         return { path, created: true };
       }
       if ((await readText(target)).text !== previous.text)
-        throw Error('File changed. Read the current file before retrying.');
+        throw new Error('File changed. Read the current file before retrying.');
       await rename(temporary, target);
       return { path, changed: true };
     } finally {
@@ -140,7 +147,7 @@ export async function workspaceFileTools({
     list: tool('listFiles', 'List permitted files in the workspace.', {}, async () => {
       const files: string[] = [];
       await list(root, '', files);
-      return files.sort();
+      return files.sort((left, right) => left.localeCompare(right));
     }),
     read: tool(
       'readFile',

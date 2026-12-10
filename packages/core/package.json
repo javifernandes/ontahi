@@ -80,9 +80,9 @@
       "require": "./dist/runtime/server/index.js"
     },
     "./runtime/server/workspace-files": {
-      "types": "./dist/runtime/server/workspace-files.d.ts",
-      "import": "./dist/runtime/server/workspace-files.js",
-      "require": "./dist/runtime/server/workspace-files.js"
+      "types": "./dist/runtime/server/assistant/tools/workspace-files.d.ts",
+      "import": "./dist/runtime/server/assistant/tools/workspace-files.js",
+      "require": "./dist/runtime/server/assistant/tools/workspace-files.js"
     },
     "./runtime/server/ingress": {
       "types": "./dist/runtime/server/ingress.d.ts",
