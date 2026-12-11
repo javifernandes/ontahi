@@ -44,6 +44,11 @@
       "import": "./dist/computation/stream.js",
       "require": "./dist/computation/stream.js"
     },
+    "./runtime/operation-host": {
+      "types": "./dist/runtime/operation-host.d.ts",
+      "import": "./dist/runtime/operation-host.js",
+      "require": "./dist/runtime/operation-host.js"
+    },
     "./runtime/browser": {
       "types": "./dist/runtime/browser.d.ts",
       "import": "./dist/runtime/browser.js",

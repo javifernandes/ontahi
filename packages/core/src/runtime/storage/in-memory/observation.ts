@@ -45,3 +45,6 @@ export const getInMemoryDataGraphObservationHub = (
   hubs.set(dataset, hub);
   return hub;
 };
+
+export const notifyInMemoryGraphRestored = (dataset: InMemoryDataset): void =>
+  getInMemoryDataGraphObservationHub(dataset).publish();

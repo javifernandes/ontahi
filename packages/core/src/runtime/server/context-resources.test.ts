@@ -41,4 +41,17 @@ describe('server context resource api', () => {
     await expect(memoized({ slug: 'progbook' })).resolves.toEqual({ title: 'PROGBOOK' });
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it('reuses falsy resources and separates namespace from key', async () => {
+    const api = createContextResourceApi(createServerRuntimeResources());
+    api.set('zero', 0);
+    const factory = vi.fn(() => 1);
+    await expect(api.getOrCreate('zero', factory)).resolves.toBe(0);
+    expect(factory).not.toHaveBeenCalled();
+
+    const left = api.memoize({ namespace: 'a:b', key: () => 'c', run: () => 'left' });
+    const right = api.memoize({ namespace: 'a', key: () => 'b:c', run: () => 'right' });
+    await expect(left(undefined)).resolves.toBe('left');
+    await expect(right(undefined)).resolves.toBe('right');
+  });
 });

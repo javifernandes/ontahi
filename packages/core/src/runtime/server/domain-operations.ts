@@ -9,7 +9,6 @@ import {
 import { normalizeGraphSchemaClientInput } from '../../data-graph/client-input.js';
 import { GraphCommand } from '../../data-graph/command.js';
 import {
-  graphSchema,
   type AnyEntityDefinition,
   type GraphSchemaDefinition,
   type GraphSchemaFields,
@@ -19,10 +18,7 @@ import {
   type InferEntityRecord,
 } from '../../data-graph/definitions.js';
 import type { DomainOperationExecutionMetadata } from '../../data-graph/operation-execution.js';
-import {
-  attachOperationInputSchema,
-  type OperationInputSchema,
-} from '../../data-graph/operation-input.js';
+import { type OperationInputSchema } from '../../data-graph/operation-input.js';
 import type { GraphReadSpec } from '../../data-graph/query.js';
 import type { SemanticSelection } from '../../data-graph/selection-ast.js';
 import { Selection } from '../../data-graph/selection-value.js';
@@ -45,6 +41,7 @@ import {
 } from '../data/runtime-bound-api.js';
 import type { DataGraphExecutionRuntime } from '../data/runtime.js';
 import { anonymousExecutionIdentity, executionIdentityCacheKey } from '../identity.js';
+import { defineDomainOperationImplementation as definePortableOperation } from '../operation/definition.js';
 import {
   resolveDomainOperations,
   type DurableOperationDeclarationMetadata as PortableDurableOperationDeclarationMetadata,
@@ -82,7 +79,6 @@ import type {
 } from './operation/types.js';
 import type { ServerRuntimeValueRef } from './operation/value-ref.js';
 import {
-  assertSupportedExistingOperationRefs,
   hasExistingOperationRefs,
   hydrateSchemaNativeOperationRefs,
   materializeExistingOperationRefs,
@@ -109,7 +105,6 @@ export type OperationSchema<TValue = unknown> = GraphSchemaLike<TValue>;
 
 type InputSchemaLike<TInput> = OperationSchema<TInput>;
 type OutputSchemaLike<TResult = unknown> = OperationSchema<TResult>;
-const EmptyInputSchema = graphSchema.object({});
 
 const operationInputDataGraph = createRuntimeBoundDataGraphApi<
   OperationRuntimeError,
@@ -600,93 +595,12 @@ export type DefineDomainOperation = DefineDomainOperationCall & {
 };
 
 const defineDomainOperationImplementation = (
-  operation: Omit<DomainOperationDeclaration<any, any, any, any>, 'kind' | 'run' | 'input'> & {
-    input?: InputSchemaLike<any> | GraphSchemaFields;
-    run?: DomainOperationRun<any, any, any, any>;
-  },
-) => {
-  const authoredInput = operation.input ?? EmptyInputSchema;
-  const input =
-    typeof authoredInput.kind === 'string'
-      ? (authoredInput as InputSchemaLike<any>)
-      : graphSchema.object(authoredInput as GraphSchemaFields);
-  assertSupportedExistingOperationRefs(input);
-  if (operation.durable && hasExistingOperationRefs(input)) {
-    throw new Error(
-      'Durable Domain Operations cannot use graphSchema.existingRef(...) until deferred resolution lifecycle semantics are defined.',
-    );
-  }
-  if (operation.durable && operation.execution?.atomicity === 'required') {
-    throw new Error('Durable Domain Operations cannot require one Data Graph atomic boundary.');
-  }
-  if (operation.run && operation.implementations) {
-    throw new Error('Domain Operations cannot declare both run and implementations.');
-  }
-  if (operation.dispatch && !operation.implementations) {
-    throw new Error('Domain Operations cannot declare dispatch without implementations.');
-  }
-  if (operation.implementations && !operation.dispatch) {
-    throw new Error('Domain Operations must declare dispatch when implementations are declared.');
-  }
-  const selectedImplementation =
-    operation.dispatch && 'use' in operation.dispatch ? operation.dispatch.use : undefined;
-  const implementation =
-    operation.implementations && selectedImplementation !== undefined
-      ? operation.implementations[selectedImplementation]
-      : undefined;
-  if (
-    operation.implementations &&
-    selectedImplementation !== undefined &&
-    !hasOwn(operation.implementations, selectedImplementation)
-  ) {
-    throw new Error(
-      `Domain Operation dispatch selects unknown implementation "${selectedImplementation}".`,
-    );
-  }
-  const environmentBinding =
-    operation.dispatch && 'binding' in operation.dispatch ? operation.dispatch : undefined;
-  if (!operation.run && !implementation && !environmentBinding) {
-    throw new Error('Domain Operations must declare run or implementations with dispatch.');
-  }
-  const run = implementation
-    ? (input: unknown) => {
-        const context = getOperationRuntimeContext();
-        if (context) {
-          selectOperationImplementation(context, {
-            id: selectedImplementation!,
-            ...(implementation.kind ? { kind: implementation.kind } : {}),
-          });
-        }
-        return implementation.run(input);
-      }
-    : (operation.run ??
-      (() => {
-        throw new Error(
-          `Domain Operation implementation binding "${environmentBinding!.binding}" has not been resolved by an Ontahi application environment.`,
-        );
-      }));
-
-  const { implementation: _authoredImplementation, ...authoredOperation } =
-    operation as typeof operation & {
-      implementation?: DomainOperationMetadata['implementation'];
-    };
-  return {
-    kind: 'domain-operation',
-    authority: 'server',
-    ...authoredOperation,
-    run,
-    ...(implementation
-      ? {
-          implementation: {
-            selected: selectedImplementation!,
-            ...(implementation.kind ? { kind: implementation.kind } : {}),
-            selection: { kind: 'static' as const },
-          },
-        }
-      : {}),
-    input: attachOperationInputSchema(input),
-  };
-};
+  operation: Parameters<typeof definePortableOperation>[0],
+) =>
+  definePortableOperation(operation, implementation => {
+    const context = getOperationRuntimeContext();
+    if (context) selectOperationImplementation(context, implementation);
+  });
 
 export const bindDomainOperationImplementation = <
   TOperation extends DomainOperationDeclaration<any, any, any, any>,
