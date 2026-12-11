@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="es-AR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f8f5ec" />
+    <link rel="icon" href="data:," />
+    <title>Diario de gratitud</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, sans-serif;
+        color: #25382d;
+        background: #f8f5ec;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        width: min(34rem, calc(100% - 2.5rem));
+        margin: clamp(2.5rem, 10vh, 6rem) auto;
+      }
+      #journal time {
+        color: #526355;
+      }
+      #journal time::first-letter {
+        text-transform: uppercase;
+      }
+      #journal h1,
+      #journal h2 {
+        font-family: Georgia, serif;
+        font-weight: 500;
+      }
+      #journal h1 {
+        font-size: clamp(2rem, 8vw, 3.5rem);
+        line-height: 1.05;
+        margin: 0.6rem 0 2rem;
+      }
+      #journal h2 {
+        font-size: 1.55rem;
+        margin-top: 2.5rem;
+      }
+      #journal label,
+      #journal textarea {
+        display: block;
+      }
+      #journal label {
+        font-size: 1.1rem;
+        font-weight: 600;
+        margin-bottom: 0.65rem;
+      }
+      #journal textarea {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 8rem;
+        resize: vertical;
+        border: 1px solid #9ba89c;
+        border-radius: 0.65rem;
+        background: #fffcf6;
+        color: inherit;
+        padding: 0.9rem;
+        font: inherit;
+      }
+      #journal button {
+        margin-top: 0.8rem;
+        border: 0;
+        border-radius: 0.5rem;
+        background: #294e3b;
+        color: white;
+        padding: 0.7rem 1.1rem;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #journal button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #journal :focus-visible {
+        outline: 2px solid #52745e;
+        outline-offset: 3px;
+      }
+      #error {
+        color: #92351f;
+      }
+      #empty {
+        color: #526355;
+      }
+      #journal ol {
+        padding-left: 1.6rem;
+      }
+      #journal li {
+        padding: 0.65rem 0 0.75rem 0.3rem;
+        border-bottom: 1px solid #d9ddcf;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      #journal .storage {
+        margin-top: 2rem;
+        font-size: 0.875rem;
+        color: #526355;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p id="local-file">
+        <a href="http://127.0.0.1:5199/examples/gratitude-journal/">Abrir el diario en localhost</a>
+      </p>
+      <div id="journal" hidden>
+        <time id="date"></time>
+        <h1>Diario de gratitud</h1>
+        <form id="form">
+          <label for="gratitude">¿Qué agradecés hoy?</label>
+          <textarea id="gratitude" name="gratitude" rows="4" required></textarea>
+          <button type="submit">Guardar gratitud</button>
+        </form>
+        <section aria-labelledby="saved-heading">
+          <h2 id="saved-heading">Tus gratitudes de hoy</h2>
+          <p id="empty">Todavía no guardaste ninguna.</p>
+          <ol id="entries"></ol>
+        </section>
+        <p class="storage">Tus gratitudes se guardan en este navegador.</p>
+      </div>
+      <div id="devtools"></div>
+      <p id="error" role="alert" hidden></p>
+    </main>
+    <script type="module">
+      if (location.protocol !== 'file:') {
+        document.querySelector('#local-file').hidden = true;
+        import('./src/screen.ts')
+          .then(({ mount }) => mount())
+          .catch(error => {
+            console.error(error);
+            const message = document.querySelector('#error');
+            message.textContent = 'No se pudo abrir el diario. Probá recargar la página.';
+            message.hidden = false;
+          });
+      }
+    </script>
+  </body>
+</html>

@@ -1,5 +1,3 @@
-import { Effect } from 'effect';
-
 import { getServerRuntimeConfig } from './config.js';
 import { getRequiredOperationRuntimeContext } from './context.js';
 import {
@@ -35,28 +33,7 @@ export const isOperationFailure = (value: unknown): value is OperationFailure =>
   typeof (value as { reason: unknown }).reason === 'string' &&
   typeof (value as { message: unknown }).message === 'string';
 
-export const createOperationFailure = <
-  TReason extends string,
-  TExtra extends Record<string, unknown> = Record<string, unknown>,
->(
-  reason: TReason,
-  message: string,
-  extra?: TExtra,
-): OperationFailure<TReason, TExtra> => ({
-  reason,
-  message,
-  ...(extra ?? ({} as TExtra)),
-});
-
-export const failOperation = <
-  TReason extends string,
-  TExtra extends Record<string, unknown> = Record<string, unknown>,
->(
-  reason: TReason,
-  message: string,
-  extra?: TExtra,
-): Effect.Effect<never, OperationFailure<TReason, TExtra>> =>
-  Effect.fail(createOperationFailure(reason, message, extra));
+export { createOperationFailure, failOperation } from '../operation/failure.js';
 
 export const createPersistenceFailedError = (input: {
   message: string;

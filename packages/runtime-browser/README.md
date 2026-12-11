@@ -1,0 +1,39 @@
+# Ontahí browser runtime
+
+This private workspace package runs immediate Effect Domain Operations and Data Graph reads in
+the browser. It uses Core's operation declarations, Ref materialization, and UnitOfWork.
+The Runtime Protocol transport runs in-process and can be instrumented by Devtools.
+See the [gratitude journal](../../examples/gratitude-journal/) for a working composition.
+
+## Storage placement
+
+Omit `storage` for a volatile Data Graph. To persist Entity rows, pass
+`createLocalStoragePersistence({ namespace: 'my-app' })` as the storage capability.
+The default writes one versioned snapshot at `my-app:application`. Each collection is keyed
+by Entity name. Snapshots contain JSON and the adapter validates rows against their stored fields
+before writing or hydrating them.
+
+Use `createIndexedDbPersistence({ namespace: 'my-app' })` to store the same rows in IndexedDB.
+Application creation awaits hydration and an invocation succeeds only after its save commits.
+IndexedDB keeps one record per Entity in a shared object store and writes all registered Entity
+collections in one read-write transaction. Layout settings below apply to localStorage.
+
+Storage placement can be declared alongside the Entity or chosen at the storage mount:
+
+```ts
+createBrowserApplication({
+  entities: [{ definition: Note, storage: { placement: 'entity' } }, { definition: Tag }],
+  storage: createLocalStoragePersistence({
+    namespace: 'my-app',
+    layout: 'application',
+    entities: { Note: 'application' },
+  }),
+  bind,
+});
+```
+
+The host's per-Entity override wins, followed by the Entity registration and then the storage
+default. An Entity partition uses `my-app:entity:<encoded Entity name>`. A single snapshot needs
+one storage write. Multiple keys do not provide cross-key atomicity or coordination across tabs.
+Changing placement after writing data requires a migration. Relation edge persistence
+and full server Operation capability parity are outside the current adapter.
