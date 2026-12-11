@@ -24,8 +24,11 @@ export const mount = async () => {
     return date;
   };
 
+  let refreshRevision = 0;
   const refresh = async () => {
+    const revision = ++refreshRevision;
     const entry = await read(today());
+    if (revision !== refreshRevision) return;
     entries.replaceChildren(
       ...(entry?.gratitudes ?? []).map(text => {
         const item = document.createElement('li');
@@ -35,6 +38,19 @@ export const mount = async () => {
     );
     empty.hidden = Boolean(entry?.gratitudes.length);
     return entry;
+  };
+
+  let midnightTimer: number | undefined;
+  const scheduleMidnight = () => {
+    globalThis.clearTimeout(midnightTimer);
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    midnightTimer = globalThis.setTimeout(refreshAtDayBoundary, midnight.getTime() - now.getTime());
+  };
+  const refreshAtDayBoundary = () => {
+    scheduleMidnight();
+    if (document.visibilityState === 'visible')
+      void refresh().catch(cause => console.error('No se pudo actualizar el diario.', cause));
   };
 
   form.addEventListener('submit', async event => {
@@ -69,6 +85,10 @@ export const mount = async () => {
   });
 
   await refresh();
+  scheduleMidnight();
+  document.addEventListener('visibilitychange', refreshAtDayBoundary);
+  window.addEventListener('pageshow', refreshAtDayBoundary);
+  window.addEventListener('pagehide', () => globalThis.clearTimeout(midnightTimer));
   document.querySelector<HTMLElement>('#journal')!.hidden = false;
 
   void import('./devtools.js')

@@ -5,6 +5,11 @@ the browser. It uses Core's operation declarations, Ref materialization, and Uni
 The Runtime Protocol transport runs in-process and can be instrumented by Devtools.
 See the [gratitude journal](../../examples/gratitude-journal/) for a working composition.
 
+Browser handlers return an Effect. Wrap generator bodies with `Effect.gen`; the runtime
+rejects bare generator declarations during application binding. Use `application.read` for
+settled state. Live `application.observe` streams can see an in-flight change and receive the
+restored snapshot if the invocation rolls back.
+
 ## Storage placement
 
 Omit `storage` for a volatile Data Graph. To persist Entity rows, pass

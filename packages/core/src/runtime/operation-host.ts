@@ -8,6 +8,7 @@ export {
   lowerEntityReferenceRecord,
 } from '../computation/entity-reference/lowering.js';
 export { resolveGraphReadRequest } from './protocol/read/protocol.js';
+export { notifyInMemoryGraphRestored } from './storage/in-memory/observation.js';
 export type { EntityRefInputResolutionScope } from '../computation/entity-reference/input-normalization.js';
 export type { EntityRefInputResolver } from '../model/entity/ref/input.js';
 import type { defineDomainOperationImplementation } from './operation/definition.js';

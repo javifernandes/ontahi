@@ -8,12 +8,73 @@ import {
   relationshipSet,
 } from '@ontahi/core';
 import { defineDomainOperationImplementation } from '@ontahi/core/runtime/operation-host';
-import { Effect } from 'effect';
+import { Deferred, Effect, Fiber, Stream } from 'effect';
 import { expect, it } from 'vitest';
 
 import { createLocalStoragePersistence } from '../storage/local-storage.js';
 
 import { createBrowserApplication, createBrowserOperationClient } from './application.js';
+
+it('rejects bare generator handlers during browser application binding', async () => {
+  const Item = entity('GeneratorItem', { id: field.id() });
+  await expect(
+    createBrowserApplication({
+      entities: [{ definition: Item }],
+      bind: () => ({
+        GeneratorItem: {
+          inspect: defineDomainOperationImplementation({
+            *run() {
+              yield* Effect.succeed('value');
+              return { value: 'inspected' };
+            },
+          }),
+        },
+      }),
+    }),
+  ).rejects.toThrow('Browser operation GeneratorItem.inspect must return an Effect');
+});
+
+it('publishes the restored snapshot to active graph observers on rollback', async () => {
+  const Item = entity('ObservedItem', { id: field.id() });
+  const initial = Effect.runSync(Deferred.make<void>());
+  const tentative = Effect.runSync(Deferred.make<void>());
+  const app = await createBrowserApplication({
+    entities: [{ definition: Item }],
+    bind: ({ graph }) => ({
+      ObservedItem: {
+        createThenFail: defineDomainOperationImplementation({
+          run: () =>
+            graph
+              .runEntityMutationCommand(mutateEntity(Item).create({ id: 'one' }))
+              .pipe(
+                Effect.zipRight(Deferred.await(tentative)),
+                Effect.zipRight(Effect.fail(new Error('Transaction rejected'))),
+              ),
+        }),
+      },
+    }),
+  });
+  const updates = Effect.runFork(
+    app.observe(query(Item), undefined).pipe(
+      Stream.tap(rows => Deferred.succeed(rows.length === 0 ? initial : tentative, undefined)),
+      Stream.take(3),
+      Stream.runCollect,
+    ),
+  );
+  try {
+    await Effect.runPromise(Deferred.await(initial));
+    await expect(
+      createBrowserOperationClient(app.transport)('ObservedItem.createThenFail', {}),
+    ).rejects.toThrow('Transaction rejected');
+    expect(Array.from(await Effect.runPromise(Fiber.join(updates)))).toEqual([
+      [],
+      [{ id: 'one' }],
+      [],
+    ]);
+  } finally {
+    await Effect.runPromise(Fiber.interrupt(updates));
+  }
+});
 
 it('resolves existing participants by default and hydrates the next application instance', async () => {
   const Counter = entity('Counter', { id: field.id(), count: field.number() });

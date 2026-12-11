@@ -4,10 +4,32 @@ import {
   type EntityRefInputResolver,
   type ImmediateOperation,
 } from '@ontahi/core/runtime/operation-host';
-import { Effect } from 'effect';
+import { Effect, Utils } from 'effect';
 
 import { browserUnitOfWork } from './unit-of-work.js';
 const resolverKeys = new WeakMap<EntityRefInputResolver, symbol>();
+
+export const assertBrowserOperation = (operation: ImmediateOperation, id = '(nested)'): void => {
+  if (Utils.isGeneratorFunction(operation.run))
+    throw new Error(
+      `Browser operation ${id} must return an Effect. Wrap the generator in Effect.gen.`,
+    );
+  if (
+    operation.durable ||
+    operation.execution ||
+    operation.requires ||
+    operation.concerns ||
+    ('conditions' in operation && operation.conditions) ||
+    operation.contracts ||
+    operation.cache ||
+    operation.effects ||
+    operation.onSuccess ||
+    operation.output ||
+    operation.implementations
+  ) {
+    throw new Error('The browser pilot supports immediate Effect operations');
+  }
+};
 
 export const runBrowserDomainOperation = (
   operation: ImmediateOperation,
@@ -15,21 +37,7 @@ export const runBrowserDomainOperation = (
   defaultResolver: Parameters<typeof materializeExistingOperationRefs>[2],
 ) =>
   Effect.gen(function* () {
-    if (
-      operation.durable ||
-      operation.execution ||
-      operation.requires ||
-      operation.concerns ||
-      ('conditions' in operation && operation.conditions) ||
-      operation.contracts ||
-      operation.cache ||
-      operation.effects ||
-      operation.onSuccess ||
-      operation.output ||
-      operation.implementations
-    ) {
-      return yield* Effect.die(new Error('The browser pilot supports immediate Effect operations'));
-    }
+    assertBrowserOperation(operation);
     const parsed = operation.input.safeParse(input);
     if (!parsed.success) {
       return yield* Effect.fail({ reason: 'invalid_input', message: 'Invalid operation input' });

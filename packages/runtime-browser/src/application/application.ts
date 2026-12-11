@@ -7,6 +7,7 @@ import {
 } from '@ontahi/core';
 import { runBrowserEffect } from '@ontahi/core/runtime/browser';
 import {
+  notifyInMemoryGraphRestored,
   resolveGraphReadRequest,
   type EntityRefInputResolver,
   type ImmediateOperation,
@@ -20,7 +21,10 @@ import { isJsonValue } from '@ontahi/core/value/json';
 import { hasOwn } from '@ontahi/core/value/object';
 import { Effect } from 'effect';
 
-import { runBrowserDomainOperation } from '../execution/domain-operation.js';
+import {
+  assertBrowserOperation,
+  runBrowserDomainOperation,
+} from '../execution/domain-operation.js';
 import { withUnitOfWork } from '../execution/unit-of-work.js';
 import type { BrowserEntityRegistration, BrowserPersistence } from '../storage/contracts.js';
 
@@ -47,6 +51,7 @@ type BrowserApplication = {
     params: TParams,
   ) => Promise<TResult | null>;
   readonly transport: RuntimeTransport;
+  readonly observe: InMemoryDataGraphRuntime['observe'];
 };
 
 export const createBrowserApplication = async ({
@@ -93,6 +98,7 @@ export const createBrowserApplication = async ({
     domain: Object.fromEntries(
       Object.entries(bindings[definition.name] ?? {}).map(([name, operation]) => {
         const id = `${definition.name}.${name}`;
+        assertBrowserOperation(operation, id);
         operations.set(id, operation);
         return [name, { name, id, entityName: definition.name, input: operation.input }];
       }),
@@ -130,6 +136,7 @@ export const createBrowserApplication = async ({
               storageGraph.relationships.length,
               ...priorRelationships,
             );
+            notifyInMemoryGraphRestored(dataset);
             const message = (error as { message?: unknown } | null)?.message;
             return {
               kind: 'invocation-result',
@@ -181,6 +188,7 @@ export const createBrowserApplication = async ({
   return {
     model,
     transport,
+    observe: (read, params) => graph.observe(read, params),
     read: async (read, params) => {
       await pending;
       return runBrowserEffect(graph.get(read, params));

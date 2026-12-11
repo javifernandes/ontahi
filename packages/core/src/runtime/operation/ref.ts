@@ -10,15 +10,17 @@ import type {
   AnyEntityDefinition,
   GraphSchemaFields,
   GraphSchemaLike,
+  InferGraphSchemaValue,
   ReferenceFieldDefinition,
 } from '../../data-graph/definitions.js';
 import { getEntityIdentityLocator } from '../../model/entity/ref/identity.js';
 import type { EntityRefInputResolver } from '../../model/entity/ref/input.js';
-import { isEntityRef, type EntityRef } from '../../model/entity/ref/model.js';
+import { isEntityRef, type EntityRef, type SchemaEntityRef } from '../../model/entity/ref/model.js';
 import { getGraphSchemaReferenceResolver } from '../../model/entity/ref/schema-reference.js';
 import { variantReferenceInputError } from '../../model/entity/ref/variant-input.js';
 import { isJsonValue, stringifyCanonicalJson } from '../../value/json.js';
 import { isPlainObject } from '../../value/object.js';
+import type { HydratedOperationInput } from '../server/domain-operations.js';
 
 import { failOperation } from './failure.js';
 
@@ -191,8 +193,19 @@ const resolveExistingParticipant = (
     return projected;
   });
 
-export const materializeExistingOperationRefs = <TInput extends object>(
-  schema: GraphSchemaLike,
+type MaterializedField<T> =
+  T extends SchemaEntityRef<any, any, any, any, 'existing'>
+    ? HydratedOperationInput<{ field: T }>['field']
+    : T;
+
+type MaterializedInput<T> = T extends object ? { [K in keyof T]: MaterializedField<T[K]> } : T;
+
+/** Materializes direct existing Refs in an already parsed operation input. */
+export const materializeExistingOperationRefs = <
+  TSchema extends GraphSchemaLike,
+  TInput extends object,
+>(
+  schema: TSchema,
   input: TInput,
   defaultResolver: DefaultOperationRefResolver,
   resolutionScope?: EntityRefInputResolutionScope,
@@ -211,7 +224,7 @@ export const materializeExistingOperationRefs = <TInput extends object>(
       (definition.kind !== 'schema.object' && definition.kind !== 'value') ||
       !definition.fields
     ) {
-      return hydrated;
+      return hydrated as MaterializedInput<InferGraphSchemaValue<TSchema>>;
     }
 
     let materialized: Record<string, unknown> | undefined;
@@ -232,7 +245,10 @@ export const materializeExistingOperationRefs = <TInput extends object>(
       const hydratedRef = (hydrated as Record<string, unknown>)[path] as {
         resolve?: () => unknown;
       };
-      if (!isEntityRef(portableRef) || typeof hydratedRef?.resolve !== 'function') continue;
+      if (!isEntityRef(portableRef) || typeof hydratedRef?.resolve !== 'function')
+        return yield* failOperation('invalid_input', `Expected a Ref at ${path}.`, {
+          inputPath: path,
+        });
 
       const participant = yield* resolveExistingParticipant(
         reference,
@@ -244,5 +260,5 @@ export const materializeExistingOperationRefs = <TInput extends object>(
       materialized[path] = participant;
     }
 
-    return materialized ?? hydrated;
+    return (materialized ?? hydrated) as MaterializedInput<InferGraphSchemaValue<TSchema>>;
   });
