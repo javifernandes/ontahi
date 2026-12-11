@@ -1,6 +1,5 @@
-import { Effect, FiberRef } from 'effect';
-
 import { resolveUnitOfWork, type UnitOfWork } from '@ontahi/core/runtime/operation-host';
+import { Effect, FiberRef } from 'effect';
 
 const currentUnitOfWork = FiberRef.unsafeMake<UnitOfWork | undefined>(undefined);
 
@@ -10,5 +9,5 @@ export const browserUnitOfWork = FiberRef.get(currentUnitOfWork).pipe(
   ),
 );
 
-export const withBrowserUnitOfWork = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const withUnitOfWork = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.suspend(() => Effect.locally(effect, currentUnitOfWork, resolveUnitOfWork(new Map())));

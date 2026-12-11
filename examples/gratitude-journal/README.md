@@ -10,6 +10,5 @@ pnpm --filter @ontahi/example-gratitude-journal dev
 ```
 
 Open the URL printed by Vite. The example also works at `/examples/gratitude-journal/` when Vite
-serves the repository root, on the original fixture's origin. On that origin the example seeds
-its first IndexedDB save from the previous localStorage adapter when present. The old keys are
-available as a fallback until the first successful IndexedDB save.
+serves the repository root. Select the storage adapter in `src/local-runtime.ts`. Each adapter
+opens its own storage and starts empty if it has no saved entries.

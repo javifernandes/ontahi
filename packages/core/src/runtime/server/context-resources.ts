@@ -1,1 +1,1 @@
-export * from '../context-resources.js';
+export * from '../common/context-resources.js';

@@ -10,9 +10,9 @@ export const createOperationFailure = <
   message: string,
   extra?: TExtra,
 ): OperationFailure<TReason, TExtra> => ({
+  ...(extra ?? ({} as TExtra)),
   reason,
   message,
-  ...(extra ?? ({} as TExtra)),
 });
 
 export const failOperation = <

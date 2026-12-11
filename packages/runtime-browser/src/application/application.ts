@@ -1,5 +1,11 @@
-import { Effect } from 'effect';
-import { createInMemoryDataGraphRuntime, query, type AnyEntityDefinition } from '@ontahi/core';
+import {
+  createInMemoryDataGraphStorage,
+  query,
+  type AnyEntityDefinition,
+  type InMemoryDataGraphRuntime,
+  type QueryOrView,
+} from '@ontahi/core';
+import { runBrowserEffect } from '@ontahi/core/runtime/browser';
 import {
   resolveGraphReadRequest,
   type EntityRefInputResolver,
@@ -10,14 +16,15 @@ import {
   createRuntimeProtocolExchange,
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
-import { runBrowserEffect } from '@ontahi/core/runtime/browser';
+import { isJsonValue } from '@ontahi/core/value/json';
 import { hasOwn } from '@ontahi/core/value/object';
+import { Effect } from 'effect';
 
-import { runBrowserDomainOperation } from './domain-operation.js';
-import type { BrowserEntityRegistration, BrowserPersistence } from './local-storage.js';
-import { withBrowserUnitOfWork } from './unit-of-work.js';
+import { runBrowserDomainOperation } from '../execution/domain-operation.js';
+import { withUnitOfWork } from '../execution/unit-of-work.js';
+import type { BrowserEntityRegistration, BrowserPersistence } from '../storage/contracts.js';
 
-type Graph = ReturnType<typeof createInMemoryDataGraphRuntime>;
+type Graph = Omit<InMemoryDataGraphRuntime, 'observe' | 'transaction'>;
 type OperationBindings = Readonly<Record<string, Readonly<Record<string, ImmediateOperation>>>>;
 type RunNested = (operation: ImmediateOperation, input: object) => Effect.Effect<unknown, unknown>;
 type BrowserApplication = {
@@ -35,7 +42,10 @@ type BrowserApplication = {
       >
     >;
   }[];
-  readonly graph: Graph;
+  readonly read: <TParams, TResult>(
+    read: QueryOrView<TParams, TResult>,
+    params: TParams,
+  ) => Promise<TResult | null>;
   readonly transport: RuntimeTransport;
 };
 
@@ -52,7 +62,8 @@ export const createBrowserApplication = async ({
   if (new Set(definitions.map(entity => entity.name)).size !== definitions.length)
     throw new Error('Browser application entity names must be unique');
   const dataset = (await storage?.load(entities)) ?? Object.create(null);
-  const graph = createInMemoryDataGraphRuntime({ dataset, entities: definitions });
+  const storageGraph = createInMemoryDataGraphStorage({ dataset, entities: definitions });
+  const graph = storageGraph.createRuntime();
   const resolvers = new WeakMap<AnyEntityDefinition, EntityRefInputResolver>();
   const resolveRef = (entity: AnyEntityDefinition): EntityRefInputResolver => {
     const existing = resolvers.get(entity);
@@ -99,15 +110,26 @@ export const createBrowserApplication = async ({
           };
         const execute = async () => {
           const before = structuredClone(dataset);
+          const priorRelationships = structuredClone(storageGraph.relationships);
           try {
             const value = await runBrowserEffect(
-              withBrowserUnitOfWork(runNested(operation, (request.input ?? {}) as object)),
+              withUnitOfWork(runNested(operation, (request.input ?? {}) as object)),
             );
+            if (value !== undefined && !isJsonValue(value))
+              throw new Error('Operation output must be JSON-safe');
             await storage?.save(entities, dataset);
-            return { kind: 'invocation-result', result: { ok: true, value } };
+            return {
+              kind: 'invocation-result',
+              result: { ok: true, ...(value === undefined ? {} : { value }) },
+            };
           } catch (error) {
             for (const key of Object.keys(dataset)) delete dataset[key];
             Object.assign(dataset, before);
+            storageGraph.relationships.splice(
+              0,
+              storageGraph.relationships.length,
+              ...priorRelationships,
+            );
             const message = (error as { message?: unknown } | null)?.message;
             return {
               kind: 'invocation-result',
@@ -156,7 +178,14 @@ export const createBrowserApplication = async ({
     descriptor: { kind: 'in-process' },
     request: (request, options) => dispatch(request, undefined, options),
   };
-  return { model, graph, transport };
+  return {
+    model,
+    transport,
+    read: async (read, params) => {
+      await pending;
+      return runBrowserEffect(graph.get(read, params));
+    },
+  };
 };
 
 export const createBrowserOperationClient = (transport: RuntimeTransport) => {

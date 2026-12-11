@@ -1,11 +1,11 @@
-import { Effect } from 'effect';
-
 import {
   materializeExistingOperationRefs,
   type EntityRefInputResolutionScope,
   type EntityRefInputResolver,
   type ImmediateOperation,
 } from '@ontahi/core/runtime/operation-host';
+import { Effect } from 'effect';
+
 import { browserUnitOfWork } from './unit-of-work.js';
 const resolverKeys = new WeakMap<EntityRefInputResolver, symbol>();
 
@@ -24,6 +24,8 @@ export const runBrowserDomainOperation = (
       operation.contracts ||
       operation.cache ||
       operation.effects ||
+      operation.onSuccess ||
+      operation.output ||
       operation.implementations
     ) {
       return yield* Effect.die(new Error('The browser pilot supports immediate Effect operations'));

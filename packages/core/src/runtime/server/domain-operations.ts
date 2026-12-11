@@ -41,6 +41,7 @@ import {
 } from '../data/runtime-bound-api.js';
 import type { DataGraphExecutionRuntime } from '../data/runtime.js';
 import { anonymousExecutionIdentity, executionIdentityCacheKey } from '../identity.js';
+import { defineDomainOperationImplementation as definePortableOperation } from '../operation/definition.js';
 import {
   resolveDomainOperations,
   type DurableOperationDeclarationMetadata as PortableDurableOperationDeclarationMetadata,
@@ -61,7 +62,6 @@ import {
   toContextRecord,
 } from './context.js';
 import { getRequiredDataGraphRuntime } from './data-graph.js';
-import { defineDomainOperationImplementation as definePortableOperation } from './domain-operation-definition.js';
 import { layer } from './dsl.js';
 import type { EffectSuccessPayload } from './effect-intents/types.js';
 import { executeEffectIntents, normalizeEffectSuccess } from './intents.js';

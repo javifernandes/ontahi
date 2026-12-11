@@ -1,19 +1,30 @@
-import { graphSchema, type GraphSchemaFields } from '../../data-graph/definitions.js';
+import type { Effect } from 'effect';
+
+import {
+  graphSchema,
+  type GraphSchemaFields,
+  type GraphSchemaLike,
+  type InferGraphSchemaValue,
+} from '../../data-graph/definitions.js';
 import { attachOperationInputSchema } from '../../data-graph/operation-input.js';
 import { hasOwn } from '../../value/object.js';
-import {
-  assertSupportedExistingOperationRefs,
-  hasExistingOperationRefs,
-} from '../operation/ref.js';
 import type { DomainOperationMetadata } from '../query/graph-api.js';
-
 import type {
   DomainOperationDeclaration,
   DomainOperationRun,
+  HydratedOperationInput,
   OperationSchema,
-} from './domain-operations.js';
+} from '../server/domain-operations.js';
+
+import { assertSupportedExistingOperationRefs, hasExistingOperationRefs } from './ref.js';
 
 const EmptyInputSchema = graphSchema.object({});
+
+/** Author an immediate Effect operation with the handler input inferred from its schema. */
+export const defineOperation = <TSchema extends GraphSchemaLike, A, E>(operation: {
+  input: TSchema;
+  run: (input: HydratedOperationInput<InferGraphSchemaValue<TSchema>>) => Effect.Effect<A, E>;
+}) => defineDomainOperationImplementation(operation);
 
 export const defineDomainOperationImplementation = (
   operation: Omit<DomainOperationDeclaration<any, any, any, any>, 'kind' | 'run' | 'input'> & {

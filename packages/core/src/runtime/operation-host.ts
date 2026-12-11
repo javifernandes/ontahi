@@ -1,10 +1,14 @@
-export { resolveUnitOfWork, type UnitOfWork } from './unit-of-work.js';
-export { defineDomainOperationImplementation } from './server/domain-operation-definition.js';
+export { resolveUnitOfWork, type UnitOfWork } from './common/unit-of-work.js';
+export { defineDomainOperationImplementation, defineOperation } from './operation/definition.js';
 export { materializeExistingOperationRefs } from './operation/ref.js';
 export { failOperation } from './operation/failure.js';
 export { safeParseUnknownGraphSchema } from '../computation/schema/zod.js';
+export {
+  liftEntityReferenceRecord,
+  lowerEntityReferenceRecord,
+} from '../computation/entity-reference/lowering.js';
 export { resolveGraphReadRequest } from './protocol/read/protocol.js';
 export type { EntityRefInputResolutionScope } from '../computation/entity-reference/input-normalization.js';
 export type { EntityRefInputResolver } from '../model/entity/ref/input.js';
-import type { defineDomainOperationImplementation } from './server/domain-operation-definition.js';
+import type { defineDomainOperationImplementation } from './operation/definition.js';
 export type ImmediateOperation = ReturnType<typeof defineDomainOperationImplementation>;

@@ -1,9 +1,6 @@
 import { Effect, Exit, Fiber, Runtime } from 'effect';
 
 import type { SelectionAst } from '../../data-graph/selection-ast.js';
-import type { CommittedMutationSet } from '../mutation/impact.js';
-import { toGraphCommandRequest, type GraphCommandRequest } from '../protocol/command/protocol.js';
-import type { AppliedMutationOutcome } from '../reaction/mutation.js';
 import {
   appendMutation,
   mutationJournalFor,
@@ -12,7 +9,10 @@ import {
   commitMutationSetToUnitOfWork,
   type MutationJournalBudget,
   type UnitOfWork,
-} from '../unit-of-work.js';
+} from '../common/unit-of-work.js';
+import type { CommittedMutationSet } from '../mutation/impact.js';
+import { toGraphCommandRequest, type GraphCommandRequest } from '../protocol/command/protocol.js';
+import type { AppliedMutationOutcome } from '../reaction/mutation.js';
 
 import { getConfiguredRuntimeTelemetry, getServerRuntimeConfig } from './config.js';
 import type { OperationRuntimeContext } from './context-types.js';
@@ -29,7 +29,7 @@ export {
   type UnitOfWorkMutationJournalApi,
   type UnitOfWorkRefResolutionApi,
   type UnitOfWorkRefResolutionOptions,
-} from '../unit-of-work.js';
+} from '../common/unit-of-work.js';
 
 export const COMMITTED_MUTATION_DELIVERY_RESOURCE_KEY = 'unitOfWork.committedMutationDelivery';
 
@@ -68,15 +68,7 @@ export type ChildUnitOfWorkOptions = {
 
 const resolveMutationJournalBudget = (): MutationJournalBudget => {
   const configured = getServerRuntimeConfig().mutationJournal;
-  const maxEntries = configured.maxEntries ?? 64;
-  const maxBytes = configured.maxBytes ?? 64 * 1024;
-  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
-    throw new TypeError('Mutation journal maxEntries must be a positive integer.');
-  }
-  if (!Number.isInteger(maxBytes) || maxBytes < 128) {
-    throw new TypeError('Mutation journal maxBytes must be an integer of at least 128.');
-  }
-  return { maxEntries, maxBytes };
+  return { maxEntries: configured.maxEntries ?? 64, maxBytes: configured.maxBytes ?? 64 * 1024 };
 };
 
 export const getCurrentUnitOfWork = (): UnitOfWork | undefined => {

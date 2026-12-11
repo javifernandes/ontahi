@@ -1,18 +1,18 @@
-import type { SelectionAst } from '../data-graph/selection-ast.js';
-import { normalizeEntityRef, type AnyEntityRef } from '../model/entity/ref/model.js';
-import { cloneJson } from '../value/json.js';
+import type { SelectionAst } from '../../data-graph/selection-ast.js';
+import { normalizeEntityRef, type AnyEntityRef } from '../../model/entity/ref/model.js';
+import { cloneJson } from '../../value/json.js';
+import type {
+  CommittedMutation,
+  CommittedMutationProvenance,
+  CommittedMutationSet,
+} from '../mutation/impact.js';
+import { toGraphCommandRequest, type GraphCommandRequest } from '../protocol/command/protocol.js';
 
 import {
   createContextResourceApi,
   type ServerContextResourceApi,
   type ServerRuntimeResourceMap,
 } from './context-resources.js';
-import type {
-  CommittedMutation,
-  CommittedMutationProvenance,
-  CommittedMutationSet,
-} from './mutation/impact.js';
-import { toGraphCommandRequest, type GraphCommandRequest } from './protocol/command/protocol.js';
 
 export type UnitOfWork = {
   readonly resources: ServerContextResourceApi;
@@ -189,11 +189,16 @@ export const resolveUnitOfWork = (
   const existing = unitOfWorkByResources.get(resources);
   if (existing) return existing;
 
+  const budget = getBudget();
+  if (!Number.isInteger(budget.maxEntries) || budget.maxEntries < 1)
+    throw new TypeError('Mutation journal maxEntries must be a positive integer.');
+  if (!Number.isInteger(budget.maxBytes) || budget.maxBytes < 128)
+    throw new TypeError('Mutation journal maxBytes must be an integer of at least 128.');
   const journal: UnitOfWorkMutationJournal = {
     mutations: [],
     precision: 'exact',
     sealed: false,
-    budget: getBudget(),
+    budget,
   };
   const created: UnitOfWork = {
     resources: createContextResourceApi(resources),

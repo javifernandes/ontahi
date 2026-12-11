@@ -17,6 +17,7 @@ import type { EntityRefInputResolver } from '../../model/entity/ref/input.js';
 import { isEntityRef, type EntityRef } from '../../model/entity/ref/model.js';
 import { getGraphSchemaReferenceResolver } from '../../model/entity/ref/schema-reference.js';
 import { variantReferenceInputError } from '../../model/entity/ref/variant-input.js';
+import { isJsonValue, stringifyCanonicalJson } from '../../value/json.js';
 import { isPlainObject } from '../../value/object.js';
 
 import { failOperation } from './failure.js';
@@ -37,12 +38,18 @@ const unwrapTopLevelRef = (schema: GraphSchemaLike): ReferenceFieldDefinition | 
     : undefined;
 };
 
-const hasExistingReference = (schema: GraphSchemaLike): boolean => {
+const hasExistingReference = (
+  schema: GraphSchemaLike,
+  seen = new Set<GraphSchemaLike>(),
+): boolean => {
+  if (seen.has(schema)) return false;
+  seen.add(schema);
   const definition = schema as GraphSchemaLike & {
     fields?: GraphSchemaFields;
     item?: GraphSchemaLike;
     options?: readonly GraphSchemaLike[];
     value?: GraphSchemaLike;
+    resolve?: () => GraphSchemaLike;
   };
   if (
     definition.kind === 'field' &&
@@ -50,16 +57,16 @@ const hasExistingReference = (schema: GraphSchemaLike): boolean => {
   ) {
     return true;
   }
-  if (definition.fields) {
-    return Object.values(definition.fields).some(hasExistingReference);
-  }
-  if (definition.item && hasExistingReference(definition.item)) {
-    return true;
-  }
-  if (definition.value && hasExistingReference(definition.value)) {
-    return true;
-  }
-  return definition.options?.some(hasExistingReference) ?? false;
+  const containsRef = (child: GraphSchemaLike) => hasExistingReference(child, seen);
+  return (
+    (definition.kind === 'schema.lazy' && definition.resolve
+      ? containsRef(definition.resolve())
+      : false) ||
+    Object.values(definition.fields ?? {}).some(containsRef) ||
+    (definition.item ? containsRef(definition.item) : false) ||
+    (definition.value ? containsRef(definition.value) : false) ||
+    (definition.options?.some(containsRef) ?? false)
+  );
 };
 
 export const hasExistingOperationRefs = (schema: GraphSchemaLike): boolean =>
@@ -92,7 +99,7 @@ export const hydrateSchemaNativeOperationRefs = <TInput extends object>(
   input: TInput,
   defaultResolver: DefaultOperationRefResolver,
   resolutionScope?: EntityRefInputResolutionScope,
-  decorateRef: (ref: EntityRef) => EntityRef = ref => ref,
+  decorateRef?: (ref: EntityRef) => void,
 ): TInput => {
   const definition = schema as GraphSchemaLike & {
     fields?: GraphSchemaFields;
@@ -108,13 +115,13 @@ export const hydrateSchemaNativeOperationRefs = <TInput extends object>(
     if (!reference || !isEntityRef(value) || value.entityName !== reference.target.name) continue;
 
     hydrated ??= { ...(input as Record<string, unknown>) };
-    hydrated[path] = decorateRef(
-      bindEntityRefInputResolver(
-        value,
-        getGraphSchemaReferenceResolver(reference) ?? defaultResolver(reference.target),
-        resolutionScope,
-      ),
+    const bound = bindEntityRefInputResolver(
+      value,
+      getGraphSchemaReferenceResolver(reference) ?? defaultResolver(reference.target),
+      resolutionScope,
     );
+    decorateRef?.(bound);
+    hydrated[path] = bound;
   }
 
   return (hydrated ?? input) as TInput;
@@ -132,7 +139,15 @@ const matchesVariantParticipant = (
   return (
     participant[variant.discriminator.fieldName] === variant.discriminator.value &&
     !!fields?.length &&
-    fields.every(field => participant[field] === portableRef.locator[field])
+    fields.every(field => {
+      const actual = participant[field];
+      const expected = portableRef.locator[field];
+      return (
+        isJsonValue(actual) &&
+        isJsonValue(expected) &&
+        stringifyCanonicalJson(actual) === stringifyCanonicalJson(expected)
+      );
+    })
   );
 };
 
@@ -181,7 +196,7 @@ export const materializeExistingOperationRefs = <TInput extends object>(
   input: TInput,
   defaultResolver: DefaultOperationRefResolver,
   resolutionScope?: EntityRefInputResolutionScope,
-  decorateRef: (ref: EntityRef) => EntityRef = ref => ref,
+  decorateRef?: (ref: EntityRef) => void,
 ) =>
   Effect.gen(function* () {
     const hydrated = hydrateSchemaNativeOperationRefs(
@@ -229,5 +244,5 @@ export const materializeExistingOperationRefs = <TInput extends object>(
       materialized[path] = participant;
     }
 
-    return (materialized ?? hydrated) as TInput;
+    return materialized ?? hydrated;
   });

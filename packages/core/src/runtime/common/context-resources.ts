@@ -7,10 +7,8 @@ export const getOrCreateContextResource = <TValue>(
   key: string,
   factory: () => Promise<TValue> | TValue,
 ): Promise<TValue> => {
-  const cached = resources.get(key);
-
-  if (cached) {
-    return cached as Promise<TValue>;
+  if (resources.has(key)) {
+    return Promise.resolve(resources.get(key) as TValue | Promise<TValue>);
   }
 
   const created = Promise.resolve().then(factory);
@@ -35,8 +33,10 @@ export const createContextResourceApi = (resources: ServerRuntimeResourceMap) =>
       run: (input: TInput) => Promise<TOutput> | TOutput;
     }) =>
     (input: TInput): Promise<TOutput> =>
-      getOrCreateContextResource(resources, `${options.namespace}:${options.key(input)}`, () =>
-        options.run(input),
+      getOrCreateContextResource(
+        resources,
+        JSON.stringify([options.namespace, options.key(input)]),
+        () => options.run(input),
       ),
 });
 

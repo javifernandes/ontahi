@@ -1,28 +1,18 @@
 import { type AnyEntityDefinition, type InMemoryDataset } from '@ontahi/core';
 import { hasOwn } from '@ontahi/core/value/object';
-import { isRecord, validateRows } from './storage-schema.js';
 
-export type StoragePlacement = 'application' | 'entity';
-
-export type BrowserEntityRegistration = {
-  readonly definition: AnyEntityDefinition;
-  readonly storage?: { readonly placement: StoragePlacement };
-};
-
-export type BrowserPersistence = {
-  load(entities: readonly BrowserEntityRegistration[]): InMemoryDataset | Promise<InMemoryDataset>;
-  save(
-    entities: readonly BrowserEntityRegistration[],
-    dataset: InMemoryDataset,
-  ): void | Promise<void>;
-};
+import type {
+  BrowserEntityRegistration,
+  BrowserPersistence,
+  StoragePlacement,
+} from './contracts.js';
+import { isRecord, validateRows } from './schema.js';
 
 type LocalStorageOptions = {
   readonly namespace: string;
   readonly layout?: StoragePlacement;
   readonly entities?: Readonly<Record<string, StoragePlacement>>;
   readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-  readonly initialData?: InMemoryDataset;
 };
 
 export const createLocalStoragePersistence = ({
@@ -30,7 +20,6 @@ export const createLocalStoragePersistence = ({
   layout = 'application',
   entities: overrides = {},
   storage = globalThis.localStorage,
-  initialData = {},
 }: LocalStorageOptions): BrowserPersistence => {
   if (!namespace.trim()) throw new Error('A localStorage namespace is required');
   const groups = (entities: readonly BrowserEntityRegistration[]) => {
@@ -55,8 +44,7 @@ export const createLocalStoragePersistence = ({
       const dataset: InMemoryDataset = Object.create(null);
       for (const [key, definitions] of groups(entities)) {
         const raw = storage.getItem(key);
-        const envelope: unknown =
-          raw === null ? { version: 1, entities: initialData } : JSON.parse(raw);
+        const envelope: unknown = raw === null ? { version: 1, entities: {} } : JSON.parse(raw);
         if (!isRecord(envelope) || envelope.version !== 1 || !isRecord(envelope.entities))
           throw new Error(`Invalid localStorage snapshot at ${key}`);
         for (const definition of definitions) {

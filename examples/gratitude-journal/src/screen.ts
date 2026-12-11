@@ -1,16 +1,10 @@
-import { runBrowserEffect } from '@ontahi/runtime-browser';
+import { createEntityRef } from '@ontahi/core';
+
+import { JournalEntry } from './entities/journal-entry.js';
 import { createLocalJournalRuntime } from './local-runtime.js';
 
 export const mount = async () => {
-  const now = new Date();
-  const date = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, '0'),
-    String(now.getDate()).padStart(2, '0'),
-  ].join('-');
-
-  const { read, ref, execute, transport, diagnostics, consoleEntities } =
-    await createLocalJournalRuntime(date);
+  const { read, execute, transport, consoleEntities } = await createLocalJournalRuntime();
   const form = document.querySelector<HTMLFormElement>('#form')!;
   const input = document.querySelector<HTMLTextAreaElement>('#gratitude')!;
   const button = form.querySelector('button')!;
@@ -18,11 +12,20 @@ export const mount = async () => {
   const entries = document.querySelector<HTMLOListElement>('#entries')!;
   const empty = document.querySelector<HTMLElement>('#empty')!;
   const error = document.querySelector<HTMLElement>('#error')!;
-  dateLabel.dateTime = date;
-  dateLabel.textContent = new Intl.DateTimeFormat('es-AR', { dateStyle: 'full' }).format(now);
+  const today = () => {
+    const now = new Date();
+    const date = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+    ].join('-');
+    dateLabel.dateTime = date;
+    dateLabel.textContent = new Intl.DateTimeFormat('es-AR', { dateStyle: 'full' }).format(now);
+    return date;
+  };
 
   const refresh = async () => {
-    const entry = await runBrowserEffect(read());
+    const entry = await read(today());
     entries.replaceChildren(
       ...(entry?.gratitudes ?? []).map(text => {
         const item = document.createElement('li');
@@ -42,9 +45,14 @@ export const mount = async () => {
     error.hidden = true;
     const text = input.value;
     try {
-      const entry = await runBrowserEffect(read());
-      if (entry) await execute('JournalEntry.appendGratitude', { entry: ref, text });
-      else await execute('JournalEntry.writeEntry', { text });
+      const date = today();
+      const entry = await read(date);
+      if (entry)
+        await execute('JournalEntry.appendGratitude', {
+          entry: createEntityRef(JournalEntry, { id: date }),
+          text,
+        });
+      else await execute('JournalEntry.writeEntry', { date, text });
       input.value = '';
       await refresh();
     } catch (cause) {
@@ -64,8 +72,6 @@ export const mount = async () => {
   document.querySelector<HTMLElement>('#journal')!.hidden = false;
 
   void import('./devtools.js')
-    .then(({ mountDevtools }) =>
-      mountDevtools({ transport, diagnostics, entities: consoleEntities, refresh }),
-    )
+    .then(({ mountDevtools }) => mountDevtools({ transport, entities: consoleEntities, refresh }))
     .catch(error => console.error('No se pudo abrir Ontahí Devtools.', error));
 };

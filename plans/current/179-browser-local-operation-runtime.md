@@ -145,9 +145,15 @@ browser Effect entry remains available for existing React consumers.
 
 The localStorage adapter defaults to a versioned snapshot per application. Runtime per-Entity
 overrides take precedence over Entity registration metadata and the adapter layout default.
-The application owns migration from the original diary fixture snapshot.
 
 The second persistence adapter uses IndexedDB. The journal switches by selecting the adapter
 and retains its Entity schema and Operation declarations. Browser application initialization
 awaits hydration and successful invocation responses await transaction completion.
-The journal uses prior localStorage data as its initial IndexedDB dataset.
+Each adapter loads its own data.
+
+The shared execution audit moved context resources and UnitOfWork into Core's runtime/common,
+and portable Operation declaration and Ref handling into runtime/operation. Node retains its
+AsyncLocalStorage runners, ingress, worker integration, and server View decoration.
+The server tree still contains mixed modules such as domain-operations and operation execution.
+Review those capabilities individually in follow-up work, preserving the host-specific integrations
+while extracting behavior exercised on both hosts.

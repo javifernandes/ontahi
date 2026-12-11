@@ -1,0 +1,136 @@
+import {
+  createEntityRef,
+  entity,
+  field,
+  graphSchema,
+  mutateEntity,
+  query,
+  relationshipSet,
+} from '@ontahi/core';
+import { defineDomainOperationImplementation } from '@ontahi/core/runtime/operation-host';
+import { Effect } from 'effect';
+import { expect, it } from 'vitest';
+
+import { createLocalStoragePersistence } from '../storage/local-storage.js';
+
+import { createBrowserApplication, createBrowserOperationClient } from './application.js';
+
+it('resolves existing participants by default and hydrates the next application instance', async () => {
+  const Counter = entity('Counter', { id: field.id(), count: field.number() });
+  const commands = mutateEntity(Counter);
+  const ref = createEntityRef(Counter, { id: 'example' });
+  const values = new Map<string, string>();
+  const storage = createLocalStoragePersistence({
+    namespace: 'counter-app',
+    storage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+      removeItem: key => {
+        values.delete(key);
+      },
+    },
+  });
+  const create = () =>
+    createBrowserApplication({
+      entities: [{ definition: Counter }],
+      storage,
+      bind: ({ graph }) => ({
+        Counter: {
+          create: defineDomainOperationImplementation({
+            run: () =>
+              graph
+                .runEntityMutationCommand(commands.create({ id: 'example', count: 0 }))
+                .pipe(Effect.asVoid),
+          }),
+          increment: defineDomainOperationImplementation({
+            input: graphSchema.object({ counter: graphSchema.existingRef(Counter) }),
+            run: ({ counter }: { counter: { count: number; ref: typeof ref } }) =>
+              graph
+                .runEntityMutationCommand(
+                  commands.update(counter.ref, { count: counter.count + 1 }),
+                )
+                .pipe(Effect.as({ count: counter.count + 1 })),
+          }),
+        },
+      }),
+    });
+  const invoke = createBrowserOperationClient((await create()).transport);
+  await expect(invoke('Counter.create', {})).resolves.toBeUndefined();
+  await expect(invoke('Counter.increment', { counter: ref })).resolves.toEqual({ count: 1 });
+  await expect((await create()).read(query(Counter), undefined)).resolves.toEqual({
+    id: 'example',
+    count: 1,
+  });
+});
+
+it('reuses an existing Ref across nested operation calls within an invocation', async () => {
+  const Item = entity('Item', { id: field.id() });
+  const ref = createEntityRef(Item, { id: 'one' });
+  let lookups = 0;
+  const input = graphSchema.object({
+    item: graphSchema.existingRef(Item).resolveWith(() =>
+      Effect.promise(async () => {
+        lookups += 1;
+        return { id: 'one' };
+      }),
+    ),
+  });
+  const inspect = defineDomainOperationImplementation({
+    input,
+    run: ({ item }: { item: { id: string } }) => Effect.succeed({ id: item.id }),
+  });
+  const application = await createBrowserApplication({
+    entities: [{ definition: Item }],
+    bind: ({ runNested }) => ({
+      Item: {
+        inspectTwice: defineDomainOperationImplementation({
+          input,
+          run: ({ item }: { item: { ref: typeof ref } }) => runNested(inspect, { item: item.ref }),
+        }),
+      },
+    }),
+  });
+  const invoke = createBrowserOperationClient(application.transport);
+  await expect(invoke('Item.inspectTwice', { item: ref })).resolves.toEqual({ id: 'one' });
+  expect(lookups).toBe(1);
+  await invoke('Item.inspectTwice', { item: ref });
+  expect(lookups).toBe(2);
+});
+
+it('restores in-memory relationship facts when an invocation fails', async () => {
+  const Tag = entity('Tag', { id: field.id() });
+  const Item = entity('LinkedItem', { id: field.id() }).manyToMany('tags', Tag);
+  const item = createEntityRef(Item, { id: 'item' });
+  const tag = createEntityRef(Tag, { id: 'tag' });
+  const command = relationshipSet(Item, 'tags', item).add(tag);
+  const application = await createBrowserApplication({
+    entities: [{ definition: Item }, { definition: Tag }],
+    storage: {
+      load: () => ({ LinkedItem: [{ id: 'item' }], Tag: [{ id: 'tag' }] }),
+      save: () => undefined,
+    },
+    bind: ({ graph }) => ({
+      LinkedItem: {
+        failAfterLink: defineDomainOperationImplementation({
+          run: () =>
+            graph
+              .runManyToManyRelationshipCommand(command)
+              .pipe(Effect.zipRight(Effect.fail(new Error('Rejected after link')))),
+        }),
+        link: defineDomainOperationImplementation({
+          run: () =>
+            graph.runManyToManyRelationshipCommand(command).pipe(
+              Effect.map(outcome => ({
+                added: outcome.status === 'applied' ? outcome.delta.added.length : 0,
+              })),
+            ),
+        }),
+      },
+    }),
+  });
+  const invoke = createBrowserOperationClient(application.transport);
+  await expect(invoke('LinkedItem.failAfterLink', {})).rejects.toThrow('Rejected after link');
+  await expect(invoke('LinkedItem.link', {})).resolves.toEqual({ added: 1 });
+});

@@ -1,7 +1,5 @@
-import type { InMemoryDataset } from '@ontahi/core';
-import { hasOwn } from '@ontahi/core/value/object';
-import type { BrowserPersistence } from './local-storage.js';
-import { validateRows } from './storage-schema.js';
+import type { BrowserPersistence } from './contracts.js';
+import { validateRows } from './schema.js';
 
 const storeName = 'entities';
 
@@ -21,11 +19,9 @@ const settled = (transaction: IDBTransaction): Promise<void> =>
 export const createIndexedDbPersistence = ({
   namespace,
   indexedDB = globalThis.indexedDB,
-  initialData = () => ({}),
 }: {
   readonly namespace: string;
   readonly indexedDB?: IDBFactory;
-  readonly initialData?: () => InMemoryDataset | Promise<InMemoryDataset>;
 }): BrowserPersistence => {
   if (!namespace.trim()) throw new Error('An IndexedDB namespace is required');
   const open = () => {
@@ -46,14 +42,10 @@ export const createIndexedDbPersistence = ({
           Promise.all(entities.map(({ definition }) => result(store.get(definition.name)))),
           done,
         ]);
-        const seed = rows.some(value => value === undefined) ? await initialData() : {};
         return Object.fromEntries(
           entities.map(({ definition }, index) => [
             definition.name,
-            validateRows(
-              definition,
-              rows[index] ?? (hasOwn(seed, definition.name) ? seed[definition.name] : []),
-            ),
+            validateRows(definition, rows[index] ?? []),
           ]),
         );
       } finally {
