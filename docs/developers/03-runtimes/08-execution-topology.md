@@ -9,9 +9,9 @@ The [Gratitude Journal](../../../examples/gratitude-journal/README.md#sqlite-in-
 a typical server deployment both have multiple clients talking to one execution owner.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Local["Browser only · one origin and profile"]
-    direction TB
+    direction LR
     A["Tab A"] & B["Tab B"] -->|MessagePort| S["SharedWorker · ingress"]
     S -->|MessagePort| T["SQLite relay · elected tab"]
     T -->|MessagePort| W["DedicatedWorker · Ontahí runtime"]
@@ -19,7 +19,7 @@ flowchart LR
     E --> F[("OPFS")]
   end
   subgraph Remote["Client–server · example deployment"]
-    direction TB
+    direction LR
     C["Client A"] & D["Client B"] -->|HTTP| H["Server · ingress and Ontahí runtime"]
     H -->|SQL connection| P[("Database server")]
   end
