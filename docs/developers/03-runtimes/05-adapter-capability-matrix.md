@@ -48,10 +48,12 @@ PostgreSQL and MySQL can supply a transaction-scoped runtime; Supabase cannot sh
 separate PostgREST requests.
 
 SQLite supports transaction-scoped reads and mutations, including relational Selections,
-many-to-many membership, and ordered Relation commands. Its `stream()` emits one query result
-and completes. Live query observation is unavailable, including notifications for writes
-made through another connection or process. Process-local Task observation belongs to the
-in-process Task executor.
+many-to-many membership, and ordered Relation commands. Relation-image Selections are read-only.
+Many-to-many joins require single-field identities at both endpoints and reject composite identities.
+Its `stream()` executes one query, emits each returned row separately, and completes. An empty
+query emits no values. Live query observation is unavailable, including notifications for
+writes made through another connection or process. Process-local Task observation belongs
+to the in-process Task executor.
 
 ### Task Storage and Task Runtime
 
