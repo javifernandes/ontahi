@@ -10,10 +10,11 @@ import {
 const storage = openSubmissionGraph(workerData.filename);
 const dispatch = createEvaluationReceiver({
   graph: storage.graph,
-  onInvoke: () => {
-    parentPort.postMessage({ threadId });
+  admitEvaluation: workerData.admitEvaluation,
+  onInvoke: execution => {
+    parentPort.postMessage({ ...execution, threadId });
     if (workerData.hold) return new Promise(() => {});
   },
 });
-serveMessagePort(workerData.port, request => dispatch(request, undefined));
+serveMessagePort(workerData.port, request => dispatch(request, { requestId: request.id }));
 workerData.port.once('close', storage.close);

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { field, graphSchema, mutateEntity, query } from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
-import { defineOperation } from '@ontahi/core/runtime/operation-host';
+import { defineOperation, failOperation } from '@ontahi/core/runtime/operation-host';
 import { createRuntimeProtocolDispatcher } from '@ontahi/core/runtime/protocol';
 import {
   createDataGraphArchitectureAdapter,
@@ -23,6 +23,7 @@ export const Submission = entity({
 });
 
 export const evaluationId = 'Submission.evaluate';
+export const submissionId = 'Submission.submit';
 
 const evaluateSubmission = graph =>
   defineOperation({
@@ -48,25 +49,67 @@ export const openSubmissionGraph = filename => {
   };
 };
 
-export const createEvaluationReceiver = ({ graph, onInvoke = () => {} }) => {
+export const createEvaluationReceiver = ({
+  graph,
+  onInvoke = () => {},
+  admitEvaluation = true,
+  invokeEvaluation,
+}) => {
   const architecture = createDataGraphArchitectureAdapter({ createRuntime: () => graph });
   const operations = defineDomainOperationsForEntity(
     Submission,
-    { evaluate: { ...evaluateSubmission(graph), concerns: [architecture.withRuntime()] } },
+    {
+      evaluate: { ...evaluateSubmission(graph), concerns: [architecture.withRuntime()] },
+      ...(invokeEvaluation
+        ? {
+            submit: defineOperation({
+              input: graphSchema.object({ submission: graphSchema.ref(Submission) }),
+              run: ({ submission }) =>
+                Effect.gen(function* () {
+                  const result = yield* Effect.tryPromise({
+                    try: () => invokeEvaluation(submission),
+                    catch: cause => cause,
+                  }).pipe(
+                    Effect.catchAll(cause =>
+                      failOperation(
+                        'evaluation_unavailable',
+                        cause instanceof Error ? cause.message : 'Evaluation unavailable',
+                      ),
+                    ),
+                  );
+                  if (!result.ok)
+                    return yield* failOperation('evaluation_rejected', result.message);
+                  return result.value;
+                }),
+            }),
+          }
+        : {}),
+    },
     { exposure: 'server-only', layer: 'node-message-port-proof' },
   );
   return createRuntimeProtocolDispatcher({
     handlers: {
-      operation: async request => {
-        if (request.kind !== 'invoke' || request.operationId !== evaluationId)
+      operation: async (request, context) => {
+        const operation =
+          request.operationId === evaluationId
+            ? operations.evaluate
+            : request.operationId === submissionId
+              ? operations.submit
+              : undefined;
+        if (request.kind !== 'invoke' || !operation)
           return {
             kind: 'invocation-result',
             result: { ok: false, message: 'Operation unavailable' },
           };
-        await onInvoke();
+        if (request.operationId === evaluationId && !admitEvaluation)
+          return {
+            kind: 'invocation-result',
+            result: { ok: false, message: 'Evaluation denied by receiver' },
+          };
+        await onInvoke({ operationId: request.operationId, requestId: context?.requestId });
         return {
           kind: 'invocation-result',
-          result: await invokeServerDomainOperation(operations.evaluate, request.input ?? {}),
+          result: await invokeServerDomainOperation(operation, request.input ?? {}),
         };
       },
     },

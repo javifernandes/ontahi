@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { mkdtemp, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,7 @@ import {
   evaluationId,
   openSubmissionGraph,
   Submission,
+  submissionId,
 } from './node-operation-host.test-support.mjs';
 
 const createFixture = async t => {
@@ -36,29 +38,63 @@ const createFixture = async t => {
 
 const waitForWorkerEntry = worker => once(worker, 'message', { signal: AbortSignal.timeout(5000) });
 
-const mountWorker = (filename, hold) => {
+const mountWorker = (filename, hold, admitEvaluation) => {
   const { port1, port2 } = new MessageChannel();
   const worker = new Worker(new URL('./node-operation-worker.test-support.mjs', import.meta.url), {
-    workerData: { port: port2, filename, hold },
+    workerData: { port: port2, filename, hold, admitEvaluation },
     transferList: [port2],
   });
   const client = connectMessagePort(port1, { timeoutMs: 5000 });
   return { worker, client };
 };
 
-const composeEvaluation = ({ filename, placement, hold = false }) => {
+const composeEvaluation = ({
+  filename,
+  placement,
+  hold = false,
+  admitEvaluation = true,
+  requireSharedUnitOfWork = false,
+}) => {
   // The main runtime reads the same database after the worker commits via its own connection.
   const reader = openSubmissionGraph(filename);
-  const mounted = placement[evaluationId] === 'worker' ? mountWorker(filename, hold) : undefined;
+  const mounted =
+    placement[evaluationId] === 'worker' ? mountWorker(filename, hold, admitEvaluation) : undefined;
   const localOwners = [];
+  const routes = [];
+  const executions = [];
+  const parent = new AsyncLocalStorage();
+  mounted?.worker.on('message', execution => executions.push(execution));
   const local = createEvaluationReceiver({
     graph: reader.graph,
-    onInvoke: () => localOwners.push(threadId),
+    admitEvaluation,
+    invokeEvaluation: async submission => (await invoke(evaluationId, submission)).result,
+    onInvoke: execution => {
+      executions.push({ ...execution, threadId });
+      if (execution.operationId === evaluationId) localOwners.push(threadId);
+    },
   });
   const transport = {
     request: (request, options) => {
-      const target = request.family === 'operation' && placement[request.body?.operationId];
-      if (target === 'main') return local(request, undefined, options);
+      const operationId = request.family === 'operation' ? request.body?.operationId : undefined;
+      const target = operationId === submissionId ? 'main' : placement[operationId];
+      const parentId = parent.getStore();
+      routes.push({
+        requestId: request.id,
+        operationId,
+        parentId,
+        target,
+        transport: target === 'worker' ? 'message-port' : 'in-process',
+      });
+      if (target === 'worker' && parentId && requireSharedUnitOfWork)
+        return Promise.resolve(
+          runtimeProtocolError(
+            'dispatch_unavailable',
+            'Remote evaluation cannot share the caller Unit of Work',
+            request,
+          ),
+        );
+      if (target === 'main')
+        return parent.run(request.id, () => local(request, { requestId: request.id }, options));
       if (target === 'worker' && mounted) return mounted.client.transport.request(request, options);
       return Promise.resolve(
         runtimeProtocolError('dispatch_unavailable', 'No eligible execution placement', request),
@@ -66,19 +102,19 @@ const composeEvaluation = ({ filename, placement, hold = false }) => {
     },
   };
   const exchange = createRuntimeProtocolExchange({ transport });
+  const invoke = (operationId, submission) =>
+    exchange({
+      family: 'operation',
+      body: { version: 1, kind: 'invoke', operationId, input: { submission } },
+    });
+  const ref = id => createEntityRef(Submission, { id });
   return {
     worker: mounted?.worker,
     localOwners,
-    evaluate: id =>
-      exchange({
-        family: 'operation',
-        body: {
-          version: 1,
-          kind: 'invoke',
-          operationId: evaluationId,
-          input: { submission: createEntityRef(Submission, { id }) },
-        },
-      }),
+    routes,
+    executions,
+    evaluate: id => invoke(evaluationId, ref(id)),
+    submit: id => invoke(submissionId, ref(id)),
     read: reader.read,
     async close() {
       mounted?.client.close();
@@ -123,7 +159,7 @@ test('composition moves the same graph Operation to a worker', async t => {
   }
 });
 
-test('terminating an in-flight worker rejects without evaluating or mutating locally', async t => {
+test('terminating an in-flight worker fails the caller without evaluating or mutating locally', async t => {
   const filename = await createFixture(t);
   const remote = composeEvaluation({
     filename,
@@ -132,12 +168,71 @@ test('terminating an in-flight worker rejects without evaluating or mutating loc
   });
   try {
     const terminated = waitForWorkerEntry(remote.worker).then(() => remote.worker.terminate());
-    const failed = assert.rejects(remote.evaluate('one'), /MessagePort disconnected/);
-    await Promise.all([terminated, failed]);
+    const [result] = await Promise.all([remote.submit('one'), terminated]);
+    assert.equal(result.result.ok, false);
+    assert.match(result.result.message, /MessagePort disconnected/);
     await assert.rejects(remote.evaluate('one'), /MessagePort disconnected/);
     assert.deepEqual(remote.localOwners, []);
     assert.equal((await remote.read()).find(row => row.id === 'one').grade, 'ungraded');
   } finally {
     await remote.close();
+  }
+});
+
+test('the same semantic submit links its evaluation to the selected runtime', async t => {
+  for (const target of ['main', 'worker']) {
+    const app = composeEvaluation({
+      filename: await createFixture(t),
+      placement: { [evaluationId]: target },
+    });
+    try {
+      const workerEntry = app.worker ? waitForWorkerEntry(app.worker) : Promise.resolve();
+      const [result] = await Promise.all([app.submit('one'), workerEntry]);
+      assert.deepEqual(result.result.value, { grade: 'correct' });
+      const [submit, evaluate] = app.routes;
+      assert.equal(app.routes.length, 2);
+      assert.equal(submit.operationId, submissionId);
+      assert.equal(evaluate.operationId, evaluationId);
+      assert.equal(evaluate.parentId, submit.requestId);
+      assert.equal(evaluate.target, target);
+      assert.equal(evaluate.transport, target === 'worker' ? 'message-port' : 'in-process');
+      assert.deepEqual(app.executions, [
+        { operationId: submissionId, requestId: submit.requestId, threadId },
+        {
+          operationId: evaluationId,
+          requestId: evaluate.requestId,
+          threadId: app.worker?.threadId ?? threadId,
+        },
+      ]);
+      assert.equal((await app.read())[0].grade, 'correct');
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test('nested receiver denial and incompatible Unit of Work leave the grade unchanged', async t => {
+  for (const [config, message] of [
+    [{ admitEvaluation: false }, 'Evaluation denied by receiver'],
+    [{ requireSharedUnitOfWork: true }, 'Remote evaluation cannot share the caller Unit of Work'],
+  ]) {
+    const app = composeEvaluation({
+      filename: await createFixture(t),
+      placement: { [evaluationId]: 'worker' },
+      ...config,
+    });
+    try {
+      const result = await app.submit('one');
+      assert.equal(result.result.ok, false);
+      assert.equal(result.result.message, message);
+      assert.equal(app.routes.length, 2);
+      assert.deepEqual(
+        app.executions.map(({ operationId }) => operationId),
+        [submissionId],
+      );
+      assert.equal((await app.read())[0].grade, 'ungraded');
+    } finally {
+      await app.close();
+    }
   }
 });
