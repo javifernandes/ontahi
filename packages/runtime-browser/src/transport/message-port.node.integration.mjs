@@ -16,7 +16,7 @@ import {
   evaluationId,
   openSubmissionGraph,
   Submission,
-} from './node-operation-host.mjs';
+} from './node-operation-host.test-support.mjs';
 
 const createFixture = async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ontahi-node-placement-'));
@@ -34,9 +34,11 @@ const createFixture = async t => {
   return filename;
 };
 
+const waitForWorkerEntry = worker => once(worker, 'message', { signal: AbortSignal.timeout(5000) });
+
 const mountWorker = (filename, hold) => {
   const { port1, port2 } = new MessageChannel();
-  const worker = new Worker(new URL('./node-operation-worker.mjs', import.meta.url), {
+  const worker = new Worker(new URL('./node-operation-worker.test-support.mjs', import.meta.url), {
     workerData: { port: port2, filename, hold },
     transferList: [port2],
   });
@@ -99,7 +101,7 @@ test('composition moves the same graph Operation to a worker', async t => {
       ['one', 'correct'],
       ['two', 'incorrect'],
     ]) {
-      const evidence = once(remote.worker, 'message');
+      const evidence = waitForWorkerEntry(remote.worker);
       const [result, [{ threadId: owner }]] = await Promise.all([remote.evaluate(id), evidence]);
       assert.deepEqual(result, await main.evaluate(id));
       assert.deepEqual(result.result.value, { grade });
@@ -129,11 +131,9 @@ test('terminating an in-flight worker rejects without evaluating or mutating loc
     hold: true,
   });
   try {
-    const entered = once(remote.worker, 'message');
+    const terminated = waitForWorkerEntry(remote.worker).then(() => remote.worker.terminate());
     const failed = assert.rejects(remote.evaluate('one'), /MessagePort disconnected/);
-    await entered;
-    await remote.worker.terminate();
-    await failed;
+    await Promise.all([terminated, failed]);
     await assert.rejects(remote.evaluate('one'), /MessagePort disconnected/);
     assert.deepEqual(remote.localOwners, []);
     assert.equal((await remote.read()).find(row => row.id === 'one').grade, 'ungraded');

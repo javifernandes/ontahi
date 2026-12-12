@@ -2,7 +2,10 @@ import { parentPort, threadId, workerData } from 'node:worker_threads';
 
 import { serveMessagePort } from '@ontahi/runtime-browser';
 
-import { createEvaluationReceiver, openSubmissionGraph } from './node-operation-host.mjs';
+import {
+  createEvaluationReceiver,
+  openSubmissionGraph,
+} from './node-operation-host.test-support.mjs';
 
 const storage = openSubmissionGraph(workerData.filename);
 const dispatch = createEvaluationReceiver({

@@ -248,6 +248,10 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: pnpm build:packages
 
+      - name: Test MessagePort placement on Node 24
+        if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
+        run: pnpm --filter @ontahi/runtime-browser test:node-message-port
+
       - name: Test packages on minimum Node
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '20.19.0'
         run: pnpm test:packages

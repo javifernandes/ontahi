@@ -77,6 +77,13 @@ UnitOfWork semantics remain open.
 
 ### Remaining placement work
 
+Compare the fixture's composition map with the existing Runtime Transport router. The current
+router selects a transport by protocol family or observation capability. This fixture selects
+an execution receiver by semantic Operation identity within one family. Explore a composite
+invocation route that resolves trusted placement first and delegates to an existing transport.
+Keep receiver admission and graph authority at the target. Promote a Core API after another
+fixture demonstrates the same route contract and failure semantics.
+
 1. Bind the browser-proven MessagePort adapter to Node worker threads.
 2. Give main and worker runtimes explicit identities and observable execution evidence.
 3. Place one Operation implementation in the worker through application composition.

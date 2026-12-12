@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "test:node-message-port": "node --test test/node-message-port.mjs"
+    "test:node-message-port": "node --test src/transport/message-port.node.integration.mjs"
   },
   "dependencies": {
     "@ontahi/core": "workspace:*",

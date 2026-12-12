@@ -25,6 +25,9 @@ pnpm typecheck
 pnpm verify:artifacts
 ```
 
+Keep tests and their fixtures next to the code they exercise, including suites with a dedicated
+runner. See [Testing guidelines](docs/testing.md#placement) for naming and CI integration.
+
 ## Application authoring
 
 [`Ontahí for Developers`](./docs/developers/README.md) is the canonical long-form guide to the
