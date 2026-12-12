@@ -20,7 +20,9 @@
     "effect": "^3.21.0"
   },
   "devDependencies": {
+    "@ontahi/runtime-express": "workspace:*",
     "@ontahi/sqlite": "workspace:*",
+    "express": "^4.22.2",
     "typescript": "^5.0.0",
     "vitest": "^4.0.18"
   }

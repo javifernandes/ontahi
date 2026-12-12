@@ -733,9 +733,15 @@ importers:
         specifier: 3.21.0
         version: 3.21.0
     devDependencies:
+      '@ontahi/runtime-express':
+        specifier: workspace:*
+        version: link:../runtime-express
       '@ontahi/sqlite':
         specifier: workspace:*
         version: link:../sqlite
+      express:
+        specifier: ^4.22.2
+        version: 4.22.2
       typescript:
         specifier: 5.9.3
         version: 5.9.3

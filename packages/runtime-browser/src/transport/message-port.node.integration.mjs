@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,22 +50,74 @@ const mountWorker = (filename, hold, admitEvaluation) => {
   return { worker, client };
 };
 
-const composeEvaluation = ({
+const mountProcess = async (filename, admitEvaluation, dropReply) => {
+  const credential = randomUUID();
+  const child = fork(new URL('./node-operation-process.test-support.mjs', import.meta.url));
+  const stop = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  };
+  try {
+    const ready = once(child, 'message', { signal: AbortSignal.timeout(5000) });
+    child.send({ filename, credential, dropReply });
+    const [{ url, kind }] = await ready;
+    assert.equal(kind, 'ready');
+    return {
+      child,
+      stop,
+      request: async (request, options) => {
+        const timeout = AbortSignal.timeout(5000);
+        const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(admitEvaluation ? { authorization: `Bearer ${credential}` } : {}),
+            },
+            redirect: 'error',
+            body: JSON.stringify(request),
+            signal,
+          });
+          return await response.json();
+        } catch (cause) {
+          throw new Error('HTTP evaluation outcome unavailable', { cause });
+        }
+      },
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+};
+
+const composeEvaluation = async ({
   filename,
   placement,
   hold = false,
   admitEvaluation = true,
   requireSharedUnitOfWork = false,
+  dropReply = false,
 }) => {
   // The main runtime reads the same database after the worker commits via its own connection.
   const reader = openSubmissionGraph(filename);
   const mounted =
     placement[evaluationId] === 'worker' ? mountWorker(filename, hold, admitEvaluation) : undefined;
+  const processReceiver =
+    placement[evaluationId] === 'process'
+      ? await mountProcess(filename, admitEvaluation, dropReply).catch(error => {
+          reader.close();
+          throw error;
+        })
+      : undefined;
   const localOwners = [];
   const routes = [];
   const executions = [];
   const parent = new AsyncLocalStorage();
   mounted?.worker.on('message', execution => executions.push(execution));
+  processReceiver?.child.on('message', execution => executions.push(execution));
   const local = createEvaluationReceiver({
     graph: reader.graph,
     admitEvaluation,
@@ -83,9 +137,10 @@ const composeEvaluation = ({
         operationId,
         parentId,
         target,
-        transport: target === 'worker' ? 'message-port' : 'in-process',
+        transport:
+          target === 'worker' ? 'message-port' : target === 'process' ? 'http' : 'in-process',
       });
-      if (target === 'worker' && parentId && requireSharedUnitOfWork)
+      if ((target === 'worker' || target === 'process') && parentId && requireSharedUnitOfWork)
         return Promise.resolve(
           runtimeProtocolError(
             'dispatch_unavailable',
@@ -96,6 +151,7 @@ const composeEvaluation = ({
       if (target === 'main')
         return parent.run(request.id, () => local(request, { requestId: request.id }, options));
       if (target === 'worker' && mounted) return mounted.client.transport.request(request, options);
+      if (target === 'process' && processReceiver) return processReceiver.request(request, options);
       return Promise.resolve(
         runtimeProtocolError('dispatch_unavailable', 'No eligible execution placement', request),
       );
@@ -110,6 +166,7 @@ const composeEvaluation = ({
   const ref = id => createEntityRef(Submission, { id });
   return {
     worker: mounted?.worker,
+    processReceiver,
     localOwners,
     routes,
     executions,
@@ -119,6 +176,7 @@ const composeEvaluation = ({
     async close() {
       mounted?.client.close();
       await mounted?.worker.terminate();
+      await processReceiver?.stop();
       reader.close();
     },
   };
@@ -127,8 +185,11 @@ const composeEvaluation = ({
 test('composition moves the same graph Operation to a worker', async t => {
   const mainFile = await createFixture(t);
   const workerFile = await createFixture(t);
-  const main = composeEvaluation({ filename: mainFile, placement: { [evaluationId]: 'main' } });
-  const remote = composeEvaluation({
+  const main = await composeEvaluation({
+    filename: mainFile,
+    placement: { [evaluationId]: 'main' },
+  });
+  const remote = await composeEvaluation({
     filename: workerFile,
     placement: { [evaluationId]: 'worker' },
   });
@@ -161,7 +222,7 @@ test('composition moves the same graph Operation to a worker', async t => {
 
 test('terminating an in-flight worker fails the caller without evaluating or mutating locally', async t => {
   const filename = await createFixture(t);
-  const remote = composeEvaluation({
+  const remote = await composeEvaluation({
     filename,
     placement: { [evaluationId]: 'worker' },
     hold: true,
@@ -180,13 +241,14 @@ test('terminating an in-flight worker fails the caller without evaluating or mut
 });
 
 test('the same semantic submit links its evaluation to the selected runtime', async t => {
-  for (const target of ['main', 'worker']) {
-    const app = composeEvaluation({
+  for (const target of ['main', 'worker', 'process']) {
+    const app = await composeEvaluation({
       filename: await createFixture(t),
       placement: { [evaluationId]: target },
     });
     try {
-      const workerEntry = app.worker ? waitForWorkerEntry(app.worker) : Promise.resolve();
+      const owner = app.worker ?? app.processReceiver?.child;
+      const workerEntry = owner ? waitForWorkerEntry(owner) : Promise.resolve();
       const [result] = await Promise.all([app.submit('one'), workerEntry]);
       assert.deepEqual(result.result.value, { grade: 'correct' });
       const [submit, evaluate] = app.routes;
@@ -195,13 +257,18 @@ test('the same semantic submit links its evaluation to the selected runtime', as
       assert.equal(evaluate.operationId, evaluationId);
       assert.equal(evaluate.parentId, submit.requestId);
       assert.equal(evaluate.target, target);
-      assert.equal(evaluate.transport, target === 'worker' ? 'message-port' : 'in-process');
+      assert.equal(
+        evaluate.transport,
+        { worker: 'message-port', process: 'http', main: 'in-process' }[target],
+      );
       assert.deepEqual(app.executions, [
         { operationId: submissionId, requestId: submit.requestId, threadId },
         {
           operationId: evaluationId,
           requestId: evaluate.requestId,
-          threadId: app.worker?.threadId ?? threadId,
+          ...(app.processReceiver
+            ? { pid: app.processReceiver.child.pid }
+            : { threadId: app.worker?.threadId ?? threadId }),
         },
       ]);
       assert.equal((await app.read())[0].grade, 'correct');
@@ -216,7 +283,7 @@ test('nested receiver denial and incompatible Unit of Work leave the grade uncha
     [{ admitEvaluation: false }, 'Evaluation denied by receiver'],
     [{ requireSharedUnitOfWork: true }, 'Remote evaluation cannot share the caller Unit of Work'],
   ]) {
-    const app = composeEvaluation({
+    const app = await composeEvaluation({
       filename: await createFixture(t),
       placement: { [evaluationId]: 'worker' },
       ...config,
@@ -234,5 +301,52 @@ test('nested receiver denial and incompatible Unit of Work leave the grade uncha
     } finally {
       await app.close();
     }
+  }
+});
+
+test('HTTP receiver denies a request without an admitted credential', async t => {
+  const app = await composeEvaluation({
+    filename: await createFixture(t),
+    placement: { [evaluationId]: 'process' },
+    admitEvaluation: false,
+  });
+  try {
+    const result = await app.submit('one');
+    assert.equal(result.result.message, 'Evaluation denied by receiver');
+    assert.deepEqual(
+      app.executions.map(execution => execution.operationId),
+      [submissionId],
+    );
+    assert.equal((await app.read())[0].grade, 'ungraded');
+  } finally {
+    await app.close();
+  }
+});
+
+test('HTTP reply lost after commit leaves an ambiguous outcome and stopping the receiver fails closed', async t => {
+  const app = await composeEvaluation({
+    filename: await createFixture(t),
+    placement: { [evaluationId]: 'process' },
+    dropReply: true,
+  });
+  try {
+    const evidence = waitForWorkerEntry(app.processReceiver.child);
+    const [result, [execution]] = await Promise.all([app.submit('one'), evidence]);
+    assert.equal(result.result.ok, false);
+    assert.equal(result.result.message, 'HTTP evaluation outcome unavailable');
+    assert.equal(execution.pid, app.processReceiver.child.pid);
+    assert.notEqual(execution.pid, process.pid);
+    assert.equal(execution.requestId, app.routes[1].requestId);
+    assert.equal(app.executions.filter(item => item.operationId === evaluationId).length, 1);
+    assert.equal((await app.read())[0].grade, 'correct');
+
+    await app.processReceiver.stop();
+    const stopped = await app.submit('two');
+    assert.equal(stopped.result.ok, false);
+    assert.deepEqual(app.localOwners, []);
+    assert.equal((await app.read())[1].grade, 'ungraded');
+    assert.equal(app.executions.filter(item => item.operationId === evaluationId).length, 1);
+  } finally {
+    await app.close();
   }
 });

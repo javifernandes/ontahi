@@ -248,7 +248,7 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: pnpm build:packages
 
-      - name: Test MessagePort placement on Node 24
+      - name: Test Node worker and HTTP process placement
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
         run: pnpm --filter @ontahi/runtime-browser test:node-message-port
 
