@@ -21,7 +21,7 @@ provides the Node baseline.
    IndexedDB configuration available during the comparison.
 
 The initial proof covers the Data Graph. Task execution, Event delivery, server sync, and
-migration of existing browser data remain separate work. Shared storage and cross-concern
+migration between browser storage adapters remain separate work. Shared storage and cross-concern
 transactions are deferred to [plan 177b](../backlog/177b-shared-storage-unit-of-work.md).
 
 ## Evidence and remaining work
@@ -32,13 +32,12 @@ Domain Operations and their existingRef lookups use the scoped SQLite transactio
 MessagePort returns the result after SQLite commits to its OPFS database. The example
 configures the engine, schema, and worker host.
 
-The [Chromium proof](../../examples/gratitude-journal/test/sqlite-opfs.mjs) saves a
-gratitude, closes the browser, opens the same profile, reads the original gratitude,
-and appends another through the existing Domain Operation. The OPFS pool allows one
-open journal per origin. The parity tests also exercise SQLite WASM through MessagePort.
-
-The many-to-many tag filter remains a follow-up. The tags work from the earlier
-browser experiment has yet to land in main.
+The [Chromium proof](../../examples/gratitude-journal/test/sqlite-opfs.mjs) links one tag to
+two individual Gratitudes, closes and reopens the same browser profile, unlinks one
+Gratitude, and verifies the filter after another restart. It runs with either OPFS or
+IndexedDB. The parity test verifies that SQLite executes the many-to-many Selection as one
+SQL statement with a membership predicate over the join table. The OPFS pool allows one
+open journal per origin. Support for sharing that connection across tabs remains separate.
 
 Consider consolidating the journal into TodoList once its model-backed behavior has a viable
 client-side story. Keep the journal while it offers a smaller test for local Data Graph

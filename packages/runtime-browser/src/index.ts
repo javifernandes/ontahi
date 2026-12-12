@@ -10,6 +10,7 @@ export { createLocalStorage } from './storage/local-storage.js';
 export type {
   BrowserEntityRegistration,
   BrowserSnapshotStorage,
+  BrowserGraphSnapshot,
   StoragePlacement,
 } from './storage/contracts.js';
 export { connectDedicatedWorker, serveDedicatedWorker } from './transport/dedicated-worker.js';

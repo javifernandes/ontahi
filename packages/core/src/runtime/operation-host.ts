@@ -13,3 +13,5 @@ export type { EntityRefInputResolutionScope } from '../computation/entity-refere
 export type { EntityRefInputResolver } from '../model/entity/ref/input.js';
 import type { defineDomainOperationImplementation } from './operation/definition.js';
 export type ImmediateOperation = ReturnType<typeof defineDomainOperationImplementation>;
+
+export { executeEntityMutationLifecycle } from './entity-mutation/lifecycle.js';

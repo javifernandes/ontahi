@@ -169,7 +169,10 @@ it('restores in-memory relationship facts when an invocation fails', async () =>
   const application = await createBrowserApplication({
     entities: [{ definition: Item }, { definition: Tag }],
     storage: {
-      load: () => ({ LinkedItem: [{ id: 'item' }], Tag: [{ id: 'tag' }] }),
+      load: () => ({
+        dataset: { LinkedItem: [{ id: 'item' }], Tag: [{ id: 'tag' }] },
+        relationships: [],
+      }),
       save: () => undefined,
     },
     bind: ({ graph }) => ({
@@ -194,4 +197,57 @@ it('restores in-memory relationship facts when an invocation fails', async () =>
   const invoke = createBrowserOperationClient(application.transport);
   await expect(invoke('LinkedItem.failAfterLink', {})).rejects.toThrow('Rejected after link');
   await expect(invoke('LinkedItem.link', {})).resolves.toEqual({ added: 1 });
+});
+
+it('detaches declared many-to-many links before saving an endpoint deletion', async () => {
+  const Tag = entity('DetachTag', { id: field.id() });
+  const Item = entity('DetachItem', { id: field.id() }).manyToMany('tags', Tag, {
+    onDelete: 'detach',
+  });
+  const item = createEntityRef(Item, { id: 'item' });
+  const tag = createEntityRef(Tag, { id: 'tag' });
+  const entities = [{ definition: Item }, { definition: Tag }];
+  const values = new Map<string, string>();
+  const storage = createLocalStorage({
+    namespace: 'detach',
+    storage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+      removeItem: key => {
+        values.delete(key);
+      },
+    },
+  });
+  storage.save(entities, {
+    dataset: { DetachItem: [{ id: 'item' }], DetachTag: [{ id: 'tag' }] },
+    relationships: [],
+  });
+  const application = await createBrowserApplication({
+    entities,
+    storage,
+    bind: ({ graph }) => ({
+      DetachItem: {
+        link: defineDomainOperationImplementation({
+          run: () =>
+            graph
+              .runManyToManyRelationshipCommand(relationshipSet(Item, 'tags', item).add(tag))
+              .pipe(Effect.asVoid),
+        }),
+        deleteTag: defineDomainOperationImplementation({
+          run: () =>
+            graph.runEntityMutationCommand(mutateEntity(Tag).delete(tag)).pipe(Effect.asVoid),
+        }),
+      },
+    }),
+  });
+  const invoke = createBrowserOperationClient(application.transport);
+  await invoke('DetachItem.link', {});
+  expect((await storage.load(entities)).relationships).toHaveLength(1);
+  await invoke('DetachItem.deleteTag', {});
+  expect(await storage.load(entities)).toEqual({
+    dataset: { DetachItem: [{ id: 'item' }], DetachTag: [] },
+    relationships: [],
+  });
 });

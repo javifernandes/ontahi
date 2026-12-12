@@ -9,21 +9,24 @@ export const redactJournalPayload = (value: unknown): unknown => {
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      key === 'text' || key === 'gratitudes' ? '[privado]' : redactJournalPayload(item),
+      key === 'text' || key === 'label' || key === 'normalizedLabel' || key === 'gratitudes'
+        ? '[privado]'
+        : redactJournalPayload(item),
     ]),
   );
 };
 
 export const journalDiagnosticInput = (input?: JsonValue): JsonValue => {
   if (!isRecord(input)) return {};
-  const { date, entry, text } = input;
-  const ref = isRecord(entry) ? entry : undefined;
+  const { date, gratitude, text, label } = input;
+  const ref = isRecord(gratitude) ? gratitude : undefined;
   const locator = ref?.locator;
   const id = isRecord(locator) ? locator.id : undefined;
   return {
     ...(typeof date === 'string' ? { date } : {}),
-    ...(typeof id === 'string' ? { entry: { locator: { id } } } : {}),
+    ...(typeof id === 'string' ? { gratitude: { locator: { id } } } : {}),
     ...(text !== undefined ? { text: '[privado]' } : {}),
+    ...(label !== undefined ? { label: '[privado]' } : {}),
   };
 };
 export type JournalActivity = {

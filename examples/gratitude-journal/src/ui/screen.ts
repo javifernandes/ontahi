@@ -1,11 +1,17 @@
-import { createEntityRef } from '@ontahi/core';
-
-import { JournalEntry } from '../entities/journal-entry.js';
 import { createLocalJournalRuntime } from '../runtime/client.js';
 
+import { renderTagControls } from './tags.js';
+
 export const mount = async () => {
-  const { read, execute, transport, runtimeActivityTransport, consoleEntities, onSharedActivity } =
-    await createLocalJournalRuntime();
+  const {
+    read,
+    tags,
+    execute,
+    transport,
+    runtimeActivityTransport,
+    consoleEntities,
+    onSharedActivity,
+  } = await createLocalJournalRuntime();
   const form = document.querySelector<HTMLFormElement>('#form')!;
   const input = document.querySelector<HTMLTextAreaElement>('#gratitude')!;
   const button = form.querySelector('button')!;
@@ -13,6 +19,8 @@ export const mount = async () => {
   const entries = document.querySelector<HTMLOListElement>('#entries')!;
   const empty = document.querySelector<HTMLElement>('#empty')!;
   const error = document.querySelector<HTMLElement>('#error')!;
+  const filter = document.querySelector<HTMLSelectElement>('#tag-filter')!;
+  const knownTags = document.querySelector<HTMLDataListElement>('#known-tags')!;
   const today = () => {
     const now = new Date();
     const date = [
@@ -25,21 +33,71 @@ export const mount = async () => {
     return date;
   };
 
+  const changeTag = async (
+    control: HTMLButtonElement,
+    operation: string,
+    value: object,
+    onSaved?: () => void,
+  ) => {
+    control.disabled = true;
+    error.hidden = true;
+    try {
+      await execute(operation, value);
+      onSaved?.();
+      await refresh();
+    } catch (cause) {
+      error.textContent =
+        cause instanceof Error ? cause.message : 'No se pudo guardar la etiqueta.';
+      error.hidden = false;
+    } finally {
+      control.disabled = false;
+    }
+  };
+
   let refreshRevision = 0;
   const refresh = async () => {
     const revision = ++refreshRevision;
-    const entry = await read(today());
+    const date = today();
+    const tagId = filter.value;
+    const [items, availableTags] = await Promise.all([read(date, tagId || undefined), tags()]);
     if (revision !== refreshRevision) return;
+    const drafts = new Map(
+      Array.from(entries.querySelectorAll('input'), field => [field.id, field.value]),
+    );
+    knownTags.replaceChildren(...availableTags.map(tag => new Option(tag.label, tag.label)));
+    filter.replaceChildren(
+      new Option('Todas', ''),
+      ...availableTags.map(tag => new Option(tag.label, tag.id)),
+    );
+    filter.value = tagId;
     entries.replaceChildren(
-      ...(entry?.gratitudes ?? []).map(text => {
+      ...items.map(gratitude => {
         const item = document.createElement('li');
-        item.textContent = text;
+        const text = document.createElement('p');
+        text.textContent = gratitude.text;
+        const linkedTags = availableTags.filter(tag =>
+          tag.gratitudes.some(member => member.id === gratitude.id),
+        );
+        item.append(
+          text,
+          ...renderTagControls({
+            id: gratitude.id,
+            tags: linkedTags,
+            draft: drafts.get(`tag-${gratitude.id}`),
+            change: changeTag,
+          }),
+        );
         return item;
       }),
     );
-    empty.hidden = Boolean(entry?.gratitudes.length);
-    return entry;
+    empty.hidden = items.length > 0;
+    empty.textContent = tagId
+      ? 'No hay gratitudes con esta etiqueta.'
+      : 'Todavía no guardaste ninguna.';
   };
+  filter.addEventListener('change', () => {
+    void refresh().catch(cause => console.error('No se pudo filtrar el diario.', cause));
+  });
 
   let midnightTimer: number | undefined;
   const scheduleMidnight = () => {
@@ -62,14 +120,8 @@ export const mount = async () => {
     error.hidden = true;
     const text = input.value;
     try {
-      const date = today();
-      const entry = await read(date);
-      if (entry)
-        await execute('JournalEntry.appendGratitude', {
-          entry: createEntityRef(JournalEntry, { id: date }),
-          text,
-        });
-      else await execute('JournalEntry.writeEntry', { date, text });
+      await execute('Gratitude.write', { date: today(), text });
+      filter.value = '';
       input.value = '';
       await refresh();
     } catch (cause) {

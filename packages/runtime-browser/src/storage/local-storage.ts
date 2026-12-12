@@ -6,7 +6,7 @@ import type {
   BrowserSnapshotStorage,
   StoragePlacement,
 } from './contracts.js';
-import { isRecord, validateRows } from './schema.js';
+import { isRecord, validateRelationshipFacts, validateRows } from './schema.js';
 
 type LocalStorageOptions = {
   readonly namespace: string;
@@ -22,6 +22,7 @@ export const createLocalStorage = ({
   storage = globalThis.localStorage,
 }: LocalStorageOptions): BrowserSnapshotStorage => {
   if (!namespace.trim()) throw new Error('A localStorage namespace is required');
+  const relationshipsKey = `${namespace}:relationship-facts`;
   const groups = (entities: readonly BrowserEntityRegistration[]) => {
     const partition = new Map<string, AnyEntityDefinition[]>();
     for (const { definition, storage: declaration } of entities) {
@@ -55,10 +56,17 @@ export const createLocalStorage = ({
           );
         }
       }
-      return dataset;
+      const stored = storage.getItem(relationshipsKey);
+      const relationships = validateRelationshipFacts(
+        entities,
+        dataset,
+        stored === null ? [] : JSON.parse(stored),
+      );
+      return { dataset, relationships };
     },
-    save: (entities, dataset) => {
+    save: (entities, { dataset, relationships }) => {
       // Validate and encode all partitions before changing any key.
+      const normalized: InMemoryDataset = Object.create(null);
       const snapshots = Array.from(groups(entities), ([key, definitions]) => {
         const rows = Object.fromEntries(
           definitions.map(definition => [
@@ -66,8 +74,12 @@ export const createLocalStorage = ({
             validateRows(definition, dataset[definition.name] ?? []),
           ]),
         );
+        Object.assign(normalized, rows);
         return [key, JSON.stringify({ version: 1, entities: rows })] as const;
       });
+      const facts = validateRelationshipFacts(entities, normalized, relationships);
+      if (facts.length || storage.getItem(relationshipsKey) !== null)
+        snapshots.push([relationshipsKey, JSON.stringify(facts)]);
       const applied: Array<readonly [string, string | null]> = [];
       try {
         for (const [key, snapshot] of snapshots) {
