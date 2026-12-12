@@ -6,9 +6,8 @@ import {
   parseOperationProtocolRequest,
   type RuntimeActivityExecution,
   type RuntimeActivitySnapshot,
-  type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
-import { connectMessagePort, serveMessagePort } from '@ontahi/runtime-browser';
+import { createSharedWorkerRuntimeRelay, serveMessagePort } from '@ontahi/runtime-browser';
 
 import { gratitudeInputs } from '../../entities/gratitude.js';
 import { tagInputs } from '../../entities/tag.js';
@@ -23,32 +22,7 @@ import { createJournalHost } from '../host.js';
 const scope = globalThis as unknown as SharedWorkerGlobalScope;
 const sqlite = scope.name === sqliteSharedWorkerName;
 const indexedDb = sqlite ? undefined : createJournalHost();
-let owner: MessagePort | undefined;
-let connectOwner: (request: RuntimeTransport['request']) => void;
-const waitForOwner = () =>
-  new Promise<RuntimeTransport['request']>(resolve => {
-    connectOwner = resolve;
-  });
-let requestOwner = waitForOwner();
-
-const attachOwner = (port: MessagePort) => {
-  const { transport } = connectMessagePort(port);
-  owner = port;
-  connectOwner(transport.request);
-  requestOwner = Promise.resolve(transport.request);
-  const release = () => {
-    if (owner !== port) return;
-    owner = undefined;
-    requestOwner = waitForOwner();
-  };
-  port.addEventListener('close', release, { once: true });
-  port.addEventListener('message', ({ data, ports }) => {
-    if (sqlite && data?.kind === 'journal-sqlite-owner' && ports.length === 1) {
-      attachOwner(ports[0]);
-    }
-    if (data?.kind === 'disconnect') release();
-  });
-};
+const relay = sqlite ? createSharedWorkerRuntimeRelay() : undefined;
 const activity = new BroadcastChannel(journalActivityChannel(sqlite));
 const runtimeId = crypto.randomUUID();
 let active = 0;
@@ -75,16 +49,14 @@ const publish = () =>
 
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
-  port.addEventListener('message', ({ data, ports }) => {
-    if (sqlite && data?.kind === 'journal-sqlite-owner' && ports.length === 1) {
-      attachOwner(ports[0]);
-    }
+  relay?.attach(port);
+  port.addEventListener('message', ({ data }) => {
     if (data?.kind === 'journal-demo' && Number.isSafeInteger(data.delayMs))
       delayMs = Math.max(0, Math.min(15_000, data.delayMs));
   });
   serveMessagePort(port, async request => {
     if (request.family === 'runtime.activity') return inspect(request, undefined);
-    const requestHost = indexedDb ? (await indexedDb).dispatch : await requestOwner;
+    const requestHost = relay?.dispatch ?? (await indexedDb)!.dispatch;
     if (request.family !== 'operation') return requestHost(request);
     const parsed = parseOperationProtocolRequest(request.body);
     if (

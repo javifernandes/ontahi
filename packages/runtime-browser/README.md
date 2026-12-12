@@ -55,3 +55,28 @@ Use `connectDedicatedWorker(worker)` on the page and
 `serveDedicatedWorker(scope, createDispatch)` inside the Worker. The host initializes its
 storage before accepting requests. The client exposes a MessagePort transport and closes
 the port and terminates the Worker when disposed.
+
+## SharedWorker ingress and tab ownership
+
+Use `connectSharedWorkerRuntime(sharedWorker.port, { lockName, createWorker })` in each page
+when a DedicatedWorker must be owned by a tab. Use a lock name unique to the application
+deployment and supply a factory for the DedicatedWorker. Call `close()` when disposing of a
+page's client.
+
+In the SharedWorker, create one `createSharedWorkerRuntimeRelay()`, attach each tab's port,
+and dispatch Runtime Protocol requests through the relay. For a host that forwards every family,
+the port mount is:
+
+```ts
+const relay = createSharedWorkerRuntimeRelay();
+
+scope.onconnect = ({ ports: [tab] }) => {
+  relay.attach(tab);
+  serveMessagePort(tab, relay.dispatch);
+};
+```
+
+The Web Lock elects one tab. A remaining tab can open a new DedicatedWorker after the owner
+closes. The worker factory and the worker's storage setup belong to the application. The
+relay reports interrupted dispatches without replaying them. The Gratitude Journal uses this
+composition with SQLite OPFS and keeps its Activity reporting in the application.
