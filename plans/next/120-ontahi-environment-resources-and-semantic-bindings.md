@@ -15,6 +15,9 @@ Source plan: [100. Ontahi Framework Extraction](../done/100-ontahi-framework-ext
 Concrete pressure test:
 [165. Contextual Resource Bindings And Reusable Configuration Modules](../current/165-contextual-resource-bindings-and-reusable-configuration-modules.md)
 
+Related infrastructure research:
+[180. Semantic Runtime Infrastructure And Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md)
+
 ## Summary
 
 Explore how an Ontahi application assigns environment capabilities to semantic parts of its model without repeating technology choices on every entity or operation.

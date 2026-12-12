@@ -1,0 +1,150 @@
+# 180. Semantic Runtime Infrastructure And Control Plane
+
+Status: research
+
+Canonical ID: `ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane`
+
+Related plans:
+
+1. [142h. Distributed Execution Topologies](../backlog/142h-distributed-execution-topologies.md)
+2. [77. Domain Topology And Ontahí Explorer Layers](../next/77-domain-topology-and-graphos-layers.md)
+3. [148. Ontahí Devtools Runtime Inspection](../backlog/148-ontahi-devtools-runtime-inspection.md)
+4. [120. Environment Resources And Semantic Bindings](../next/120-ontahi-environment-resources-and-semantic-bindings.md)
+5. [150. Ontahí Devtools Semantic Console](../backlog/150-ontahi-devtools-semantic-console.md)
+6. [154. Semantic Program Kernel And Distributed Evaluation](154-semantic-program-kernel-and-distributed-evaluation.md)
+7. [160. Semantic Modules, Composition, And System Boundaries](160-semantic-modules-composition-and-system-boundaries.md)
+
+Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/execution-topology.md).
+
+## Summary
+
+Investigate whether Ontahí can represent the infrastructure executing an Application as an
+inspectable semantic system and, only after read-only evidence and simulation, support authorized
+topology changes. Preserve bidirectional traceability between domain meaning, behavior, execution
+placement, runtime instances, resources, guarantees, and physical hosts.
+
+This is a separate long-horizon research direction. It must not increase the scope of MessagePort,
+SharedWorker, or Node worker experiments.
+
+## Responsibility boundaries
+
+1. Plan 142h owns concrete execution-topology experiments and placement guarantees.
+2. Plan 77 owns layered navigation and visualization of semantic application structure.
+3. Plan 148 owns bounded read-only runtime diagnostics; it does not become an administrative API.
+4. Plan 120 owns requirements, capability/resource bindings, and the boundary with external
+   provisioning; it explicitly does not implement a cloud control plane.
+5. This plan owns the possible shared reflection model, simulation, administrative authority,
+   desired/observed state, and later reconciliation research.
+
+## Research thesis
+
+```mermaid
+flowchart TD
+    S["Semantic application"] --> E["Execution topology"]
+    E --> I["Runtime infrastructure"]
+    I --> O["Observed state"]
+    S --> Q["Bidirectional semantic queries"]
+    E --> Q
+    I --> Q
+    O --> Q
+```
+
+From an Operation, a consumer should eventually ask where it can and did execute, which resources
+and guarantees constrained placement, and what becomes unavailable if a runtime disappears. From a
+runtime or host, a consumer should ask which Operations, graph segments, and active invocations
+depend on it. These answers must not expose credentials or pretend an ephemeral observation is
+durable domain state.
+
+## Dependency-driven phases
+
+```mermaid
+flowchart LR
+    A["Concrete browser and Node topologies"] --> B["Runtime identity and capabilities"]
+    B --> C["Infrastructure semantic-model checkpoint"]
+    C --> D["Read-only reflection"]
+    D --> E["Devtools + CLI projections"]
+    E --> F["Topology validation and simulation"]
+    F --> G["Mutable local topology"]
+    G --> H["Infrastructure projection/materialization"]
+    H --> I["Reconciliation and optimization"]
+```
+
+### Phase 1: evidence checkpoint
+
+Wait for SharedWorker, worker_threads, and independent-process evidence. Inventory runtime identity,
+kind, application version, implementations, capabilities, connections, graph segments, authority,
+storage/resource bindings, active invocations, lifecycle, and health. Distinguish declared,
+resolved, discovered, and observed topology.
+
+### Phase 2: semantic-model checkpoint
+
+Test whether existing Ontahí Entities, Relations, Values, Operations, Selections, Queries, Events,
+and Projections can represent infrastructure naturally. Compare persistent identity with ephemeral
+runtime projections, time-series observations, and historical events. Avoid introducing a second
+unrelated object model merely because the subject is infrastructure.
+
+### Phase 3: read-only reflection
+
+Define the smallest provider-neutral contract needed by Devtools, Explorer, CLI, and agents. It
+must explain effective and rejected placements, connected runtimes, active invocations, resource
+bindings, and affected semantic subjects. Reflection remains authority-filtered and secret-free.
+
+### Phase 4: consumers
+
+Project the same contract into layered Explorer/Devtools views and a headless CLI. A terminal
+process is not assumed to have direct access to browser-local runtimes; explicit authorized
+diagnostic bridges remain deployment concerns.
+
+### Phase 5: simulation before mutation
+
+Validate and diff proposed topologies, identify affected Operations and guarantees, reject missing
+capabilities or authority, and explain impact before any administrative action exists.
+
+### Phase 6: mutable local topology
+
+Use a local Node supervisor as the first control-plane proof: add workers, observe registration,
+route future invocations, drain one worker without abandoning active work, and return to the
+original topology. Routing future work, creating instances, moving state, and migrating in-flight
+work remain separate operations.
+
+### Phase 7: materialization and reconciliation
+
+Compare levels of responsibility: describe, validate, project deployment artifacts, apply an
+approved change, and continuously reconcile. Ontahí may ultimately own semantic requirements and
+validation while delegating Docker, Kubernetes, Terraform/OpenTofu, CloudFormation, or provider
+resources to external systems.
+
+## Non-Goals
+
+1. No control-plane implementation before real multi-runtime evidence.
+2. No mutation hidden inside Plan 148 diagnostics or read-only reflection.
+3. No cloud provisioning in the first mutable experiment.
+4. No credentials, secrets, provider configuration, or raw infrastructure APIs in domain models.
+5. No assumption that routing new invocations migrates state or in-flight execution.
+6. No autonomous infrastructure changes without separate administrative authority, planning,
+   approval, audit, idempotency, limits, and rollback semantics.
+
+## Verification
+
+- [ ] Browser, Node thread, and independent-process evidence exists before the model checkpoint.
+- [ ] Declared, resolved, discovered, and observed topology have non-overlapping meanings.
+- [ ] Existing semantic primitives are evaluated before a new infrastructure object model.
+- [ ] One authority-filtered, secret-free reflection contract serves two independent consumers.
+- [ ] Domain-to-runtime and runtime-to-domain dependency queries are both demonstrable.
+- [ ] Simulation detects at least missing capability, authority incompatibility, unsupported
+      transaction guarantee, and affected active invocation before mutation.
+- [ ] The first mutable proof changes only a local Node worker topology and distinguishes routing,
+      lifecycle, state movement, and in-flight migration.
+- [ ] Administrative authority and read-only inspection remain separate.
+- [ ] External materialization adapters remain replaceable and provider details stay outside the
+      semantic application model.
+
+## Open Questions
+
+1. Which topology concepts deserve stable Entity identity and which are live projections or Events?
+2. Can an infrastructure Module remain inspectable when the inspected application is unavailable?
+3. Where do desired topology, observed topology, and reconciliation state live?
+4. Which reflection data is protocol-portable and which must remain host-local?
+5. Can topology variants reuse existing experimentation without making deployment policy a domain
+   input?
+6. What is the minimum administrative authority model for drain, scale, place, validate, and apply?

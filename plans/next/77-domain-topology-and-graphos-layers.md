@@ -15,6 +15,8 @@ Related plans:
 3. [76 Operation Input Metadata And UI](bookops://plans/76-operation-input-metadata-and-ui)
 4. [74d Graph Client Cache Rollout And Devtools](bookops://plans/74d-graph-client-cache-rollout-and-devtools)
 5. [73 Embedded Graph Ops Console](bookops://plans/73-embedded-graph-ops-console)
+6. [142h Distributed Execution Topologies](../backlog/142h-distributed-execution-topologies.md)
+7. [180 Semantic Runtime Infrastructure And Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md)
 
 ## Summary
 

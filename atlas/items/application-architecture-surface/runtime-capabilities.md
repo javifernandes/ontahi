@@ -27,6 +27,8 @@ relatedPlans:
   - ontahi://plans/146-ontahi-runtime-protocol
   - ontahi://plans/151-mysql-data-graph-storage
   - ontahi://plans/155-adapter-capability-completeness
+  - ontahi://plans/142h-distributed-execution-topologies
+  - ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane
 migratedFrom: bookops://atlas/application-architecture-surface/runtime-capabilities
 sourceCommit: 67713696
 ---

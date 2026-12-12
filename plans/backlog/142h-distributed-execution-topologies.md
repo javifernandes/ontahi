@@ -33,6 +33,94 @@ Related plans:
 4. [77. Domain Topology And Ontahí Explorer Layers](../next/77-domain-topology-and-graphos-layers.md)
 5. [146l. Event Brokers, Egress, And Durable Processing](146l-event-brokers-egress-and-processing.md)
 6. [160. Semantic Modules, Composition, And System Boundaries](../research/160-semantic-modules-composition-and-system-boundaries.md)
+7. [179. Browser-local Operation Runtime](../current/179-browser-local-operation-runtime.md)
+8. [142i. MessagePort And SharedWorker Browser Runtime](../next/142i-messageport-and-sharedworker-browser-runtime.md)
+9. [142j. Node Worker Operation Placement](142j-node-worker-operation-placement.md)
+10. [142k. Browser-local Durable Operation Recovery](142k-browser-local-durable-operation-recovery.md)
+11. [180. Semantic Runtime Infrastructure And Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md)
+
+## Current evidence and revised sequence
+
+PR #430 changes the starting point of this research. Ontahí now has a private
+`@ontahi/runtime-browser` workspace package, the Gratitude Journal, IndexedDB persistence, an
+in-process Runtime Protocol transport, and Devtools Activity and Console over the same browser
+Data Graph. PR #432 adds SQLite relational-read evidence but does not change the browser topology.
+
+The implemented browser application already composes:
+
+1. portable Entity and immediate Domain Operation declarations;
+2. a browser Operation host and shared UnitOfWork implementation;
+3. a transport-neutral Runtime Protocol dispatcher;
+4. a `RuntimeTransport` whose in-process `request` delegates directly to that dispatcher;
+5. a diagnostic transport router consumed by the UI and Devtools;
+6. replaceable in-memory, localStorage, and IndexedDB persistence.
+
+The missing first seam is therefore not a new protocol family or deployment DSL. The current
+`createBrowserApplication(...)` owns both runtime construction and the in-process client binding.
+The next experiment should expose the receiver/host independently and add a portable MessagePort
+request adapter around the existing envelope and dispatcher.
+
+The dependency-driven sequence is:
+
+```mermaid
+flowchart LR
+    A["Browser tab\nin-process"] --> B["MessagePort\ntransport"]
+    B --> C["SharedWorker\none shared runtime"]
+    C --> D["Node worker_threads\nmultiple runtimes"]
+    D --> E["Operation placement\ninside one application"]
+    E --> F["Independent process\nconfigurable transport"]
+    F --> G["Runtime discovery\nand reflection"]
+    G --> H["Simulation"]
+    H --> I["Mutable local\ncontrol plane"]
+```
+
+Each arrow adds one dominant variable. Browser in-process versus SharedWorker changes the host and
+transport while retaining one runtime, graph, storage binding, domain, and client contract. The
+Node worker experiment then changes runtime multiplicity and execution placement without also
+introducing a network or storage partition. Independent processes come only after worker_threads
+prove placement with the same portable MessagePort-shaped boundary.
+
+Browser durability remains a parallel follow-up. IndexedDB currently persists Entity rows, not a
+restartable Operation run and checkpoint. Recovery after all tabs close is valuable but is not a
+prerequisite for proving Node execution placement.
+
+## Two hypotheses that must remain distinct
+
+```mermaid
+flowchart TB
+    subgraph Shared["SharedWorker: multiple clients, one runtime"]
+      T1["Tab A"] <-->|MessagePort| BR["Browser Runtime"]
+      T2["Tab B"] <-->|MessagePort| BR
+      DT["Devtools"] <-->|MessagePort| BR
+      BR --> IDB[("IndexedDB")]
+    end
+
+    subgraph Distributed["Node workers: multiple runtimes, one semantic application"]
+      WEB["Node Web Runtime"] <-->|MessagePort| CPU["Node Worker Runtime"]
+      WEB --> DB[("Shared storage")]
+      CPU --> DB
+    end
+```
+
+The SharedWorker experiment proves client independence, shared graph ownership, and runtime
+lifecycle visibility. It does **not** prove distributed Operation placement: all Operations still
+execute inside one Browser Runtime. The Node experiment must prove a semantic invocation crossing
+between identified runtimes and must contain a negative assertion that prevents silent local
+fallback.
+
+## Experimental controls
+
+| Phase                | Clients | Runtime instances | Execution placement | Transport                          | Storage question            |
+| -------------------- | ------: | ----------------: | ------------------- | ---------------------------------- | --------------------------- |
+| Browser in-process   |       1 |                 1 | local               | direct adapter                     | existing IndexedDB          |
+| Browser SharedWorker |      2+ |                 1 | local to worker     | MessagePort                        | same IndexedDB owner        |
+| Node worker_threads  |      1+ |                 2 | selected Operation  | MessagePort                        | one shared existing adapter |
+| Node processes       |      1+ |                2+ | selected Operation  | HTTP or another configured adapter | unchanged first             |
+
+The same topology parity scenario should retain semantic Entity and Operation identities, domain
+declarations, portable implementation source, supported outcomes, Ref materialization, and
+authority checks. Evidence must also identify the actual runtime instance, correlate both sides of
+the boundary, and reject an incompatible or unavailable placement without local fallback.
 
 ## Working thesis
 
@@ -170,16 +258,26 @@ authorization or caller-selected authority.
 
 ## Research slices
 
-1. Inventory the meanings currently carried by Operation exposure, graph bindings, runtime
-   capabilities, execution identity, and authority.
-2. Prove one application composed from two explicitly identified graph segments.
-3. Add one portable Operation proof whose evaluation and graph-effect placement differ.
-4. Add one partitioned population proof, such as two tenants with distinct placement, and show that
-   the same Entity and Operation identities survive routing.
-5. Make selected route, rejected guarantees, correlation, and cross-runtime causality observable.
-6. Add one remote Event subscription whose declaration remains semantic while delivery placement
-   resolves to another identified runtime.
-7. Only then propose a minimal reflected vocabulary and migration from current exposure metadata.
+1. **MessagePort and SharedWorker:** extract the browser receiver from its in-process binding, add a
+   browser/Node-shaped MessagePort adapter, and prove two tabs plus Devtools share one Gratitude
+   Journal runtime, graph, persistence binding, and diagnostic stream.
+2. **Node worker runtime:** reuse the adapter with `worker_threads`, introduce explicit runtime
+   identity evidence, and execute one meaningful portable Operation in a real worker with no local
+   fallback.
+3. **Operation placement:** select local or worker execution through application composition while
+   preserving domain declarations and implementation source; specify nested invocation, authority,
+   Ref reconstruction, UnitOfWork, failure, cancellation, and correlation boundaries.
+4. **Independent process:** replace the thread boundary with a separately started process and one
+   existing or minimal network transport without changing placement semantics or storage.
+5. **Graph placement:** prove one application composed from two explicitly identified graph
+   segments, then add a portable Operation whose evaluation and graph-effect placement differ.
+6. **Population placement:** route one domain-derived partition, such as two tenants, to different
+   placements while retaining common semantic identities.
+7. **Reflection:** expose the selected route, runtime identity, rejected guarantees, and causal
+   evidence through one read-only contract independent of Devtools and CLI.
+8. **Remote Events:** add one remote Event subscription only after request/result placement is
+   proven, preserving the different lifecycle semantics.
+9. Only then propose mutable topology, reconciliation, or infrastructure materialization.
 
 ## Open questions
 
@@ -202,6 +300,17 @@ authorization or caller-selected authority.
 
 ## Acceptance Checklist
 
+- [x] Browser-local and Node hosts execute the same Gratitude Journal declarations and portable
+      immediate Operation implementations (PR #430).
+- [x] The browser host exposes Runtime Protocol and Devtools over an instrumentable in-process
+      `RuntimeTransport` (PR #430).
+- [ ] Switching the Gratitude Journal between in-process and SharedWorker deployment requires only
+      host composition; domain declarations and UI-facing semantic clients stay unchanged.
+- [ ] Two independent tabs share one Browser Runtime, graph, IndexedDB binding, and observable
+      execution, and one tab can continue after the other disconnects.
+- [ ] The same MessagePort adapter works against a real Node `worker_threads` boundary.
+- [ ] One selected Operation executes in the worker with explicit runtime identity and a negative
+      assertion proving no local fallback occurred.
 - [ ] One concrete distributed topology supplies the motivating evidence.
 - [ ] Required guarantees are semantic and testable rather than provider labels.
 - [ ] Authority-serialized and merge-safe execution remain distinct.
@@ -215,3 +324,24 @@ authorization or caller-selected authority.
 - [ ] Reflection can explain why an Operation executes here, dispatches elsewhere, or is unavailable.
 - [ ] Cross-runtime Reads, Commands, Operations, and Event deliveries preserve one semantic
       identity space without pretending their execution and delivery lifecycles are equivalent.
+
+## Decisions
+
+1. Begin with browser SharedWorker because PR #430 supplies a complete semantic fixture and an
+   existing in-process control topology. This reduces simultaneous variables before Node placement.
+2. Reuse Runtime Protocol envelopes, dispatcher, `RuntimeTransport`, router, diagnostics, and
+   family-specific observation. Do not create a second worker RPC protocol.
+3. Keep environment bindings platform-specific at the edge: browser `MessagePort` and Node
+   `worker_threads.MessagePort` need not share TypeScript globals, but they must implement one
+   portable adapter contract and conformance suite.
+4. Keep SharedWorker and distributed placement as separate proofs: client multiplicity is not
+   runtime multiplicity.
+5. Do not block Node workers on browser checkpoint recovery.
+6. Establish read-only reflection before Devtools/CLI projections and simulation before mutation.
+
+## Closure / Evolution
+
+This umbrella remains backlog research. Plan 142i is the smallest executable next slice. Plan 142j
+depends on its transport seam and owns the first genuine multi-runtime proof. Plan 142k is an
+independent durability branch. Plan 180 owns the long-horizon infrastructure and control-plane
+questions so they cannot inflate the first two experiments.
