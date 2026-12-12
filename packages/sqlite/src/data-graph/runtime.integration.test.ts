@@ -2,7 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createEntityRef, field, mutateEntity, query, type GraphCommandSpec } from '@ontahi/core';
+import {
+  createEntityRef,
+  entity as defineEntity,
+  field,
+  mutateEntity,
+  query,
+  type GraphCommandSpec,
+} from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
 import { ontahi } from '@ontahi/core/runtime/server';
 import { Deferred, Effect, Fiber } from 'effect';
@@ -14,6 +21,7 @@ import { dataGraphRuntimeConformance } from '../../../sql/src/data-graph/runtime
 import {
   createSqliteDataGraphRuntime,
   createSqliteDataGraphStorage,
+  sqliteMapping,
   type SqliteDataGraphDatabase,
 } from './index.js';
 
@@ -58,8 +66,302 @@ const insert = (id: string, slug = id): GraphCommandSpec => ({
   payload: { id, slug, title: id, published: false, note: null },
 });
 const byId = (id: string) => query(Book).where(row => row.id.eq(id));
+const busyFailure = {
+  _tag: 'Left',
+  left: { reason: 'execution_failed', cause: { errcode: 5 } },
+};
 
 describe.skipIf(!sqlite)('SQLite Data Graph storage', () => {
+  it('round-trips supported field values through RETURNING and a fresh connection', async () => {
+    const fixture = await databaseFixture();
+    const Kind = defineEntity('StoredKind', { id: field.number() })
+      .locators({ byId: 'id' })
+      .identity('byId');
+    const StoredRecord = defineEntity('StoredRecord', {
+      id: field.id(),
+      title: field.string(),
+      whole: field.number(),
+      fraction: field.number(),
+      enabled: field.boolean(),
+      state: field.enum(['ready', 'done']),
+      metadata: field.nullable(field.json()),
+      kind: field.nullable(field.ref(Kind)),
+    });
+    const recordMappings = [
+      sqliteMapping({ entity: Kind, table: 'stored_kinds', columns: { id: 'id' } }),
+      sqliteMapping({
+        entity: StoredRecord,
+        table: 'stored_records',
+        columns: {
+          id: 'id',
+          title: 'title',
+          whole: 'whole',
+          fraction: 'fraction',
+          enabled: 'enabled',
+          state: 'state',
+          metadata: 'metadata',
+          kind: 'kind_id',
+        },
+      }),
+    ];
+    try {
+      fixture.database.exec(`
+        CREATE TABLE stored_kinds (id INTEGER PRIMARY KEY);
+        CREATE TABLE stored_records (
+          id TEXT PRIMARY KEY, title TEXT, whole INTEGER, fraction REAL, enabled INTEGER,
+          state TEXT, metadata TEXT, kind_id INTEGER REFERENCES stored_kinds(id)
+        );
+        INSERT INTO stored_kinds VALUES (42);
+      `);
+      const records = [
+        {
+          id: 'populated',
+          title: 'Gratitud por un café ☕',
+          whole: Number.MAX_SAFE_INTEGER,
+          fraction: -12.25,
+          enabled: true,
+          state: 'ready',
+          metadata: { notes: ['café', 0, false, null], empty: {} },
+          kind: createEntityRef(Kind, { id: 42 }),
+        },
+        {
+          id: 'nullable',
+          title: '',
+          whole: 0,
+          fraction: 0.5,
+          enabled: false,
+          state: 'done',
+          metadata: null,
+          kind: null,
+        },
+        {
+          id: 'array',
+          title: 'JSON array',
+          whole: -1,
+          fraction: 1.5,
+          enabled: false,
+          state: 'done',
+          metadata: ['first', { nested: true }],
+          kind: null,
+        },
+      ];
+      const runtime = createSqliteDataGraphRuntime({
+        database: fixture.database,
+        mappings: recordMappings,
+      });
+      const returning = [
+        'id',
+        'title',
+        'whole',
+        'fraction',
+        'enabled',
+        'state',
+        'metadata',
+        'kind',
+      ];
+      for (const record of records) {
+        const command: GraphCommandSpec = {
+          kind: 'command',
+          operation: 'insert',
+          root: StoredRecord,
+          selection: { kind: 'none' },
+          payload: record,
+          returning,
+          cardinality: 'one',
+        };
+        expect(await Effect.runPromise(runtime.runCommand(command))).toEqual(record);
+      }
+      expect(
+        fixture.database
+          .prepare(
+            'SELECT enabled, typeof(metadata) AS metadataType, kind_id FROM stored_records WHERE id = ?',
+          )
+          .all('populated'),
+      ).toEqual([{ enabled: 1, metadataType: 'text', kind_id: 42 }]);
+      const reopened = new sqlite!.DatabaseSync(fixture.filename);
+      try {
+        const restored = createSqliteDataGraphRuntime({
+          database: reopened,
+          mappings: recordMappings,
+        });
+        for (const record of records) {
+          expect(
+            await Effect.runPromise(
+              restored.get(
+                query(StoredRecord).where(row => row.id.eq(record.id)),
+                undefined,
+              ),
+            ),
+          ).toEqual(record);
+        }
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('reports unsupported parameters and stored representations without committing rejected writes', async () => {
+    const fixture = await databaseFixture();
+    const Value = defineEntity('StoredValue', {
+      id: field.id(),
+      scalar: field.string(),
+      enabled: field.boolean(),
+      metadata: field.json(),
+    });
+    try {
+      fixture.database.exec(`
+        CREATE TABLE stored_values (id TEXT PRIMARY KEY, scalar TEXT, enabled INTEGER, metadata TEXT);
+        INSERT INTO stored_values VALUES
+          ('blob', x'00ff', 1, '{}'),
+          ('boolean', 'ok', 2, '{}'),
+          ('json-blob', 'ok', 0, x'7b7d'),
+          ('json-syntax', 'ok', 0, '{');
+      `);
+      const runtime = createSqliteDataGraphRuntime({
+        database: fixture.database,
+        mappings: [
+          sqliteMapping({
+            entity: Value,
+            table: 'stored_values',
+            columns: { id: 'id', scalar: 'scalar', enabled: 'enabled', metadata: 'metadata' },
+          }),
+        ],
+      });
+      const rejectedParameters = [
+        NaN,
+        Infinity,
+        -Infinity,
+        1n,
+        undefined,
+        new Date('2026-12-11T00:00:00Z'),
+        new Uint8Array([1]),
+        { arbitrary: true },
+        [1],
+      ];
+      const write = (payload: Record<string, unknown>) =>
+        runtime.runCommand({
+          kind: 'command',
+          operation: 'insert',
+          root: Value,
+          selection: { kind: 'none' },
+          payload: { id: 'rejected', enabled: true, metadata: {}, ...payload },
+        });
+      const failure = (cause: Error) => ({
+        _tag: 'Left',
+        left: { reason: 'execution_failed', cause },
+      });
+      for (const scalar of rejectedParameters) {
+        expect(await Effect.runPromise(Effect.either(write({ scalar })))).toMatchObject(
+          failure(
+            new TypeError(
+              'SQLite Data Graph expects a finite number, string, boolean, or null parameter.',
+            ),
+          ),
+        );
+      }
+      expect(
+        await Effect.runPromise(Effect.either(write({ scalar: 'ok', metadata: { value: 1n } }))),
+      ).toMatchObject(failure(expect.any(TypeError)));
+      expect(await Effect.runPromise(runtime.count(query(Value), undefined))).toBe(4);
+      const badRows = [
+        ['blob', new TypeError('Unsupported SQLite value for StoredValue.scalar.')],
+        ['boolean', new TypeError('Invalid SQLite boolean for StoredValue.enabled.')],
+        ['json-blob', new TypeError('Expected SQLite JSON text for StoredValue.metadata.')],
+        ['json-syntax', expect.any(SyntaxError)],
+      ] as const;
+      for (const [id, cause] of badRows) {
+        const read = query(Value).where(row => row.id.eq(id));
+        expect(await Effect.runPromise(Effect.either(runtime.get(read, undefined)))).toMatchObject(
+          failure(cause),
+        );
+      }
+      await Effect.runPromise(write({ id: 'valid', scalar: 'ok' }));
+      expect(await Effect.runPromise(runtime.count(query(Value), undefined))).toBe(5);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it.each(['DELETE', 'WAL'])(
+    'rejects a competing writer before running its transaction and allows retry after commit (%s)',
+    async journalMode => {
+      const fixture = await databaseFixture();
+      const second = new sqlite!.DatabaseSync(fixture.filename);
+      try {
+        expect(fixture.database.prepare(`PRAGMA journal_mode = ${journalMode}`).all()).toEqual([
+          { journal_mode: journalMode.toLowerCase() },
+        ]);
+        second.exec('PRAGMA busy_timeout = 0');
+        const contender = createSqliteDataGraphRuntime({ database: second, mappings });
+        let attempts = 0;
+        const write = contender.transaction(tx =>
+          Effect.sync(() => {
+            attempts += 1;
+          }).pipe(Effect.zipRight(tx.runCommand(insert('contender')))),
+        );
+
+        await Effect.runPromise(
+          fixture.runtime.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.runCommand(insert('first-writer'));
+              expect(yield* contender.get(byId('first-writer'), undefined)).toBeNull();
+              expect(yield* Effect.either(write)).toMatchObject(busyFailure);
+              expect(attempts).toBe(0);
+            }),
+          ),
+        );
+        expect(
+          await Effect.runPromise(contender.get(byId('first-writer'), undefined)),
+        ).toMatchObject({ id: 'first-writer' });
+        expect(await Effect.runPromise(contender.get(byId('contender'), undefined))).toBeNull();
+        await Effect.runPromise(write);
+        expect(attempts).toBe(1);
+        expect(
+          await Effect.runPromise(fixture.runtime.get(byId('contender'), undefined)),
+        ).toMatchObject({ id: 'contender' });
+      } finally {
+        second.close();
+        await fixture.close();
+      }
+    },
+  );
+
+  it('rolls back the whole write transaction when a reader blocks commit in rollback-journal mode', async () => {
+    const fixture = await databaseFixture();
+    const reader = new sqlite!.DatabaseSync(fixture.filename);
+    try {
+      fixture.database.exec('PRAGMA journal_mode = DELETE; PRAGMA busy_timeout = 0');
+      reader.exec('BEGIN');
+      reader.prepare('SELECT id FROM books').all();
+
+      const write = fixture.runtime.transaction(tx =>
+        Effect.gen(function* () {
+          yield* tx.runCommand(insert('pending-one'));
+          yield* tx.runCommand(insert('pending-two'));
+          expect(yield* tx.get(byId('pending-two'), undefined)).toMatchObject({
+            id: 'pending-two',
+          });
+        }),
+      );
+      expect(await Effect.runPromise(Effect.either(write))).toMatchObject(busyFailure);
+      reader.exec('ROLLBACK');
+      expect(await Effect.runPromise(fixture.runtime.count(query(Book), undefined))).toBe(2);
+
+      await Effect.runPromise(write);
+      expect(reader.prepare('SELECT id FROM books ORDER BY id').all()).toEqual([
+        { id: 'book-1' },
+        { id: 'book-2' },
+        { id: 'pending-one' },
+        { id: 'pending-two' },
+      ]);
+    } finally {
+      reader.close();
+      await fixture.close();
+    }
+  });
+
   it('distinguishes JSON strings and numbers in reads, reflection and mutation guards', async () => {
     const fixture = await databaseFixture();
     const Item = entity({

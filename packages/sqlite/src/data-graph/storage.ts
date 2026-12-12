@@ -172,6 +172,7 @@ export const createSqliteDataGraphStorage = (options: {
   const lock = connectionLock(options.database);
   return {
     kind: 'sqlite',
+    graphReadCapabilities: { relationSelections: true },
     bindEntities: declarations => {
       entities = [...declarations];
       mappings = options.mappings ?? inferSqlMappings(declarations, options);

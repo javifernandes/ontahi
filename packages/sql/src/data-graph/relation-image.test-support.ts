@@ -63,5 +63,10 @@ export const contextualGraph = () => {
     ],
   };
   const chapters = Selection.where(Book, b => b.visible.eq(true)).parts.chapters;
-  return { Book, Node: Nodes, Tag, mappings, dataset, chapters };
+  const bookTags = [
+    ['b1', 't1'],
+    ['b2', 't1'],
+    ['b2', 't2'],
+  ] as const;
+  return { Book, Node: Nodes, Tag, mappings, dataset, chapters, bookTags };
 };
