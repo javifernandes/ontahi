@@ -23,8 +23,10 @@ export type OntahiDevtoolsProps = {
   readonly console?: OntahiDevtoolsConsoleConfiguration | false;
   readonly diagnostics?: OntahiDiagnostics;
   readonly initiallyOpen?: boolean;
+  readonly openPreferenceKey?: string;
   readonly applicationSettings?: ReactNode;
   readonly runtimeTransport?: RuntimeTransport<any>;
+  readonly runtimeActivityTransport?: RuntimeTransport;
 };
 
 export const OntahiDevtools = ({
@@ -32,8 +34,10 @@ export const OntahiDevtools = ({
   clientCache,
   diagnostics,
   initiallyOpen = false,
+  openPreferenceKey,
   applicationSettings,
   runtimeTransport,
+  runtimeActivityTransport,
 }: OntahiDevtoolsProps) => {
   const clientContext = useOntahiClientContext();
   const resolvedRuntimeTransport = runtimeTransport ?? clientContext?.runtimeTransport;
@@ -58,7 +62,24 @@ export const OntahiDevtools = ({
     [resolvedClientCache],
   );
   useEffect(() => () => history?.dispose(), [history]);
-  const [open, setOpen] = useState(initiallyOpen);
+  const [open, setOpen] = useState(() => {
+    if (!openPreferenceKey) return initiallyOpen;
+    try {
+      const saved = globalThis.localStorage?.getItem(openPreferenceKey);
+      return saved === 'open' || (saved !== 'closed' && initiallyOpen);
+    } catch {
+      return initiallyOpen;
+    }
+  });
+  const updateOpen = (next: boolean) => {
+    setOpen(next);
+    if (!openPreferenceKey) return;
+    try {
+      globalThis.localStorage?.setItem(openPreferenceKey, next ? 'open' : 'closed');
+    } catch {
+      // Opening the panel still works when storage is unavailable.
+    }
+  };
   const [height, setHeight] = useState(defaultDevtoolsPanelHeight);
   if (!resolvedDiagnostics) return null;
   return open ? (
@@ -69,15 +90,16 @@ export const OntahiDevtools = ({
       applicationSettings={applicationSettings}
       diagnostics={resolvedDiagnostics}
       runtimeTransport={resolvedRuntimeTransport}
+      runtimeActivityTransport={runtimeActivityTransport}
       height={height}
       resize={setHeight}
-      close={() => setOpen(false)}
+      close={() => updateOpen(false)}
     />
   ) : (
     <button
       type='button'
       style={styles.launcher}
-      onClick={() => setOpen(true)}
+      onClick={() => updateOpen(true)}
       aria-label='Open Ontahí Devtools'
       title='Open Ontahí Devtools'
     >

@@ -3,52 +3,60 @@ import { createRuntimeProtocolExchange } from '@ontahi/core/runtime/protocol';
 import { createDiagnosticRuntimeTransportRouter } from '@ontahi/devtools';
 import {
   connectMessagePort,
-  createBrowserApplicationHost,
   createBrowserOperationClient,
-  createIndexedDbPersistence,
   serveMessagePort,
 } from '@ontahi/runtime-browser';
 
-import { entryOn, JournalEntry, journalOperations } from './entities/journal-entry.js';
-
-const redact = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(redact);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      key,
-      key === 'text' || key === 'gratitudes' ? '[privado]' : redact(item),
-    ]),
-  );
-};
+import { entryOn, JournalEntry, journalOperationInputs } from './entities/journal-entry.js';
+import {
+  createJournalHost,
+  journalActivityChannel,
+  redactJournalPayload,
+  type JournalActivity,
+} from './journal-host.js';
 
 export const createLocalJournalRuntime = async () => {
-  const application = await createBrowserApplicationHost({
-    entities: [{ definition: JournalEntry }],
-    storage: createIndexedDbPersistence({ namespace: 'ontahi.gratitude-journal' }),
-    bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
-  });
-  const channel =
-    new URLSearchParams(location.search).get('transport') === 'message-port'
-      ? new MessageChannel()
+  const params = new URLSearchParams(location.search);
+  const mode = params.get('transport');
+  const activity =
+    mode === 'shared-worker' ? new BroadcastChannel(journalActivityChannel) : undefined;
+  let latest: JournalActivity | undefined;
+  let listener: ((snapshot: JournalActivity) => void) | undefined;
+  if (activity) {
+    activity.onmessage = ({ data }: MessageEvent<JournalActivity>) => {
+      latest = data;
+      listener?.(data);
+    };
+  }
+  const worker =
+    mode === 'shared-worker'
+      ? new SharedWorker(new URL('./journal.shared-worker.ts', import.meta.url), {
+          type: 'module',
+          name: 'gratitude-journal',
+        })
       : undefined;
-  const stop = channel && serveMessagePort(channel.port1, application.dispatch);
-  const client = channel && connectMessagePort(channel.port2);
+  worker?.port.postMessage({ kind: 'journal-demo', delayMs: Number(params.get('delay')) });
+  const application = worker ? undefined : await createJournalHost();
+  const channel = mode === 'message-port' ? new MessageChannel() : undefined;
+  const stop = channel && application && serveMessagePort(channel.port1, application.dispatch);
+  const port = worker?.port ?? channel?.port2;
+  const client = port && connectMessagePort(port);
   if (client) {
     window.addEventListener('pagehide', event => {
       if (event.persisted) return;
       client.close();
       stop?.();
+      activity?.close();
     });
   }
   const transport = createDiagnosticRuntimeTransportRouter({
     transports: {
       browser: client?.transport ?? {
         descriptor: { kind: 'in-process' },
-        request: application.dispatch,
+        request: application!.dispatch,
       },
     },
-    diagnostics: { capturePayloads: true, redact },
+    diagnostics: { capturePayloads: true, redact: redactJournalPayload },
   });
   const exchange = createRuntimeProtocolExchange({ transport });
   return {
@@ -70,6 +78,23 @@ export const createLocalJournalRuntime = async () => {
       return response.value;
     },
     transport,
-    consoleEntities: application.model,
+    runtimeActivityTransport: worker ? client?.transport : undefined,
+    consoleEntities: [
+      {
+        definition: JournalEntry,
+        domain: Object.fromEntries(
+          Object.entries(journalOperationInputs).map(([name, input]) => [
+            name,
+            { name, id: `JournalEntry.${name}`, entityName: 'JournalEntry', input },
+          ]),
+        ),
+      },
+    ],
+    onSharedActivity:
+      activity &&
+      ((observe: (snapshot: JournalActivity) => void) => {
+        listener = observe;
+        if (latest) observe(latest);
+      }),
   };
 };

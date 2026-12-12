@@ -4,7 +4,8 @@ import { JournalEntry } from './entities/journal-entry.js';
 import { createLocalJournalRuntime } from './local-runtime.js';
 
 export const mount = async () => {
-  const { read, execute, transport, consoleEntities } = await createLocalJournalRuntime();
+  const { read, execute, transport, runtimeActivityTransport, consoleEntities, onSharedActivity } =
+    await createLocalJournalRuntime();
   const form = document.querySelector<HTMLFormElement>('#form')!;
   const input = document.querySelector<HTMLTextAreaElement>('#gratitude')!;
   const button = form.querySelector('button')!;
@@ -85,6 +86,15 @@ export const mount = async () => {
   });
 
   await refresh();
+  const activity = document.querySelector<HTMLElement>('#shared-activity')!;
+  let revision: number | undefined;
+  onSharedActivity?.(snapshot => {
+    activity.hidden = false;
+    activity.textContent = `Runtime compartido ${snapshot.runtimeId.slice(0, 8)} · ${snapshot.active} en curso`;
+    if (revision !== snapshot.revision)
+      void refresh().catch(cause => console.error('No se pudo actualizar el diario.', cause));
+    revision = snapshot.revision;
+  });
   scheduleMidnight();
   document.addEventListener('visibilitychange', refreshAtDayBoundary);
   window.addEventListener('pageshow', refreshAtDayBoundary);
@@ -92,6 +102,8 @@ export const mount = async () => {
   document.querySelector<HTMLElement>('#journal')!.hidden = false;
 
   void import('./devtools.js')
-    .then(({ mountDevtools }) => mountDevtools({ transport, entities: consoleEntities, refresh }))
+    .then(({ mountDevtools }) =>
+      mountDevtools({ transport, runtimeActivityTransport, entities: consoleEntities, refresh }),
+    )
     .catch(error => console.error('No se pudo abrir Ontahí Devtools.', error));
 };

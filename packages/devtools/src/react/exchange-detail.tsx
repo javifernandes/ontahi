@@ -18,9 +18,9 @@ import { JsonView } from './json-view.js';
 import { RuntimeTrace } from './runtime-trace.js';
 import { SemanticPayload } from './semantic-payload.js';
 
-type PayloadMode = 'visual' | 'body-json' | 'envelope';
+type PayloadMode = 'visual' | 'json';
 
-const PayloadPanel = ({
+export const PayloadPanel = ({
   title,
   body,
   envelope,
@@ -30,17 +30,17 @@ const PayloadPanel = ({
   readonly envelope?: DiagnosticProtocolEnvelope | RecordValue;
 }) => {
   const [mode, setMode] = useState<PayloadMode>('visual');
-  const displayed = mode === 'envelope' ? envelope : body;
+  const [includeEnvelope, setIncludeEnvelope] = useState(false);
+  const displayed = mode === 'json' && includeEnvelope ? envelope : body;
   return (
     <section style={styles.payloadPanel} aria-label={`${title} detail`}>
       <header style={styles.payloadHeader}>
         <h4 style={styles.payloadTitle}>{title}</h4>
-        <span style={styles.modes} aria-label={`${title} view mode`}>
+        <span style={styles.modes} role='group' aria-label={`${title} view mode`}>
           {(
             [
               ['visual', 'Visual'],
-              ['body-json', 'Body JSON'],
-              ['envelope', 'Envelope'],
+              ['json', 'JSON'],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -56,12 +56,27 @@ const PayloadPanel = ({
         </span>
       </header>
       <div style={styles.payloadBody}>
-        {displayed === undefined ? (
+        {mode === 'json' && (body !== undefined || envelope !== undefined) ? (
+          <JsonView
+            value={displayed}
+            label={`${title} JSON`}
+            toolbarAction={
+              envelope !== undefined ? (
+                <button
+                  type='button'
+                  style={{ ...styles.mode, ...(includeEnvelope ? styles.activeMode : {}) }}
+                  aria-pressed={includeEnvelope}
+                  onClick={() => setIncludeEnvelope(value => !value)}
+                >
+                  Envelope
+                </button>
+              ) : null
+            }
+          />
+        ) : displayed === undefined ? (
           <div style={styles.empty}>No captured payload for this side of the exchange.</div>
-        ) : mode === 'visual' ? (
-          <SemanticPayload value={body} />
         ) : (
-          <JsonView value={displayed} label={`${title} JSON`} />
+          <SemanticPayload value={body} />
         )}
       </div>
     </section>

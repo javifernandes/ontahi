@@ -190,7 +190,7 @@ describe('OntahiDevtools', () => {
       expect(screen.getByText('Try Devtools')).toBeTruthy();
 
       const requestDetail = screen.getByRole('region', { name: 'Request detail' });
-      fireEvent.click(within(requestDetail).getByRole('button', { name: 'Body JSON' }));
+      fireEvent.click(within(requestDetail).getByRole('button', { name: 'JSON' }));
       expect(requestDetail.querySelector('[role="tree"]')?.textContent).toContain(
         '"kind":"graph-read"',
       );
@@ -650,7 +650,7 @@ describe('OntahiDevtools', () => {
       expect(response.queryByText('invocation-result')).toBeNull();
       expect(response.queryByText('ok')).toBeNull();
 
-      fireEvent.click(request.getByRole('button', { name: 'Body JSON' }));
+      fireEvent.click(request.getByRole('button', { name: 'JSON' }));
       expect(request.getByRole('button', { name: 'Copy Request JSON' })).toBeTruthy();
       expect(request.getByText(/"operationId"/)).toBeTruthy();
       expect(request.getByText(/"entity-ref"/)).toBeTruthy();

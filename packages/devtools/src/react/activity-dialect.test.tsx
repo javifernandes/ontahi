@@ -73,7 +73,7 @@ it(
     });
     const detailElement = screen.getByRole('region', { name: 'Request detail' });
     const detail = within(detailElement);
-    fireEvent.click(detail.getByRole('button', { name: 'Body JSON' }));
+    fireEvent.click(detail.getByRole('button', { name: 'JSON' }));
     const json = detailElement.querySelector('[role="tree"]')?.textContent;
     expect(JSON.parse(json!)).toEqual(envelope.body);
     act(() => authoringDialectPreference.set('ts'));

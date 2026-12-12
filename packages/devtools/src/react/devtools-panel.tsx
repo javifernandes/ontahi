@@ -31,6 +31,7 @@ import { GraphObservationDetail } from './graph-observation-detail.js';
 import { jsonViewCss } from './json-view.js';
 import { OperationProgressDetail } from './operation-progress-detail.js';
 import { PanelResizer } from './panel-resizer.js';
+import { RuntimeActivity } from './runtime-activity.js';
 import { RuntimeTransportSettings } from './runtime-transport-settings.js';
 
 export type DevtoolsPanelProps = {
@@ -40,6 +41,7 @@ export type DevtoolsPanelProps = {
   readonly consoleOptions?: OntahiDevtoolsConsoleOptions;
   readonly diagnostics: OntahiDiagnostics;
   readonly runtimeTransport?: RuntimeTransport<any>;
+  readonly runtimeActivityTransport?: RuntimeTransport;
   readonly height: number;
   readonly resize: (height: number) => void;
   readonly close: () => void;
@@ -52,6 +54,7 @@ export const DevtoolsPanel = ({
   history,
   diagnostics,
   runtimeTransport,
+  runtimeActivityTransport,
   height,
   resize,
   close,
@@ -68,6 +71,10 @@ export const DevtoolsPanel = ({
     diagnostics.inspect,
   );
   const [view, setView] = useState<'activity' | 'console' | 'cache' | 'settings'>('activity');
+  const [activitySource, setActivitySource] = useState<'local' | 'shared'>('local');
+  const [sharedClearRevision, setSharedClearRevision] = useState(0);
+  const [hiddenSharedIds, setHiddenSharedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const showShared = activitySource === 'shared' && Boolean(runtimeActivityTransport);
   const [settingsSection, setSettingsSection] = useState(
     applicationSettings ? 'Application' : 'Authoring',
   );
@@ -108,6 +115,10 @@ export const DevtoolsPanel = ({
   const activeActivity = selectedActivity ?? filteredActivities[0];
 
   const clear = () => {
+    if (showShared) {
+      setSharedClearRevision(value => value + 1);
+      return;
+    }
     diagnostics.clear();
     setSelected(undefined);
   };
@@ -175,6 +186,15 @@ export const DevtoolsPanel = ({
         </section>
       );
     }
+    if (showShared && runtimeActivityTransport)
+      return (
+        <RuntimeActivity
+          transport={runtimeActivityTransport}
+          clearRevision={sharedClearRevision}
+          hiddenIds={hiddenSharedIds}
+          setHiddenIds={setHiddenSharedIds}
+        />
+      );
     return (
       <div style={styles.workspace}>
         <section style={styles.sidebar} aria-label='Runtime traffic'>
@@ -256,7 +276,8 @@ export const DevtoolsPanel = ({
               onClick={() => setView('activity')}
               aria-pressed={view === 'activity'}
             >
-              Activity <span style={styles.count}>{filteredActivities.length}</span>
+              Activity{' '}
+              {!showShared ? <span style={styles.count}>{filteredActivities.length}</span> : null}
             </button>
             <button
               type='button'
@@ -276,6 +297,24 @@ export const DevtoolsPanel = ({
             </button>
           </nav>
           <span style={styles.headerActions}>
+            {view === 'activity' && runtimeActivityTransport ? (
+              <span role='group' aria-label='Activity source'>
+                {(['local', 'shared'] as const).map(source => (
+                  <button
+                    key={source}
+                    type='button'
+                    aria-pressed={activitySource === source}
+                    style={{
+                      ...styles.view,
+                      ...(activitySource === source ? styles.activeView : {}),
+                    }}
+                    onClick={() => setActivitySource(source)}
+                  >
+                    {source === 'local' ? 'Local' : 'Shared'}
+                  </button>
+                ))}
+              </span>
+            ) : null}
             {view === 'activity' ? (
               <button type='button' style={styles.subtleButton} onClick={clear}>
                 Clear

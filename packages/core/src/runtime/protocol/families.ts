@@ -1,3 +1,4 @@
+import { runtimeActivityProtocolFamily } from './activity.js';
 import { dataGraphRuntimeProtocolFamilies } from './data-graph.js';
 import { durableOperationRuntimeProtocolFamily } from './durable-operation.js';
 import { modelCommandRuntimeProtocolFamily } from './model-command.js';
@@ -10,6 +11,7 @@ export const runtimeProtocolFamilies = [
   ...dataGraphRuntimeProtocolFamilies,
   modelCommandRuntimeProtocolFamily,
   runtimeVariantsProtocolFamily,
+  runtimeActivityProtocolFamily,
 ] as const;
 
 export type RuntimeProtocolFamily = (typeof runtimeProtocolFamilies)[number]['name'];
