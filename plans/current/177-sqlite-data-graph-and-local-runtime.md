@@ -71,12 +71,51 @@ marker and the final Message establish that only one continuation ran in this re
 The proof covers a single active in-process executor and a restart while waiting. Data Graph
 writes and Task Storage checkpoints have separate transaction boundaries.
 
+## Node parity follow-up
+
+1. **Filter by related tags.** Enable shared SQL relational Selections in the SQLite read
+   runtime and advertise the capability on application storage. Run the same many-to-many
+   tag Selection in memory and against a real SQLite file. Verify duplicates, nonmatches,
+   pagination, count, and parameterized SQL at the connection boundary.
+2. **Expand relational read conformance.** PostgreSQL and file-backed SQLite run a shared
+   suite for nested paths, direct Relations, many-to-many deduplication, empty sets, complement,
+   union, and exact-one before limiting. The suite checks statement counts at the SQL boundary
+   for nested reads and exact-one. Both adapters also exercise Graph Read v2 source,
+   intermediate, and target scopes, including complement and application capability negotiation
+   without an extra SQL read. The file-backed tag test runs `EXPLAIN QUERY PLAN` on the emitted
+   query and verifies indexed lookups by tag category and both join-table endpoints.
+3. **Define remaining write and concurrency guarantees.** Relation-image Selections are
+   read-only. Many-to-many edge joins require single-field endpoint identities. Document
+   those boundaries in the compatibility matrix. File-backed round-trip tests cover text,
+   numeric and Boolean values, enums, JSON, nulls, and References through `RETURNING` and
+   a fresh connection. Unsupported parameters and stored representations surface conversion
+   errors, and rejected writes leave no row behind.
+   File-backed tests now verify that a competing writer receives `SQLITE_BUSY` at admission
+   in DELETE and WAL modes, before its callback runs, and can retry after the first writer
+   commits. In DELETE mode a read lock can block commit; the adapter rolls back both pending
+   commands and the same connection can retry. The host owns the busy timeout, schema, indexes,
+   and migrations.
+4. **Record local runtime guarantees.** The packed restart proof establishes recovery of
+   an explicitly checkpointed Interaction with a single active executor. The capability
+   review below scopes live graph observation and retained Event delivery as separate work.
+   Data Graph transactions and Task Storage checkpoints are independent. Browser and WASM
+   integration are deferred.
+
+## Local runtime capability review
+
+| Concern                       | Evidence today                                                                                                                                                                                                                                                                                                                                                                      | Remaining verification or implementation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Data Graph observation        | [SQLite runtime](../../packages/sqlite/src/data-graph/runtime.ts) streams one read and has no `observe()` implementation. The [application observer](../../packages/core/src/runtime/server/ontahi.ts) requires that capability.                                                                                                                                                    | Define the observation contract before adding the capability. Prove initial snapshot, updates after commit, no notification for rolled-back writes, cancellation, and behavior for writes from another connection or process. Decide whether a later implementation offers invalidation only or also supports replay.                                                                                                                                                                                                                  |
+| Task observation and recovery | [Task Storage](../../packages/sqlite/src/tasks/storage.ts) persists snapshots, explicit checkpoints and exclusive claims. The [in-process projection](../../packages/core/src/runtime/server/tasks/task-run-observation.ts) provides local live snapshots. The [packed restart proof](../../fixtures/package-consumer/src/sqlite-local-restart.mjs) recovers a waiting Interaction. | Cross-process Task snapshot streaming and worker lease or takeover are separate requirements, outside the current restart proof.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Retained Event delivery       | SQLite exposes Data Graph and Task Storage. An Event-wait claim coordinates a waiting Task; occurrence retention, delivery and settlement belong to the Event Runtime. Core defaults to process-local live events.                                                                                                                                                                  | A future SQLite Event Runtime should pass the [shared durable Event conformance proof](../../packages/postgres/src/events/postgres-event-runtime.integration.test.ts) against a real file. Cover stable subscriptions and correlation, restart with pending occurrences, competing consumers, lease expiry and stale-claim fencing, acknowledgement, release, retry and terminal failure. Prove a parked Task resumes after an Event is accepted while the executor is offline. Treat atomic graph publication as a separate contract. |
+
 ## Acceptance
 
 - [ ] Read and command conformance passes using a real SQLite file.
-- [ ] Compositional rollback, Relation mutations, and supported physical value round trips are
+- [x] Compositional rollback, Relation mutations, and supported physical value round trips are
       verified, with explicit diagnostics for unsupported cases.
 - [x] A clean consumer installs the packed artifacts and restarts with both Data Graph and Task
       Storage enabled.
 - [ ] The compatibility matrix, examples, and package README describe the verified guarantees.
+- [x] Document the scope and remaining work for local observation and retained Event delivery.
 - [ ] Changeset and release checks pass separately from the initial Task Storage release.

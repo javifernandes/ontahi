@@ -63,6 +63,7 @@ export const createSqliteDataGraphRuntime = ({
     const reads = createSqlReadRuntime({
       mappings,
       dialect: sqliteDialect,
+      relationSelections: true,
       normalizeRow: normalizeSqliteRow,
       executeQuery: async <TRow extends Record<string, unknown>>({
         text,

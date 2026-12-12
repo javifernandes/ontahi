@@ -43,9 +43,17 @@ race-prone read followed by a write.
 ### Data Graph
 
 Data Graph storage interprets portable Selections, Queries, Commands, Relations, and reflection.
-The in-memory, PostgreSQL, MySQL, and Supabase adapters implement different honest subsets.
+The in-memory, PostgreSQL, MySQL, Supabase, and SQLite adapters implement different subsets.
 PostgreSQL and MySQL can supply a transaction-scoped runtime; Supabase cannot share rollback across
 separate PostgREST requests.
+
+SQLite supports transaction-scoped reads and mutations, including relational Selections,
+many-to-many membership, and ordered Relation commands. Relation-image Selections are read-only.
+Many-to-many joins require single-field identities at both endpoints and reject composite identities.
+Its `stream()` executes one query, emits each returned row separately, and completes. An empty
+query emits no values. Live query observation is unavailable, including notifications for
+writes made through another connection or process. Process-local Task observation belongs
+to the in-process Task executor.
 
 ### Task Storage and Task Runtime
 
@@ -64,8 +72,10 @@ conformance suite with retained occurrences, stable subscriptions, correlation m
 claims, acknowledgement, release, stale-claim fencing, and restart recovery.
 
 Neither SQL adapter currently advertises cursor replay, general history, deduplication, or atomic
-Data Graph/Event publication. Supabase has no Event Runtime: its Task Storage can persist an Event
-wait checkpoint, but resumption still requires a separately configured durable Event Runtime.
+Data Graph/Event publication. SQLite and Supabase have no provider Event Runtime. Their Task
+Storage can persist and atomically claim an Event-wait checkpoint; retained delivery and
+resumption require a separately configured durable Event Runtime. The SQLite package consumer
+proof covers Interaction resumption and does not establish retained Event delivery.
 
 ### Hosts, ingress, and transport
 
