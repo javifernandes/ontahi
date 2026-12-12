@@ -77,6 +77,19 @@ UnitOfWork semantics remain open.
 
 ### Remaining placement work
 
+Nested invocation checkpoint: `Submission.submit` calls an injected semantic evaluation binding
+with a Submission Ref. The composition lowers the call to the existing Operation family and
+chooses an in-process receiver or a worker port. In both cases the same submit and evaluate
+implementations produce the same committed grade. The fixture records the parent exchange ID,
+child exchange ID, configured destination, transport, and observed thread identity. The child
+receiver reports its own exchange ID, which joins the two sides of that trace.
+
+The worker admits evaluation using fixture-owned configuration. Denial and a caller composition
+that requires a shared Unit of Work both return an explicit failure and leave the grade unchanged.
+The allowed remote evaluation owns a separate invocation and graph write. This fixture uses a
+test-only authority rule, correlation recorder, and composition binding. It leaves the general
+policy and context-propagation contracts open.
+
 Compare the fixture's composition map with the existing Runtime Transport router. The current
 router selects a transport by protocol family or observation capability. This fixture selects
 an execution receiver by semantic Operation identity within one family. Explore a composite
