@@ -4,11 +4,8 @@ import { connectMessagePort, serveMessagePort } from './message-port.js';
 
 type WorkerClient = Pick<Worker, 'addEventListener' | 'postMessage' | 'terminate'>;
 type WorkerHost = {
-  addEventListener(
-    type: 'message',
-    listener: (event: MessageEvent) => void,
-    options: { once: true },
-  ): void;
+  addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
   postMessage(message: unknown): void;
 };
 
@@ -22,11 +19,15 @@ export const connectDedicatedWorker = async (
     await new Promise<void>((resolve, reject) => {
       worker.addEventListener(
         'message',
-        ({ data }) => {
+        event => {
+          // Worker messages arrive on an implicit MessagePort with no document origin.
+          if (event.origin !== '' || event.source !== null) return;
+          const { data } = event;
           if (data?.kind === 'ready') resolve();
-          else reject(new Error(data?.message ?? 'Could not start browser runtime worker.'));
+          if (data?.kind === 'error' && typeof data.message === 'string')
+            reject(new Error(data.message));
         },
-        { once: true, signal: lifetime.signal },
+        { signal: lifetime.signal },
       );
       worker.addEventListener('error', event => reject(new Error(event.message)), {
         once: true,
@@ -64,22 +65,22 @@ export const serveDedicatedWorker = (
   scope: WorkerHost,
   createDispatch: () => Promise<RuntimeTransport['request']>,
 ) => {
-  scope.addEventListener(
-    'message',
-    async ({ ports: [port] }) => {
-      if (!port) return;
-      try {
-        serveMessagePort(port, await createDispatch());
-        scope.postMessage({ kind: 'ready' });
-      } catch (error) {
-        port.close();
-        scope.postMessage({
-          kind: 'error',
-          message:
-            error instanceof Error ? error.message : 'Could not start browser runtime worker.',
-        });
-      }
-    },
-    { once: true },
-  );
+  const connect = async (event: MessageEvent) => {
+    // The creator's implicit MessagePort has no cross-document sender.
+    if (event.origin !== '' || event.source !== null) return;
+    const [port] = event.ports;
+    if (event.data?.kind !== 'connect' || !port || event.ports.length !== 1) return;
+    scope.removeEventListener('message', connect);
+    try {
+      serveMessagePort(port, await createDispatch());
+      scope.postMessage({ kind: 'ready' });
+    } catch (error) {
+      port.close();
+      scope.postMessage({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'Could not start browser runtime worker.',
+      });
+    }
+  };
+  scope.addEventListener('message', connect);
 };
