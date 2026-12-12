@@ -46,7 +46,7 @@ export const mount = async () => {
     globalThis.clearTimeout(midnightTimer);
     const now = new Date();
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    midnightTimer = globalThis.setTimeout(refreshAtDayBoundary, midnight.getTime() - now.getTime());
+    midnightTimer = window.setTimeout(refreshAtDayBoundary, midnight.getTime() - now.getTime());
   };
   const refreshAtDayBoundary = () => {
     scheduleMidnight();

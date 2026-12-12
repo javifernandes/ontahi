@@ -29,6 +29,15 @@ Devtools Activity records each tab's own exchanges.
 Use only one deployment mode at a time per origin. In-process and SharedWorker mounts share the
 same IndexedDB namespace and hold separate in-memory snapshots if opened together.
 
-Append `?storage=sqlite` to try the SQLite WASM pilot. It runs the same operations and graph
-reads through the shared SQLite Data Graph adapter. This mode opens an in-memory database
-and starts fresh on reload. The default IndexedDB mode still persists journal entries.
+## SQLite in OPFS
+
+Open `/?storage=sqlite` to run the journal using the official SQLite WASM engine in a
+dedicated Worker. The Worker serves the same Domain Operations over MessagePort and
+stores their committed SQLite data in the origin's private file system. It uses a separate
+database from the default IndexedDB mode. The OPFS access handle pool opens one SQLite
+journal per origin at a time. The in-memory SQLite mode is available at
+`/?storage=sqlite-memory`.
+
+Build the example and run `node examples/gratitude-journal/test/sqlite-opfs.mjs` from the
+repository root with Playwright Chromium installed. The check saves an entry, closes
+Chromium, reopens the same profile, reads the original entry, and appends to it.

@@ -1,3 +1,5 @@
+import { versions } from 'node:process';
+
 import { createEntityRef, createInMemoryDataGraphRuntime, toGraphReadRequest } from '@ontahi/core';
 import { createRuntimeProtocolExchange } from '@ontahi/core/runtime/protocol';
 import {
@@ -11,14 +13,21 @@ import {
   serveMessagePort,
   runBrowserEffect,
 } from '@ontahi/runtime-browser';
-import initSqlJs from 'sql.js';
+import { sqliteDatabaseFromWasm } from '@ontahi/sqlite/data-graph';
 import { expect, it } from 'vitest';
 
 import { entryOn, JournalEntry, journalOperations } from './entities/journal-entry.js';
 
 import { createSqliteJournalGraph } from './sqlite-runtime.js';
 
-it.each(['in-process', 'message-port', 'sqlite-message-port'] as const)(
+const modes = ['in-process', 'message-port'] as (
+  | 'in-process'
+  | 'message-port'
+  | 'sqlite-message-port'
+)[];
+if (Number(versions.node.split('.')[0]) >= 22) modes.push('sqlite-message-port');
+
+it.each(modes)(
   'runs the same journal declarations in Node and through the browser %s transport',
   async mode => {
     const date = '2026-12-11';
@@ -42,10 +51,15 @@ it.each(['in-process', 'message-port', 'sqlite-message-port'] as const)(
       },
       { exposure: 'server-only', layer: 'journal-parity' },
     );
-    const sqlite = mode === 'sqlite-message-port' ? new (await initSqlJs()).Database() : undefined;
+    const sqlite =
+      mode === 'sqlite-message-port'
+        ? await import('@sqlite.org/sqlite-wasm').then(
+            async ({ default: init }) => new (await init()).oo1.DB(':memory:'),
+          )
+        : undefined;
     const browser = await createBrowserApplicationHost({
       entities: [{ definition: JournalEntry }],
-      ...(sqlite ? { graphRuntime: createSqliteJournalGraph(sqlite) } : {}),
+      ...(sqlite ? { graphRuntime: createSqliteJournalGraph(sqliteDatabaseFromWasm(sqlite)) } : {}),
       bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
     });
     const channel = mode !== 'in-process' ? new MessageChannel() : undefined;

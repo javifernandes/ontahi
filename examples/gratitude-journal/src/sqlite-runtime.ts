@@ -1,22 +1,21 @@
 import {
   createSqliteDataGraphRuntime,
-  sqliteDatabaseFromSqlJs,
+  sqliteDatabaseFromWasm,
   sqliteMapping,
+  type SqliteDataGraphDatabase,
 } from '@ontahi/sqlite/data-graph';
-import initSqlJs, { type Database } from 'sql.js';
-import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
+import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
 import { JournalEntry } from './entities/journal-entry.js';
 
 export const openSqliteJournalGraph = async () => {
-  const SQLite = await initSqlJs({ locateFile: () => wasmUrl });
-  return createSqliteJournalGraph(new SQLite.Database());
+  const sqlite = await sqlite3InitModule();
+  return createSqliteJournalGraph(sqliteDatabaseFromWasm(new sqlite.oo1.DB(':memory:')));
 };
 
-export const createSqliteJournalGraph = (connection: Database) => {
-  const database = sqliteDatabaseFromSqlJs(connection);
+export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {
   database.exec(`
-    CREATE TABLE journal_entries (
+    CREATE TABLE IF NOT EXISTS journal_entries (
       id TEXT PRIMARY KEY,
       date TEXT NOT NULL,
       gratitudes TEXT NOT NULL CHECK (json_valid(gratitudes))

@@ -26,16 +26,19 @@ transactions are deferred to [plan 177b](../backlog/177b-shared-storage-unit-of-
 
 ## Evidence and remaining work
 
-The journal can opt into sql.js with `?storage=sqlite`. The Browser Application accepts
-a transactional Data Graph runtime. Domain Operations and their existingRef lookups
-use the scoped SQLite transaction. The example only configures the engine and the schema.
-The production build was exercised in Chromium using static files, including WASM loading,
-creation of a day entry, and appending a second gratitude. The parity test also runs the
-Browser Application against both memory and SQLite WASM.
+The journal opens the official SQLite WASM engine in a dedicated Worker with
+`?storage=sqlite`. The Browser Application accepts a transactional Data Graph runtime.
+Domain Operations and their existingRef lookups use the scoped SQLite transaction.
+MessagePort returns the result after SQLite commits to its OPFS database. The example
+configures the engine, schema, and worker host.
 
-The pilot currently opens SQLite in memory. Verify persistence after reload and the
-many-to-many tag filter in a follow-up. The tags work from the earlier browser experiment
-has yet to land in main.
+The [Chromium proof](../../examples/gratitude-journal/test/sqlite-opfs.mjs) saves a
+gratitude, closes the browser, opens the same profile, reads the original gratitude,
+and appends another through the existing Domain Operation. The OPFS pool allows one
+open journal per origin. The parity tests also exercise SQLite WASM through MessagePort.
+
+The many-to-many tag filter remains a follow-up. The tags work from the earlier
+browser experiment has yet to land in main.
 
 Consider consolidating the journal into TodoList once its model-backed behavior has a viable
 client-side story. Keep the journal while it offers a smaller test for local Data Graph
