@@ -37,6 +37,7 @@ import {
   type RelationshipCommandExecutionRuntime,
 } from '../../data-graph/index.js';
 import { isRecord } from '../../value/object.js';
+import { executeEntityMutationLifecycle } from '../entity-mutation/lifecycle.js';
 
 import type { ArchitectureAppFacade, RegisteredArchitecture } from './app-facade.js';
 import {
@@ -53,7 +54,6 @@ import {
   bindDomainOperationImplementation,
   createTaskDefinitionFromDurableDomainOperation,
 } from './domain-operations.js';
-import { executeEntityMutationLifecycle } from './entity-mutation-lifecycle.js';
 import {
   bindOntahiEntity,
   getOntahiEntityReactions,

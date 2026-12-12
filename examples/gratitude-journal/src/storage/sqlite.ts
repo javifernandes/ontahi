@@ -38,7 +38,7 @@ export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {
       id TEXT PRIMARY KEY, date TEXT NOT NULL, position INTEGER NOT NULL, text TEXT NOT NULL,
       UNIQUE (date, position)
     );
-    CREATE TABLE IF NOT EXISTS tags (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tags (id TEXT PRIMARY KEY, label TEXT NOT NULL, normalized_label TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS gratitude_tags (
       tag_id TEXT NOT NULL REFERENCES tags(id),
       gratitude_id TEXT NOT NULL REFERENCES gratitudes(id),
@@ -58,7 +58,11 @@ export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {
         table: 'gratitudes',
         columns: { id: 'id', date: 'date', position: 'position', text: 'text' },
       }),
-      sqliteMapping({ entity: Tag, table: 'tags', columns: { id: 'id', label: 'label' } }),
+      sqliteMapping({
+        entity: Tag,
+        table: 'tags',
+        columns: { id: 'id', label: 'label', normalizedLabel: 'normalized_label' },
+      }),
     ],
   });
 };

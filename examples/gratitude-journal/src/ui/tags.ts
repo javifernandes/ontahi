@@ -12,7 +12,12 @@ export const renderTagControls = ({
   id: string;
   tags: readonly { id: string; label: string }[];
   draft?: string;
-  change: (button: HTMLButtonElement, operation: string, input: object) => Promise<void>;
+  change: (
+    button: HTMLButtonElement,
+    operation: string,
+    input: object,
+    onSaved?: () => void,
+  ) => Promise<void>;
 }) => {
   const gratitude = createEntityRef(Gratitude, { id });
   const chips = document.createElement('div');
@@ -48,8 +53,10 @@ export const renderTagControls = ({
     event.preventDefault();
     if (add.disabled) return;
     const value = input.value;
-    input.value = '';
-    void change(add, 'Tag.add', { gratitude, label: value });
+    void change(add, 'Tag.add', { gratitude, label: value }, () => {
+      const current = document.getElementById(input.id);
+      if (current instanceof HTMLInputElement && current.value === value) current.value = '';
+    });
   });
   form.append(label, input, add);
   return [chips, form];

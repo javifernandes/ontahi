@@ -66,6 +66,7 @@ export const createLocalStorage = ({
     },
     save: (entities, { dataset, relationships }) => {
       // Validate and encode all partitions before changing any key.
+      const normalized: InMemoryDataset = Object.create(null);
       const snapshots = Array.from(groups(entities), ([key, definitions]) => {
         const rows = Object.fromEntries(
           definitions.map(definition => [
@@ -73,9 +74,10 @@ export const createLocalStorage = ({
             validateRows(definition, dataset[definition.name] ?? []),
           ]),
         );
+        Object.assign(normalized, rows);
         return [key, JSON.stringify({ version: 1, entities: rows })] as const;
       });
-      const facts = validateRelationshipFacts(entities, dataset, relationships);
+      const facts = validateRelationshipFacts(entities, normalized, relationships);
       if (facts.length || storage.getItem(relationshipsKey) !== null)
         snapshots.push([relationshipsKey, JSON.stringify(facts)]);
       const applied: Array<readonly [string, string | null]> = [];

@@ -49,7 +49,14 @@ try {
   assert.equal(await items(initial).count(), 0);
   await add(initial, first, 0);
   await add(initial, second, 1);
+  const invalid = '㍿'.repeat(14);
+  const firstTagInput = items(initial).first().getByLabel('Crear o reutilizar una etiqueta');
+  await firstTagInput.fill(invalid);
+  await items(initial).first().getByRole('button', { name: 'Agregar etiqueta' }).click();
+  await initial.getByRole('alert').filter({ hasText: 'entre 1 y 40' }).waitFor();
+  assert.equal(await firstTagInput.inputValue(), invalid);
   await tag(initial, 0, 'Amigos');
+  assert.equal(await firstTagInput.inputValue(), '');
   await tag(initial, 1, 'amigos');
   await close(initial);
 
@@ -61,7 +68,7 @@ try {
     .nth(0)
     .getByRole('button', { name: 'Quitar etiqueta Amigos' })
     .waitFor({ state: 'detached' });
-  await reopened.getByLabel('Filtrar por etiqueta').selectOption('amigos');
+  await reopened.getByLabel('Filtrar por etiqueta').selectOption({ label: 'Amigos' });
   await items(reopened).filter({ hasText: first }).waitFor({ state: 'detached' });
   assert.deepEqual(await texts(reopened), [second]);
   await close(reopened);
@@ -76,7 +83,7 @@ try {
     await items(verified).nth(1).getByRole('button', { name: 'Quitar etiqueta Amigos' }).count(),
     1,
   );
-  await verified.getByLabel('Filtrar por etiqueta').selectOption('amigos');
+  await verified.getByLabel('Filtrar por etiqueta').selectOption({ label: 'Amigos' });
   await items(verified).filter({ hasText: first }).waitFor({ state: 'detached' });
   assert.deepEqual(await texts(verified), [second]);
   console.log(

@@ -33,11 +33,17 @@ export const mount = async () => {
     return date;
   };
 
-  const changeTag = async (control: HTMLButtonElement, operation: string, value: object) => {
+  const changeTag = async (
+    control: HTMLButtonElement,
+    operation: string,
+    value: object,
+    onSaved?: () => void,
+  ) => {
     control.disabled = true;
     error.hidden = true;
     try {
       await execute(operation, value);
+      onSaved?.();
       await refresh();
     } catch (cause) {
       error.textContent =

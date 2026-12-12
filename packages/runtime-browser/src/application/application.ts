@@ -13,6 +13,7 @@ import {
 } from '@ontahi/core';
 import { runBrowserEffect } from '@ontahi/core/runtime/browser';
 import {
+  executeEntityMutationLifecycle,
   notifyInMemoryGraphRestored,
   resolveGraphReadRequest,
   type EntityRefInputResolver,
@@ -102,7 +103,11 @@ export const createBrowserApplicationHost = async ({
       Stream.unwrap(Effect.map(FiberRef.get(scopedGraph), runtime => runtime.stream(read, params))),
     runCommand: command => withinGraph(runtime => runtime.runCommand(command)),
     runEntityMutationCommand: command =>
-      withinGraph(runtime => runtime.runEntityMutationCommand(command)),
+      withinGraph(runtime =>
+        executeEntityMutationLifecycle(runtime, definitions, command, undefined).pipe(
+          Effect.map(result => result.delta),
+        ),
+      ),
     runRelationshipCommand: command =>
       withinGraph(runtime => runtime.runRelationshipCommand(command)),
     runManyToManyRelationshipCommand: command =>

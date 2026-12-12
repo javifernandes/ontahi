@@ -16,10 +16,11 @@ import { Effect } from 'effect';
 
 import { Gratitude } from './gratitude.js';
 
-export const Tag = entity('Tag', { id: field.id(), label: field.string() }).manyToMany(
-  'gratitudes',
-  Gratitude,
-);
+export const Tag = entity('Tag', {
+  id: field.id(),
+  label: field.string(),
+  normalizedLabel: field.string(),
+}).manyToMany('gratitudes', Gratitude);
 
 const tagMembership = Tag.view('TagMembership', {
   id: true,
@@ -65,14 +66,16 @@ export const tagOperations = (
             'invalid_tag',
             'Ingresá una etiqueta de entre 1 y 40 caracteres.',
           );
-        const id = name.toLocaleLowerCase('es');
-        if (
-          !(yield* graph.get(
-            query(Tag).where(tag => tag.id.eq(id)),
-            undefined,
-          ))
-        )
-          yield* graph.runEntityMutationCommand(mutateEntity(Tag).create({ id, label: name }));
+        const normalizedLabel = name.toLocaleLowerCase('es');
+        const existing = yield* graph.get(
+          query(Tag).where(tag => tag.normalizedLabel.eq(normalizedLabel)),
+          undefined,
+        );
+        const id = existing?.id ?? globalThis.crypto.randomUUID();
+        if (!existing)
+          yield* graph.runEntityMutationCommand(
+            mutateEntity(Tag).create({ id, label: name, normalizedLabel }),
+          );
         const result = yield* graph.runManyToManyRelationshipCommand(
           relationshipSet(Tag, 'gratitudes', createEntityRef(Tag, { id })).add(gratitude.ref),
         );

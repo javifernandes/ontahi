@@ -9,7 +9,7 @@ export const redactJournalPayload = (value: unknown): unknown => {
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      key === 'text' || key === 'label' || key === 'gratitudes'
+      key === 'text' || key === 'label' || key === 'normalizedLabel' || key === 'gratitudes'
         ? '[privado]'
         : redactJournalPayload(item),
     ]),

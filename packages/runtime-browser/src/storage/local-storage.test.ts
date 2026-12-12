@@ -120,3 +120,44 @@ it('persists many-to-many links and rejects dangling facts before changing the s
   ).toThrow('missing endpoint');
   expect(createLocalStorage(options).load(entities)).toEqual(snapshot);
 });
+
+it('rejects a link if a field transform changes the persisted endpoint identity', () => {
+  const Source = entity('TrimmedSource', { code: field.string({ trim: true }) })
+    .locators({ byCode: 'code' })
+    .identity('byCode')
+    .manyToMany('projects', Project);
+  const entities = [{ definition: Source }, { definition: Project }];
+  const storage = memoryStorage();
+  const persistence = createLocalStorage({ storage, namespace: 'trimmed' });
+  const snapshot = {
+    dataset: { TrimmedSource: [{ code: ' s ' }], Project: data.Project },
+    relationships: [
+      {
+        relation: {
+          sourceEntityName: Source.name,
+          targetEntityName: Project.name,
+          relationName: 'projects',
+          cardinality: 'many-to-many' as const,
+        },
+        source: createEntityRef(Source, { code: ' s ' }),
+        target: createEntityRef(Project, { id: 'p' }),
+      },
+    ],
+  };
+  expect(() => persistence.save(entities, snapshot)).toThrow('missing endpoint');
+  expect(storage.values.size).toBe(0);
+  const normalized = {
+    ...snapshot,
+    relationships: [
+      {
+        ...snapshot.relationships[0]!,
+        source: createEntityRef(Source, { code: 's' }),
+      },
+    ],
+  };
+  persistence.save(entities, normalized);
+  expect(persistence.load(entities)).toEqual({
+    ...normalized,
+    dataset: { ...normalized.dataset, TrimmedSource: [{ code: 's' }] },
+  });
+});
