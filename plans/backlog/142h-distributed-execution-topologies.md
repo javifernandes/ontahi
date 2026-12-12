@@ -10,6 +10,21 @@ Can one Ontahí application change where its Operations execute while preserving
 declarations, portable implementations, and supported guarantees? Start from the browser-local
 Gratitude Journal in PR #430. Each child closes on an independently useful result.
 
+## Architecture evolution
+
+```mermaid
+flowchart TD
+    A["Browser tab · UI and runtime"] --> B["SharedWorker · one browser runtime for several tabs"]
+    B -->|"Reuse MessagePort with Node bindings"| C["Node control · one runtime owns both Operations"]
+    C -->|"Move one Operation over MessagePort"| D["Node main runtime + worker runtime"]
+    D -->|"Swap thread for process and transport for HTTP"| E["Node main runtime + independent receiver"]
+```
+
+The browser pair keeps the Journal model and IndexedDB binding. The Node comparison has its own
+in-process control and keeps one storage configuration as the selected Operation moves between
+runtimes. IndexedDB recovery branches off the browser work. The infrastructure research uses
+evidence from the browser, Node thread, and Node process experiments.
+
 ## Research tree
 
 - **142.1** [MessagePort and SharedWorker](../next/142i-messageport-and-sharedworker-browser-runtime.md) — share one Browser Runtime across tabs.

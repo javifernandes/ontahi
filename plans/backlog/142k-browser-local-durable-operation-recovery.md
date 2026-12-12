@@ -24,6 +24,20 @@ tabs close, recovery when the application reopens, and continuous background exe
 credible target is checkpoint recovery, not a promise that browsers execute indefinitely without
 clients.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Journal tab"] --> R["Browser Runtime"]
+    R --> G["Data Graph · JournalEntry"]
+    R --> T["Durable execution · run claim and checkpoints"]
+    G --> DB[("IndexedDB · Entity rows")]
+    T --> State[("IndexedDB · run and checkpoint state")]
+```
+
+The storage labels show logical responsibilities. The experiment determines whether both can
+commit together.
+
 ## Proposed Form
 
 ```mermaid
