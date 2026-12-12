@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
     }
   },
   "scripts": {
@@ -22,6 +26,7 @@
   "devDependencies": {
     "@ontahi/runtime-express": "workspace:*",
     "@ontahi/sqlite": "workspace:*",
+    "@types/node": "^20.0.0",
     "express": "^4.22.2",
     "typescript": "^5.0.0",
     "vitest": "^4.0.18"

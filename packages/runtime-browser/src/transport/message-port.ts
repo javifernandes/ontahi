@@ -1,10 +1,9 @@
 import { parseRuntimeProtocolResponse, type RuntimeTransport } from '@ontahi/core/runtime/protocol';
 import { isJsonValue } from '@ontahi/core/value/json';
 
-type Port = Pick<
-  MessagePort,
-  'addEventListener' | 'removeEventListener' | 'start' | 'close' | 'postMessage'
->;
+type Port = Pick<MessagePort, 'addEventListener' | 'removeEventListener' | 'start' | 'close'> & {
+  postMessage(message: unknown): void;
+};
 type Request = Parameters<RuntimeTransport['request']>[0];
 type Response = Awaited<ReturnType<RuntimeTransport['request']>>;
 type Pending = {
