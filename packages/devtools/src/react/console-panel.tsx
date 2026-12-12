@@ -1678,14 +1678,14 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
     <section style={styles.consolePage} aria-label='Devtools Console'>
       <div style={styles.consoleComposer}>
         <div style={styles.consoleHeading}>
-          <span>
+          <span style={styles.consoleHeadingCopy}>
             <strong style={styles.consoleTitle}>Semantic Console</strong>
             <span style={styles.consoleHint}>
               Mod-Enter to run · Esc, then Tab to leave the editor
             </span>
           </span>
-          <span style={styles.consoleResultControls}>
-            <fieldset style={{ ...styles.modes, margin: 0 }} aria-label='Console dialect'>
+          <div style={styles.consoleActions}>
+            <fieldset style={styles.consoleDialect} aria-label='Console dialect'>
               {(['ts', 'declarative'] as const).map(value => (
                 <button
                   key={value}
@@ -1761,7 +1761,7 @@ export const ConsolePanel = ({ options, runtimeTransport, clientCache }: Console
                 Observe
               </button>
             )}
-          </span>
+          </div>
         </div>
         <ConsoleEditor
           application={application}
