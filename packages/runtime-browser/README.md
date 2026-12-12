@@ -3,6 +3,11 @@
 This private workspace package runs immediate Effect Domain Operations and Data Graph reads in
 the browser. It uses Core's operation declarations, Ref materialization, and UnitOfWork.
 The Runtime Protocol transport runs in-process and can be instrumented by Devtools.
+
+The private workspace also exposes `createBrowserApplicationHost` to mount its dispatcher
+through connected ports. Pass one end to `serveMessagePort(port, host.dispatch)` and the other to
+`connectMessagePort(port)`. The client exposes a unary Runtime Transport. Close both mounts at
+teardown. Caller abort and timeout stop waiting for a reply. An admitted Operation may still commit.
 See the [gratitude journal](../../examples/gratitude-journal/) for a working composition.
 
 Browser handlers return an Effect. Wrap generator bodies with `Effect.gen`; the runtime

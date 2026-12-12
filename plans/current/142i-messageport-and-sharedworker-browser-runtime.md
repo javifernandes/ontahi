@@ -1,6 +1,6 @@
 # 142i. MessagePort And SharedWorker Browser Runtime
 
-Status: next
+Status: current
 
 Canonical ID: `ontahi://plans/142i-messageport-and-sharedworker-browser-runtime`
 
@@ -133,6 +133,15 @@ correlation, malformed replies, abort, disconnect, and cleanup.
    topology passing unchanged.
 2. **MessagePort conformance:** exercise request/result, correlation, failure, malformed messages,
    abort, disconnect, and cleanup against linked ports.
+
+The Journal supports `?transport=message-port` as a linked-port composition in one tab.
+Its Operations and Graph Reads use the same Runtime Protocol dispatcher in both modes.
+Caller abort and timeout settle the exchange without cancelling already admitted work.
+
+Verified the production build in Chromium in both modes. Each mode created an entry, appended
+a gratitude, and recovered both in order after reload. The automated parity suite also covers
+duplicate-entry rejection and Ref materialization. Linked-port tests cover reversed and
+duplicate replies, malformed replies, abort, and explicit peer teardown.
 
 ### 142.1.2 SharedWorker and multi-tab proof
 

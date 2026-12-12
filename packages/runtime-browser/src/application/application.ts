@@ -50,11 +50,11 @@ type BrowserApplication = {
     read: QueryOrView<TParams, TResult>,
     params: TParams,
   ) => Promise<TResult | null>;
-  readonly transport: RuntimeTransport;
+  readonly dispatch: RuntimeTransport['request'];
   readonly observe: InMemoryDataGraphRuntime['observe'];
 };
 
-export const createBrowserApplication = async ({
+export const createBrowserApplicationHost = async ({
   entities,
   storage,
   bind,
@@ -181,19 +181,26 @@ export const createBrowserApplication = async ({
       },
     },
   });
-  const transport: RuntimeTransport = {
-    descriptor: { kind: 'in-process' },
-    request: (request, options) => dispatch(request, undefined, options),
-  };
   return {
     model,
-    transport,
+    dispatch: (request, options) => dispatch(request, undefined, options),
     observe: (read, params) => graph.observe(read, params),
     read: async (read, params) => {
       await pending;
       return runBrowserEffect(graph.get(read, params));
     },
   };
+};
+
+export const createBrowserApplication = async (
+  options: Parameters<typeof createBrowserApplicationHost>[0],
+) => {
+  const { dispatch, ...host } = await createBrowserApplicationHost(options);
+  const transport: RuntimeTransport = {
+    descriptor: { kind: 'in-process' },
+    request: dispatch,
+  };
+  return { ...host, transport };
 };
 
 export const createBrowserOperationClient = (transport: RuntimeTransport) => {
