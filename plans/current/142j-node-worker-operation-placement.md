@@ -1,12 +1,12 @@
 # 142j. Node Worker Operation Placement
 
-Status: backlog
+Status: current
 
 Canonical ID: `ontahi://plans/142j-node-worker-operation-placement`
 
-Parent plan: [142h. Distributed Execution Topologies](142h-distributed-execution-topologies.md)
+Parent plan: [142h. Distributed Execution Topologies](../backlog/142h-distributed-execution-topologies.md)
 
-Depends on: [142i. MessagePort And SharedWorker Browser Runtime](../current/142i-messageport-and-sharedworker-browser-runtime.md)
+Depends on: [142i. MessagePort And SharedWorker Browser Runtime](142i-messageport-and-sharedworker-browser-runtime.md)
 
 Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/execution-topology.md),
 [Data Graph Execution Routing](../../atlas/items/application-architecture-surface/data-graph-execution-routing.md),
@@ -43,6 +43,39 @@ computationally or capability-distinct and can share one truthful storage adapte
 Classroom merely to make the example look distributed.
 
 ## Scope
+
+### First checkpoint
+
+Run the same read-only `Submission.evaluate` fixture through the Node Operation runner in the
+main thread and in a real Node worker. Transfer one end of a `MessageChannel` to the worker and
+reuse the browser-proven transport, canonical envelope, and receiver dispatcher.
+
+Run `pnpm --filter @ontahi/runtime-browser... -r --if-present build` followed by
+`pnpm --filter @ontahi/runtime-browser test:node-message-port`. Thread identity is test evidence
+from the host. The current fixture extends the first read-only proof with real graph effects.
+
+Checkpoint evidence: the real worker accepted the existing adapter directly through the Node
+port's EventTarget interface. Both answer cases matched the in-process control. Terminating the
+worker after it received a request rejected that request and subsequent calls with
+`MessagePort disconnected`. Keep the adapter in its existing private package while the next
+experiment tests whether placement introduces any additional transport requirements.
+
+### Placement with graph effects
+
+The fixture now composes `Submission.evaluate` onto either the main runtime or the worker.
+Both configurations seed an identical file-backed SQLite graph. Within the worker configuration,
+the worker opens its own connection to that scenario's database and the main runtime reads the
+committed grade through a separate connection. The semantic input carries an existing Submission
+Ref. Its answer is resolved at the receiver, and the Operation writes the grade using a graph
+Command. The placement map belongs to the caller composition and a worker failure has no
+in-process fallback.
+
+The proof compares success, missing-Ref failure, and committed rows across both configurations.
+It terminates a worker before the Operation runs and checks that the grade stays unmodified.
+SQLite is the control adapter for these Node tests. Receiver authority and cross-runtime
+UnitOfWork semantics remain open.
+
+### Remaining placement work
 
 1. Bind the browser-proven MessagePort adapter to Node worker threads.
 2. Give main and worker runtimes explicit identities and observable execution evidence.

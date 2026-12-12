@@ -6,7 +6,7 @@ Canonical ID: `ontahi://plans/142l-independent-node-process-placement`
 
 Parent plan: [Distributed Execution Topologies](142h-distributed-execution-topologies.md)
 
-Depends on: [142.2 Node Worker Operation Placement](142j-node-worker-operation-placement.md)
+Depends on: [142.2 Node Worker Operation Placement](../current/142j-node-worker-operation-placement.md)
 
 ## Objective
 
