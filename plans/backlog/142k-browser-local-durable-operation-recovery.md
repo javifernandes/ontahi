@@ -8,6 +8,14 @@ Parent plan: [142h. Distributed Execution Topologies](142h-distributed-execution
 
 Related plan: [142i. MessagePort And SharedWorker Browser Runtime](../next/142i-messageport-and-sharedworker-browser-runtime.md)
 
+Roadmap position: **142.4**
+
+## Objective and closure criterion
+
+**Objective.** Recover one checkpointed Operation when the journal reopens.
+
+**Closure.** A run survives termination, resumes from its saved checkpoint, and completes without duplicating committed effects.
+
 ## Summary
 
 Investigate restartable browser-local Operations with IndexedDB-backed run state and checkpoints.

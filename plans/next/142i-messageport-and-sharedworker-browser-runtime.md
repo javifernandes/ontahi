@@ -10,6 +10,14 @@ Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/
 [Runtime Protocol](../../atlas/items/application-architecture-surface/runtime-protocol.md), and
 [Runtime Transport](../../atlas/items/application-architecture-surface/runtime-transport.md).
 
+Roadmap position: **142.1**
+
+## Objective and closure criterion
+
+**Objective.** Give the existing Gratitude Journal two interchangeable browser hosts.
+
+**Closure.** Two real tabs share one worker-owned journal and IndexedDB binding. The same scenario passes in-process, and the remaining tab can still read and write after the first disconnects.
+
 ## Summary
 
 Run the existing Gratitude Journal Browser Runtime inside a real `SharedWorker` and connect two
@@ -88,10 +96,26 @@ sequenceDiagram
 
 ## Execution Slices
 
+### 142.1.1 Browser host and MessagePort
+
+**Objective.** Make the journal receiver reachable through the existing Runtime Protocol over
+both in-process transport and linked MessagePorts.
+
+**Closure.** One scenario passes through both transports. Linked-port conformance covers
+correlation, malformed replies, abort, disconnect, and cleanup.
+
 1. **Host seam:** extract the dispatcher-bearing browser receiver and keep the current in-process
    topology passing unchanged.
 2. **MessagePort conformance:** exercise request/result, correlation, failure, malformed messages,
    abort, disconnect, and cleanup against linked ports.
+
+### 142.1.2 SharedWorker and multi-tab proof
+
+**Objective.** Mount one journal receiver in a SharedWorker and let independent tabs use it.
+
+**Closure.** Two tabs identify the same runtime and see each other's committed changes. The
+remaining tab continues after its peer disconnects, and Devtools shows the semantic exchanges.
+
 3. **SharedWorker host:** instantiate the Journal once, accept several ports, and retain one
    IndexedDB owner.
 4. **Multi-tab proof:** run one browser scenario across two tabs and keep operating after the first

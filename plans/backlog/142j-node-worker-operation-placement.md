@@ -12,6 +12,14 @@ Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/
 [Data Graph Execution Routing](../../atlas/items/application-architecture-surface/data-graph-execution-routing.md),
 and [Operation Implementation Binding](../../atlas/items/model/operation-implementation-binding.md).
 
+Roadmap position: **142.2**
+
+## Objective and closure criterion
+
+**Objective.** Move one portable Domain Operation to an identified Node worker by changing application composition.
+
+**Closure.** The same scenario passes in both Node topologies. Worker-side evidence proves execution in a real thread, and terminating it produces an explicit failure without local fallback.
+
 ## Summary
 
 Reuse the MessagePort transport with Node `worker_threads` and prove that one semantic application

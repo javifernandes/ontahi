@@ -4,6 +4,8 @@ Status: research
 
 Canonical ID: `ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane`
 
+Parent plan: [Distributed Execution Topologies](../backlog/142h-distributed-execution-topologies.md)
+
 Related plans:
 
 1. [142h. Distributed Execution Topologies](../backlog/142h-distributed-execution-topologies.md)
@@ -15,6 +17,14 @@ Related plans:
 7. [160. Semantic Modules, Composition, And System Boundaries](160-semantic-modules-composition-and-system-boundaries.md)
 
 Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/execution-topology.md).
+
+Roadmap position: **142.5**
+
+## Objective and closure criterion
+
+**Objective.** Explain topology and its guarantees through semantic queries, then evaluate authorized changes.
+
+**Closure.** Document what the reflection, simulation, and local mutation experiments proved and decide which responsibilities Ontahí should retain or delegate.
 
 ## Summary
 
