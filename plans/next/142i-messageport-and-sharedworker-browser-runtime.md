@@ -44,6 +44,31 @@ The missing seams are:
 3. a SharedWorker entrypoint that owns one application instance and accepts several ports;
 4. explicit client connection/runtime identity evidence that does not grant authority.
 
+## Architecture in both browser deployments
+
+```mermaid
+flowchart LR
+    subgraph Tab["In-process deployment · one tab"]
+        UI["Journal UI + Devtools"] -->|"In-process transport"| R["Browser Runtime + dispatcher"]
+        R --> G["Data Graph · JournalEntry"]
+    end
+    G --> DB[("IndexedDB")]
+    subgraph Shared["SharedWorker deployment"]
+        A["Tab A · Journal UI"]
+        B["Tab B · Journal UI + Devtools"]
+        subgraph Worker["SharedWorker"]
+            W["Browser Runtime + dispatcher"]
+            W --> WG["Data Graph · JournalEntry"]
+        end
+        A -->|"MessagePort"| W
+        B -->|"MessagePort"| W
+    end
+    WG --> WDB[("IndexedDB · one worker-owned binding")]
+```
+
+Both deployments bind the same `JournalEntry` declaration and the same `writeEntry` and
+`appendGratitude` implementations inside the runtime. The diagram shows alternative mounts.
+
 ## Proposed Form
 
 Illustrative composition, not a frozen API:

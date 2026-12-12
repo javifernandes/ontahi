@@ -14,6 +14,16 @@ Repeat the selected Operation placement experiment with an independently started
 Reuse an existing Runtime Protocol network adapter and keep the domain, implementation, and
 storage binding from the thread experiment.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Client"] --> Main["Main Node process · caller Operation"]
+    Main -->|"Runtime Protocol over HTTP"| Receiver["Independent Node process · selected Operation"]
+    Main --> DB[("Shared graph storage")]
+    Receiver --> DB
+```
+
 ## Closure criterion
 
 - [ ] The same parity scenario passes against a receiver with a separate process identity.
