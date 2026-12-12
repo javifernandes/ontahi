@@ -724,6 +724,9 @@ importers:
         specifier: 3.21.0
         version: 3.21.0
     devDependencies:
+      '@ontahi/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
       typescript:
         specifier: 5.9.3
         version: 5.9.3

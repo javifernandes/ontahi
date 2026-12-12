@@ -35,7 +35,7 @@ Related plans:
 6. [160. Semantic Modules, Composition, And System Boundaries](../research/160-semantic-modules-composition-and-system-boundaries.md)
 7. [179. Browser-local Operation Runtime](../current/179-browser-local-operation-runtime.md)
 8. [142i. MessagePort And SharedWorker Browser Runtime](../current/142i-messageport-and-sharedworker-browser-runtime.md)
-9. [142j. Node Worker Operation Placement](../backlog/142j-node-worker-operation-placement.md)
+9. [142j. Node Worker Operation Placement](../current/142j-node-worker-operation-placement.md)
 10. [142k. Browser-local Durable Operation Recovery](../backlog/142k-browser-local-durable-operation-recovery.md)
 11. [180. Semantic Runtime Infrastructure And Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md)
 

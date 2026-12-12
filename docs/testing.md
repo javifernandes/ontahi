@@ -17,6 +17,11 @@ Tests should describe observable contracts rather than implementation ceremony.
    may need a folder or a narrower boundary. Reorganize that unit in a separate, behavior-preserving
    change rather than hiding its tests elsewhere.
 
+Keep native-runner suites and their fixtures colocated too. A suite invoked explicitly with
+`node --test` may use a `.node.integration.mjs` suffix to keep it outside Vitest discovery.
+Wire the dedicated command into CI on the Node version that provides its platform capabilities,
+after any package builds required by the test.
+
 ## Priorities
 
 1. Start bug fixes with the smallest realistic failing regression.
