@@ -1,26 +1,55 @@
 /// <reference lib="webworker" />
 
-import { serveMessagePort } from '@ontahi/runtime-browser';
 import {
   createRuntimeProtocolDispatcher,
   isRuntimeProtocolError,
   parseOperationProtocolRequest,
   type RuntimeActivityExecution,
   type RuntimeActivitySnapshot,
+  type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
+import { connectMessagePort, serveMessagePort } from '@ontahi/runtime-browser';
 
 import { gratitudeInputs } from '../../entities/gratitude.js';
 import { tagInputs } from '../../entities/tag.js';
 import {
   journalActivityChannel,
   journalDiagnosticInput,
+  sqliteSharedWorkerName,
   type JournalActivity,
 } from '../activity.js';
 import { createJournalHost } from '../host.js';
 
-const scope = self as unknown as SharedWorkerGlobalScope;
-const host = createJournalHost();
-const activity = new BroadcastChannel(journalActivityChannel);
+const scope = globalThis as unknown as SharedWorkerGlobalScope;
+const sqlite = scope.name === sqliteSharedWorkerName;
+const indexedDb = sqlite ? undefined : createJournalHost();
+let owner: MessagePort | undefined;
+let connectOwner: (request: RuntimeTransport['request']) => void;
+const waitForOwner = () =>
+  new Promise<RuntimeTransport['request']>(resolve => {
+    connectOwner = resolve;
+  });
+let requestOwner = waitForOwner();
+
+const attachOwner = (port: MessagePort) => {
+  const { transport } = connectMessagePort(port);
+  owner = port;
+  connectOwner(transport.request);
+  requestOwner = Promise.resolve(transport.request);
+  const release = () => {
+    if (owner !== port) return;
+    owner = undefined;
+    requestOwner = waitForOwner();
+  };
+  port.addEventListener('close', release, { once: true });
+  port.addEventListener('message', ({ data, ports }) => {
+    if (sqlite && data?.kind === 'journal-sqlite-owner' && ports.length === 1) {
+      attachOwner(ports[0]);
+    }
+    if (data?.kind === 'disconnect') release();
+  });
+};
+const activity = new BroadcastChannel(journalActivityChannel(sqlite));
 const runtimeId = crypto.randomUUID();
 let active = 0;
 let revision = 0;
@@ -46,21 +75,24 @@ const publish = () =>
 
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
-  port.addEventListener('message', ({ data }) => {
+  port.addEventListener('message', ({ data, ports }) => {
+    if (sqlite && data?.kind === 'journal-sqlite-owner' && ports.length === 1) {
+      attachOwner(ports[0]);
+    }
     if (data?.kind === 'journal-demo' && Number.isSafeInteger(data.delayMs))
       delayMs = Math.max(0, Math.min(15_000, data.delayMs));
   });
   serveMessagePort(port, async request => {
     if (request.family === 'runtime.activity') return inspect(request, undefined);
-    const application = await host;
-    if (request.family !== 'operation') return application.dispatch(request);
+    const requestHost = indexedDb ? (await indexedDb).dispatch : await requestOwner;
+    if (request.family !== 'operation') return requestHost(request);
     const parsed = parseOperationProtocolRequest(request.body);
     if (
       !parsed.success ||
       parsed.request.kind !== 'invoke' ||
       !journalOperationIds.has(parsed.request.operationId)
     )
-      return application.dispatch(request);
+      return requestHost(request);
 
     const execution = {
       id: crypto.randomUUID(),
@@ -79,7 +111,7 @@ scope.onconnect = ({ ports: [port] }) => {
     try {
       if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
       live.set(execution.id, { ...execution, status: 'running' });
-      const response = await application.dispatch(request);
+      const response = await requestHost(request);
       const result = isRuntimeProtocolError(response)
         ? undefined
         : (response.body as { result?: { ok?: boolean; value?: { id?: string } } } | undefined)

@@ -56,9 +56,20 @@ changed snapshots, including commits verified from a second connection. Intermed
 can be coalesced between polls. Process-local Task observation belongs to the in-process Task
 executor.
 
-The browser journal also runs the SQLite Data Graph adapter over SQLite WASM in a dedicated
-Worker. The Chromium proof covers reopening committed OPFS data and appending to an existing
-entry. This configuration uses one OPFS access-handle pool per origin.
+### Browser Data Graph
+
+The [journal proof](../../../examples/gratitude-journal/test/sqlite-opfs.mjs) exercises
+the same Domain Operations and tag Selections in these configurations:
+
+| Configuration                              | Reopen committed writes                                                                              | Two tabs                                                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| IndexedDB snapshots                        | Chromium verifies reusable tags, unlinking, and filtering after restart.                             | The SharedWorker configuration shares one snapshot runtime and refreshes both tabs after writes.                                                                   |
+| SQLite WASM and OPFS, DedicatedWorker      | Chromium verifies reusable tags, unlinking, and SQL-backed filtering after restart.                  | One tab owns the OPFS pool in this configuration.                                                                                                                  |
+| SQLite WASM and OPFS, SharedWorker ingress | Chromium verifies committed entries and tag links after restarting with the same profile and origin. | Two tabs share one SQLite connection at a time. Chromium verifies visibility in both directions and continued writes after the surviving tab reopens the database. |
+
+The SQLite configurations use the same OPFS database. Open them separately because each
+deployment needs exclusive access to its OPFS pool. The [topology diagram](08-execution-topology.md)
+shows the Web Lock handoff between tabs and the worker and storage boundaries.
 
 ### Task Storage and Task Runtime
 

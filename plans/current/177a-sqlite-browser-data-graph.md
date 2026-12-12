@@ -37,7 +37,12 @@ two individual Gratitudes, closes and reopens the same browser profile, unlinks 
 Gratitude, and verifies the filter after another restart. It runs with either OPFS or
 IndexedDB. The parity test verifies that SQLite executes the many-to-many Selection as one
 SQL statement with a membership predicate over the join table. The OPFS pool allows one
-open journal per origin. Support for sharing that connection across tabs remains separate.
+open journal per origin. With `?storage=sqlite&transport=shared-worker`, both tabs route
+to one SQLite connection. A Web Lock elects the tab that hosts its DedicatedWorker. The
+Chromium proof verifies that writes are visible in both tabs and that the surviving tab
+can reopen the database and continue writing after the elected tab closes. The
+[capability matrix](../../docs/developers/03-runtimes/05-adapter-capability-matrix.md#browser-data-graph)
+records those guarantees.
 
 Consider consolidating the journal into TodoList once its model-backed behavior has a viable
 client-side story. Keep the journal while it offers a smaller test for local Data Graph

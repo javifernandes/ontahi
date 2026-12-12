@@ -1,7 +1,10 @@
 import type { JsonValue } from '@ontahi/core/value/json';
 import { isRecord } from '@ontahi/core/value/object';
 
-export const journalActivityChannel = 'ontahi.gratitude-journal.activity';
+export const sqliteSharedWorkerName = 'gratitude-journal-sqlite';
+
+export const journalActivityChannel = (sqlite: boolean) =>
+  sqlite ? 'ontahi.gratitude-journal.sqlite.activity' : 'ontahi.gratitude-journal.activity';
 
 export const redactJournalPayload = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(redactJournalPayload);
