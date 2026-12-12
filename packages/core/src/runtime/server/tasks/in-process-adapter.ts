@@ -1,13 +1,10 @@
-import { Cause, Effect, Option, Scheduler, Stream } from 'effect';
+import { Cause, Effect, Option, Stream } from 'effect';
 
 import { cloneJson } from '../../../value/json.js';
-import {
-  currentOperationExecutionContext,
-  withOperationExecutionContext,
-} from '../../operation-execution-context.js';
+import { currentOperationExecutionContext } from '../../operation-execution-context.js';
 import { getConfiguredRuntimeTelemetry } from '../config.js';
 import type { OperationRuntimeContext } from '../context-types.js';
-import { getOperationRuntimeContext, operationRuntimeContextStorage } from '../context.js';
+import { getOperationRuntimeContext, runWithServerOperationContext } from '../context.js';
 import { traceRuntimeEffect } from '../telemetry.js';
 import {
   commitMutationSetToCurrentUnitOfWork,
@@ -95,20 +92,7 @@ const runWithOperationContext = <A, E, T>(
   context: OperationRuntimeContext | undefined,
   run: (effect: Effect.Effect<A, E>) => T,
 ): T => {
-  if (!context) return run(execution);
-  const scheduler: Scheduler.Scheduler = {
-    shouldYield: fiber => Scheduler.defaultScheduler.shouldYield(fiber),
-    // A fiber can be woken by a task running in another async-local scope.
-    scheduleTask: (task, priority, fiber) =>
-      Scheduler.defaultScheduler.scheduleTask(
-        () => operationRuntimeContextStorage.run(context, task),
-        priority,
-        fiber,
-      ),
-  };
-  return operationRuntimeContextStorage.run(context, () =>
-    run(withOperationExecutionContext(execution, context).pipe(Effect.withScheduler(scheduler))),
-  );
+  return context ? runWithServerOperationContext(context, execution, run) : run(execution);
 };
 
 type PendingInteraction = {

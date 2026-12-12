@@ -2,4 +2,4 @@
 '@ontahi/core': patch
 ---
 
-Expose the portable Task checkpoint step and Effect execution context through the Operation host entry point.
+Expose the portable Task checkpoint step and the shared Effect context and runtime telemetry helpers through the Operation host entry point.

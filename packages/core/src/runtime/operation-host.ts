@@ -22,3 +22,5 @@ export {
 } from './operation-execution-context.js';
 export { executeTaskCheckpointStep } from './server/tasks/execute-checkpoint-step.js';
 export type { TaskDefinition, TaskExecutionCheckpoint } from './server/tasks/types.js';
+
+export { captureRuntimeTraceContext, traceRuntimeEffect } from './server/telemetry.js';

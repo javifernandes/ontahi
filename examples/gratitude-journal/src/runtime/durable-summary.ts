@@ -1,6 +1,8 @@
 import { createRemoteDataGraphRuntime } from '@ontahi/core';
 import {
+  captureRuntimeTraceContext,
   executeTaskCheckpointStep,
+  traceRuntimeEffect,
   withOperationExecutionContext,
   type TaskDefinition,
   type TaskExecutionCheckpoint,
@@ -18,7 +20,8 @@ type SummaryRun = {
   id: string;
   date: string;
   checkpoint: TaskExecutionCheckpoint;
-  status: 'running' | 'completed';
+  status: 'running' | 'completed' | 'failed';
+  enqueueTrace?: ReturnType<typeof captureRuntimeTraceContext>;
 };
 
 const requestResult = <T>(request: IDBRequest<T>) =>
@@ -77,13 +80,14 @@ export const createDurableSummaryHost = (
 ) => {
   // The named SharedWorker owns this store. A replacement worker replays unfinished runs.
   const active = new Set<string>();
+  const stopped = new Set<string>();
   const list = (): Promise<SummaryRun[]> => accessRuns('readonly', store => store.getAll());
+  let recovery: Promise<void> | undefined;
   const save = (run: SummaryRun) => accessRuns('readwrite', store => store.put(run));
 
   const resume = (run: SummaryRun, delay = 0) => {
     if (active.has(run.id)) return;
     const work = async () => {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       const { transition } = await Effect.runPromise(
         withOperationExecutionContext(
           executeTaskCheckpointStep({
@@ -112,15 +116,29 @@ export const createDurableSummaryHost = (
           operationId: 'JournalSummary.publish',
           input: { id: run.id, date: run.date, entryCount: transition.result },
         },
-      })) as { result?: { ok?: boolean } };
-      if (!response.result?.ok) throw new Error('Could not publish journal summary');
+      })) as { result?: { ok?: boolean; message?: string } };
+      if (!response.result?.ok)
+        throw new Error(response.result?.message ?? 'Could not publish journal summary');
       await save({ ...run, status: 'completed' });
     };
     active.add(run.id);
-    void work()
-      .catch(error => {
-        // Retain the checkpoint if the outcome is uncertain. Replay uses the same graph ID.
+    const attempt = traceRuntimeEffect(
+      'ontahi.runtime.task.attempt',
+      Effect.tryPromise({ try: work, catch: error => error }),
+      undefined,
+      run.enqueueTrace ? { links: [run.enqueueTrace] } : {},
+    );
+    void Effect.runPromise(delay ? Effect.delay(attempt, delay) : attempt)
+      .catch(async error => {
+        // Keep the checkpoint. Reopening the runtime retries with the same graph identity.
+        stopped.add(run.id);
         console.error('No se pudo completar el resumen del diario.', error);
+        try {
+          await save({ ...run, status: 'failed' });
+          stopped.delete(run.id);
+        } catch (storageError) {
+          console.error('No se pudo guardar el estado del resumen.', storageError);
+        }
       })
       .finally(() => {
         active.delete(run.id);
@@ -130,13 +148,26 @@ export const createDurableSummaryHost = (
   };
 
   return {
-    list,
+    list: async () =>
+      (await list()).map(run =>
+        active.has(run.id)
+          ? { ...run, status: 'running' as const }
+          : stopped.has(run.id)
+            ? { ...run, status: 'failed' as const }
+            : run,
+      ),
     get running() {
       return active.size;
     },
-    recover: async () => {
-      for (const run of await list()) if (run.status === 'running') resume(run);
-    },
+    recover: () =>
+      (recovery ??= list()
+        .then(runs => {
+          for (const run of runs) if (run.status !== 'completed') resume(run);
+        })
+        .catch(error => {
+          recovery = undefined;
+          throw error;
+        })),
     start: async (date: string, delay: number) => {
       const applicationHost = await application;
       const transport: RuntimeTransport = { request: applicationHost.dispatch };
@@ -147,10 +178,12 @@ export const createDurableSummaryHost = (
       });
       const entryCount = await Effect.runPromise(graph.count(gratitudesOn(date), undefined));
       const id = crypto.randomUUID();
+      const enqueueTrace = captureRuntimeTraceContext();
       const run: SummaryRun = {
         id,
         date,
         status: 'running',
+        ...(enqueueTrace ? { enqueueTrace } : {}),
         checkpoint: { version: 1, state: { step: 'summarize', entryCount } },
       };
       await accessRuns('readwrite', store => store.add(run));

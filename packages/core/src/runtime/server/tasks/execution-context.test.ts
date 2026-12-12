@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 
 import { currentOperationExecutionContext } from '../../operation-execution-context.js';
 import { getOperationRuntimeContext } from '../context.js';
-import { getRequiredUnitOfWork } from '../unit-of-work.js';
+import { getRequiredUnitOfWork, withChildUnitOfWork } from '../unit-of-work.js';
 
 import { defineTask, defineTaskExecution } from './definitions.js';
 import { createInProcessTaskRuntime } from './in-process-adapter.js';
@@ -20,6 +20,30 @@ it('scopes context to each concurrent run and rebuilds it on the recovery host',
     legacyAfter?: string;
     sameUnitOfWork: boolean;
   }[] = [];
+  const nested = defineTask<undefined, string>({
+    id: 'Journal.nestedSummary',
+    execution: defineTaskExecution<undefined, { step: string }, string>({
+      initial: () => ({ step: 'read' }),
+      steps: {
+        read: {
+          run: () =>
+            Effect.gen(function* () {
+              yield* Effect.yieldNow();
+              const context = yield* currentOperationExecutionContext;
+              return {
+                kind: 'complete',
+                result: String(context?.resources.get('test.scope')),
+              };
+            }),
+        },
+      },
+    }),
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+  });
+  const nestedRuntime = createInProcessTaskRuntime({ storage, deferExplicitExecution: true });
+  nestedRuntime.register?.(nested);
+  const children: { legacy: unknown; effect: unknown; task: unknown; parentRestored: boolean }[] =
+    [];
   const task = defineTask<undefined, string>({
     id: 'Journal.summarize',
     execution: defineTaskExecution<undefined, { step: string }, string>({
@@ -42,6 +66,23 @@ it('scopes context to each concurrent run and rebuilds it on the recovery host',
                 legacyAfter: getOperationRuntimeContext()?.scope,
                 sameUnitOfWork: getRequiredUnitOfWork() === unitOfWork,
               });
+              const scope = after?.scope ?? 'missing';
+              const child = yield* withChildUnitOfWork(
+                Effect.gen(function* () {
+                  yield* Effect.yieldNow();
+                  const context = yield* currentOperationExecutionContext;
+                  const ref = yield* nestedRuntime.start(nested, undefined);
+                  yield* nestedRuntime.runCheckpoint(ref);
+                  const snapshot = yield* storage.getSnapshot(ref);
+                  return {
+                    legacy: getOperationRuntimeContext()?.resources.get('test.scope'),
+                    effect: context?.resources.get('test.scope'),
+                    task: snapshot.result,
+                  };
+                }),
+                { resources: [['test.scope', scope]] },
+              );
+              children.push({ ...child, parentRestored: getOperationRuntimeContext() === after });
               return { kind: 'complete', result: after?.scope ?? 'missing' };
             }),
         },
@@ -85,6 +126,17 @@ it('scopes context to each concurrent run and rebuilds it on the recovery host',
         legacyAtEntry: scope,
         legacyAfter: scope,
         sameUnitOfWork: true,
+      })),
+    ),
+  );
+  expect(children).toHaveLength(2);
+  expect(children).toEqual(
+    expect.arrayContaining(
+      ['original:fresh', 'replacement:interrupted'].map(scope => ({
+        legacy: scope,
+        effect: scope,
+        task: scope,
+        parentRestored: true,
       })),
     ),
   );

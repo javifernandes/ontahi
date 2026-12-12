@@ -158,8 +158,11 @@ try {
       );
     const [before] = await taskRecords(delayed);
     const showSharedActivity = async page => {
-      await page.getByRole('button', { name: 'Open Ontahí Devtools', exact: true }).click();
-      await page.getByRole('button', { name: /^Activity/ }).click();
+      const openDevtools = page.getByRole('button', { name: 'Open Ontahí Devtools', exact: true });
+      const activityView = page.getByRole('button', { name: /^Activity/ });
+      await openDevtools.or(activityView).first().waitFor();
+      if (await openDevtools.isVisible()) await openDevtools.click();
+      await activityView.click();
       await page.getByRole('button', { name: 'Shared', exact: true }).click();
       return page.locator(`[data-execution-id="${before.id}"]`);
     };
@@ -173,17 +176,7 @@ try {
     await activity(recovered).filter({ hasText: '0 en curso' }).waitFor();
     assert.equal(await summary.count(), 1);
     assert.equal(await summary.getAttribute('data-run-id'), before.id);
-    const openDevtools = recovered.getByRole('button', {
-      name: 'Open Ontahí Devtools',
-      exact: true,
-    });
-    if (await openDevtools.isVisible()) await openDevtools.click();
-    await recovered.getByRole('button', { name: /^Activity/ }).click();
-    await recovered.getByRole('button', { name: 'Shared', exact: true }).click();
-    await recovered
-      .locator(`[data-execution-id="${before.id}"]`)
-      .getByText('completed', { exact: true })
-      .waitFor();
+    await (await showSharedActivity(recovered)).getByText('completed', { exact: true }).waitFor();
     assert.deepEqual(
       (await taskRecords(recovered)).map(({ id, status }) => ({ id, status })),
       [{ id: before.id, status: 'completed' }],
@@ -206,6 +199,18 @@ try {
     }, before.id);
     assert.deepEqual(await again.locator('#journal-summary p').allTextContents(), [
       'Resumen · 3 gratitudes',
+    ]);
+    const invalidCheckpoint = {
+      ...before.checkpoint,
+      state: { ...before.checkpoint.state, entryCount: 'invalid count' },
+    };
+    await taskRecords(again, { ...before, checkpoint: invalidCheckpoint });
+    await close(again);
+    const failed = await open();
+    await (await showSharedActivity(failed)).getByText('failed', { exact: true }).waitFor();
+    await activity(failed).filter({ hasText: '0 en curso' }).waitFor();
+    assert.deepEqual(await taskRecords(failed), [
+      { ...before, checkpoint: invalidCheckpoint, status: 'failed' },
     ]);
     console.log('The Journal recovered the original summary run and published one graph Entity.');
   }

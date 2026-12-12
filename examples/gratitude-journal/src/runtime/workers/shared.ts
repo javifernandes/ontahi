@@ -41,8 +41,9 @@ const durable = indexedDb
       publish();
     })
   : undefined;
-const recovered = durable?.recover();
-void recovered?.catch(error => console.error('No se pudieron recuperar los resúmenes.', error));
+void durable
+  ?.recover()
+  .catch(error => console.error('No se pudieron recuperar los resúmenes.', error));
 const inspect = createRuntimeProtocolDispatcher({
   handlers: {
     'runtime.activity': async () =>
@@ -57,7 +58,14 @@ const inspect = createRuntimeProtocolDispatcher({
             input: { date: run.date },
             ...(run.status === 'completed'
               ? { response: { ok: true, value: { id: run.id } } }
-              : {}),
+              : run.status === 'failed'
+                ? {
+                    response: {
+                      ok: false,
+                      message: 'El resumen se puede recuperar al reabrir el diario.',
+                    },
+                  }
+                : {}),
           })),
           ...live.values(),
           ...recent,
@@ -74,10 +82,11 @@ const startSummary = createRuntimeProtocolDispatcher<{ delayMs: number }>({
       if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))
         return { kind: 'invocation-result', result: { ok: false, message: 'Invalid date' } };
       try {
-        await recovered;
+        await durable!.recover();
         const value = await durable!.start(date, delayMs);
         return { kind: 'invocation-result', result: { ok: true, value } };
-      } catch {
+      } catch (error) {
+        console.error('No se pudo admitir el resumen del diario.', error);
         return {
           kind: 'invocation-result',
           result: { ok: false, message: 'Could not save the summary checkpoint' },

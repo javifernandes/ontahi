@@ -45,6 +45,7 @@ export const mount = async () => {
     form.after(summaryButton, summaryResult);
     summaryButton.addEventListener('click', async () => {
       summaryButton.disabled = true;
+      error.hidden = true;
       try {
         await execute('JournalSummary.generate', { date: today() });
       } catch (cause) {

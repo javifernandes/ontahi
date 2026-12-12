@@ -20,6 +20,7 @@ import {
   getOperationRuntimeContext,
   getRequiredOperationRuntimeContext,
   operationRuntimeContextStorage,
+  runWithServerOperationContext,
 } from './context.js';
 
 export {
@@ -126,8 +127,8 @@ const runInOperationContext = <TValue, TError, TRequirements>(
     Effect.flatMap(runtime =>
       Effect.async<TValue, TError>((resume, signal) => {
         const parent = getOperationRuntimeContext();
-        const fiber = operationRuntimeContextStorage.run(context, () =>
-          Runtime.runFork(runtime)(effect, { immediate: true }),
+        const fiber = runWithServerOperationContext(context, effect, scoped =>
+          Runtime.runFork(runtime)(scoped, { immediate: true }),
         );
 
         fiber.addObserver(exit =>

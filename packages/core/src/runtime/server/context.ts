@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { isPlainObject } from '@ontahi/core/value/object';
+import { Effect, Scheduler } from 'effect';
+
+import { withOperationExecutionContext } from '../operation-execution-context.js';
 
 import {
   createContextResourceApi,
@@ -10,6 +13,26 @@ import {
 import type { OperationExecutionAttempt, OperationRuntimeContext } from './context-types.js';
 
 export const operationRuntimeContextStorage = new AsyncLocalStorage<OperationRuntimeContext>();
+
+export const runWithServerOperationContext = <A, E, R, T>(
+  context: OperationRuntimeContext,
+  execution: Effect.Effect<A, E, R>,
+  run: (effect: Effect.Effect<A, E, R>) => T,
+): T => {
+  const scheduler: Scheduler.Scheduler = {
+    shouldYield: fiber => Scheduler.defaultScheduler.shouldYield(fiber),
+    // A fiber can be woken by another run. Restore the scope that owns its work.
+    scheduleTask: (task, priority, fiber) =>
+      Scheduler.defaultScheduler.scheduleTask(
+        () => operationRuntimeContextStorage.run(context, task),
+        priority,
+        fiber,
+      ),
+  };
+  return operationRuntimeContextStorage.run(context, () =>
+    run(withOperationExecutionContext(execution, context).pipe(Effect.withScheduler(scheduler))),
+  );
+};
 
 export const getOperationRuntimeContext = (): OperationRuntimeContext | undefined =>
   operationRuntimeContextStorage.getStore();
