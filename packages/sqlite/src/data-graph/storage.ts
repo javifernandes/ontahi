@@ -156,6 +156,7 @@ export const createSqliteDataGraphStorage = (options: {
   mappings?: readonly SqlEntityMapping[];
   naming?: SqlDataGraphNaming;
   overrides?: SqlDataGraphMappingOverrides;
+  observationIntervalMs?: number;
 }): SqliteDataGraphStorage => {
   let mappings = options.mappings;
   let entities = mappings?.map(mapping => mapping.entity);
@@ -168,7 +169,11 @@ export const createSqliteDataGraphStorage = (options: {
   };
   const getEntities = () => entities ?? getMappings().map(mapping => mapping.entity);
   const createRuntime = () =>
-    createSqliteDataGraphRuntime({ database: options.database, mappings: getMappings() });
+    createSqliteDataGraphRuntime({
+      database: options.database,
+      mappings: getMappings(),
+      observationIntervalMs: options.observationIntervalMs,
+    });
   const lock = connectionLock(options.database);
   return {
     kind: 'sqlite',

@@ -814,6 +814,9 @@ importers:
       '@ontahi/postgres':
         specifier: workspace:*
         version: link:../postgres
+      '@ontahi/sqlite':
+        specifier: workspace:*
+        version: link:../sqlite
       '@testcontainers/postgresql':
         specifier: ^11.7.2
         version: 11.14.0

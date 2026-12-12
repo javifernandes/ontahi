@@ -8,12 +8,13 @@ import {
   field,
   mutateEntity,
   query,
+  toGraphReadRequest,
   type GraphCommandSpec,
 } from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
 import { ontahi } from '@ontahi/core/runtime/server';
-import { Deferred, Effect, Fiber } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { Deferred, Effect, Fiber, Stream, TestClock, TestContext } from 'effect';
+import { describe, expect, it, vi } from 'vitest';
 
 import { conformanceGraph } from '../../../sql/src/data-graph/fixtures.test-support.js';
 import { dataGraphRuntimeConformance } from '../../../sql/src/data-graph/runtime-conformance.test-support.js';
@@ -72,6 +73,128 @@ const busyFailure = {
 };
 
 describe.skipIf(!sqlite)('SQLite Data Graph storage', () => {
+  it('exposes authorized observation through the application Graph Read observer', async () => {
+    const fixture = await databaseFixture();
+    const controller = new AbortController();
+    try {
+      const ObservedNote = entity({ name: 'ObservedNote', fields: { id: field.id() } });
+      fixture.database.exec('CREATE TABLE observed_notes (id TEXT PRIMARY KEY)');
+      const storage = createSqliteDataGraphStorage({
+        database: fixture.database,
+        observationIntervalMs: 10,
+      });
+      const application = ontahi({
+        storage,
+        entities: [ObservedNote],
+      });
+      const observe = application.createGraphReadObserver([
+        {
+          entity: ObservedNote,
+          scope: 'all',
+          fields: { id: { select: true, filter: ['eq'] } },
+          modes: ['run'],
+          cardinalities: ['many'],
+          maxLimit: 10,
+        },
+      ]);
+      const request = toGraphReadRequest(
+        query(ObservedNote).where(row => row.id.eq('new-note')),
+        'run',
+      );
+      const subscription = observe(request, {
+        authority: undefined,
+        signal: controller.signal,
+      })[Symbol.asyncIterator]();
+      await expect(subscription.next()).resolves.toMatchObject({
+        done: false,
+        value: { kind: 'graph-read-result', value: [] },
+      });
+      await Effect.runPromise(
+        storage
+          .createRuntime()
+          .runEntityMutationCommand(mutateEntity(ObservedNote).create({ id: 'new-note' })),
+      );
+      await expect(subscription.next()).resolves.toMatchObject({
+        done: false,
+        value: { kind: 'graph-read-result', value: [{ id: 'new-note' }] },
+      });
+      controller.abort();
+      await expect(subscription.next()).resolves.toMatchObject({ done: true });
+    } finally {
+      controller.abort();
+      await fixture.close();
+    }
+  });
+
+  it('observes committed result changes across connections and stops reading when interrupted', async () => {
+    const fixture = await databaseFixture();
+    const second = new sqlite!.DatabaseSync(fixture.filename);
+    const observationIntervalMs = 20;
+    try {
+      const observer = createSqliteDataGraphStorage({
+        database: fixture.database,
+        mappings,
+        observationIntervalMs,
+      }).createRuntime();
+      const read = query(Book)
+        .where(row => row.id.in(['local', 'external']))
+        .orderBy(row => row.id.asc());
+      const prepare = vi.spyOn(fixture.database, 'prepare');
+      const snapshots: string[][] = [];
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const initial = yield* Deferred.make<void>();
+          const subscription = yield* Effect.forkScoped(
+            observer
+              .observe(read, undefined)
+              .pipe(
+                Stream.runForEach(rows =>
+                  Effect.sync(() => snapshots.push(rows.map(row => row.id))).pipe(
+                    Effect.zipRight(Deferred.succeed(initial, undefined)),
+                  ),
+                ),
+              ),
+          );
+          yield* Deferred.await(initial);
+          expect(snapshots).toEqual([[]]);
+
+          const localTransaction = fixture.runtime.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.runCommand(insert('local'));
+              yield* TestClock.adjust(observationIntervalMs);
+              expect(snapshots).toEqual([[]]);
+            }),
+          );
+          yield* localTransaction;
+          yield* TestClock.adjust(observationIntervalMs);
+          expect(snapshots).toEqual([[], ['local']]);
+
+          second.exec(
+            "BEGIN IMMEDIATE; INSERT INTO books VALUES ('external', 'external', 'External', 0, NULL)",
+          );
+          yield* TestClock.adjust(observationIntervalMs);
+          second.exec('ROLLBACK');
+          yield* TestClock.adjust(observationIntervalMs);
+          expect(snapshots).toEqual([[], ['local']]);
+
+          second.exec("INSERT INTO books VALUES ('external', 'external', 'External', 0, NULL)");
+          yield* TestClock.adjust(observationIntervalMs);
+          expect(snapshots).toEqual([[], ['local'], ['external', 'local']]);
+          yield* TestClock.adjust(observationIntervalMs);
+          expect(snapshots).toHaveLength(3);
+
+          yield* Fiber.interrupt(subscription);
+          prepare.mockClear();
+          yield* TestClock.adjust(observationIntervalMs * 2);
+          expect(prepare).not.toHaveBeenCalled();
+        }).pipe(Effect.scoped, Effect.provide(TestContext.TestContext)),
+      );
+    } finally {
+      second.close();
+      await fixture.close();
+    }
+  });
+
   it('round-trips supported field values through RETURNING and a fresh connection', async () => {
     const fixture = await databaseFixture();
     const Kind = defineEntity('StoredKind', { id: field.number() })

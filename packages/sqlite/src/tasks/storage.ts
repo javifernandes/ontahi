@@ -1,3 +1,4 @@
+import { stringifyCanonicalJson } from '@ontahi/core';
 import {
   applyTaskRunSourcePatch,
   createTaskStorageAdapter,
@@ -9,8 +10,11 @@ import {
   type TaskRunSource,
   type TaskStorage,
 } from '@ontahi/core/runtime/server/tasks';
+import { Effect, Schedule, Stream } from 'effect';
 
-import { initialize, transact, type SqliteTaskDatabase } from './database.js';
+import { transact } from '../transaction.js';
+
+import { initialize, type SqliteTaskDatabase } from './database.js';
 
 const now = () => new Date().toISOString();
 
@@ -20,9 +24,13 @@ const decode = (row: unknown): TaskRunSource =>
 /** Bind Task Storage to a host-owned synchronous SQLite connection. */
 export const createSqliteTaskStorage = ({
   database,
+  observationPollMs = 100,
 }: {
   readonly database: SqliteTaskDatabase;
+  readonly observationPollMs?: number;
 }): TaskStorage => {
+  if (!Number.isSafeInteger(observationPollMs) || observationPollMs <= 0)
+    throw new RangeError('Task observation poll interval must be a positive integer.');
   initialize(database);
   const read = database.prepare(
     'SELECT source FROM ontahi_task_runs WHERE task_id = ? AND run_id = ?',
@@ -43,6 +51,20 @@ export const createSqliteTaskStorage = ({
     INSERT INTO ontahi_task_admissions (task_id, policy, admission_key, run_id)
     VALUES (?, ?, ?, ?)
     ON CONFLICT (task_id, policy, admission_key) DO UPDATE SET run_id = excluded.run_id
+  `);
+  const runnableEventWaits = database.prepare(`
+    SELECT task_id AS taskId, run_id AS runId
+    FROM ontahi_task_runs
+    WHERE task_id IN (SELECT value FROM json_each(?))
+      AND json_extract(source, '$.runtime.name') = ?
+      AND (json_type(source, '$.runtime.executionLease') IS NULL
+        OR json_extract(source, '$.runtime.executionLease.expiresAt') <= ?)
+      AND ((json_extract(source, '$.status') = 'waiting'
+        AND json_type(source, '$.checkpoint.eventWait') = 'object'
+        AND json_extract(source, '$.checkpoint.eventWait.onTimeout') IS NOT 'continue')
+        OR (json_extract(source, '$.status') = 'running'
+          AND json_type(source, '$.checkpoint.eventResume') = 'object'))
+    ORDER BY json_extract(source, '$.updatedAt'), task_id, run_id
   `);
 
   const load = (ref: TaskRunIdentity) => {
@@ -85,7 +107,7 @@ export const createSqliteTaskStorage = ({
   const defer = <T>(work: () => T) => Promise.resolve().then(work);
   const write = <T>(work: () => T) => defer(() => transact(database, work));
 
-  return createTaskStorageAdapter({
+  const storage = createTaskStorageAdapter({
     create: input => write(() => create(input)),
     admit: (input, admission) =>
       write(() => {
@@ -108,6 +130,32 @@ export const createSqliteTaskStorage = ({
       }),
     load: ref => defer(() => load(ref)),
     update: (ref, changes) => write(() => patch(load(ref), changes)),
+    updateIfStatus: (ref, status, changes, expected) =>
+      write(() => {
+        const source = load(ref);
+        if (source.status !== status) return undefined;
+        if (expected) {
+          if (
+            stringifyCanonicalJson(source.runtime ?? null) !==
+            stringifyCanonicalJson(expected.runtime ?? null)
+          )
+            return undefined;
+          const lease = source.runtime?.executionLease;
+          const expiresAt = lease ? Date.parse(lease.expiresAt) : undefined;
+          const currentTime = Date.now();
+          if (
+            expected.leaseState === 'live' &&
+            !(expiresAt !== undefined && expiresAt > currentTime)
+          )
+            return undefined;
+          if (
+            expected.leaseState === 'available' &&
+            !(expiresAt === undefined || expiresAt <= currentTime)
+          )
+            return undefined;
+        }
+        return patch(source, changes);
+      }),
     claim: (ref, kind, waitId, checkpoint) =>
       write(() => {
         const source = load(ref);
@@ -154,4 +202,26 @@ export const createSqliteTaskStorage = ({
         );
       }),
   });
+  return {
+    ...storage,
+    listRunnableEventWaits: (runtimeName, taskIds) =>
+      Effect.try({
+        try: () =>
+          runnableEventWaits.all(JSON.stringify(taskIds), runtimeName, now()) as TaskRunIdentity[],
+        catch: cause => ({
+          reason: 'task_run_store_failed',
+          message: 'Failed to list runnable SQLite Event waits.',
+          cause: cause instanceof Error ? cause.message : String(cause),
+        }),
+      }),
+    observeSnapshots: ref =>
+      Stream.repeatEffectWithSchedule(
+        storage.getSnapshot(ref),
+        Schedule.spaced(observationPollMs),
+      ).pipe(
+        Stream.changesWith(
+          (previous, current) => JSON.stringify(previous) === JSON.stringify(current),
+        ),
+      ),
+  };
 };
