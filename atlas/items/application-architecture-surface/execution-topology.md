@@ -12,6 +12,7 @@ supports:
   - ontahi.runtime-capability-model
 relatedPlans:
   - ontahi://plans/142h-distributed-execution-topologies
+  - ontahi://plans/142m-webassembly-portable-execution-targets
   - ontahi://plans/142i-messageport-and-sharedworker-browser-runtime
   - ontahi://plans/142j-node-worker-operation-placement
   - ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane

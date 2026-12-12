@@ -66,3 +66,34 @@ existing engines.
 No claim of universal prompt-injection prevention and no replacement identity system. This work
 hardens the shared Ontahi execution boundary; Atlas-specific review UX belongs to its host.
 Close with a reviewed threat model, enforcement evidence, and explicit supported deployment scope.
+
+## Deferred research on distributed authority
+
+**Objective.** Use the Classroom placement fixture to trace who can initiate an action, what
+authority a nested invocation receives, and who owns the resulting graph effect.
+
+```mermaid
+flowchart LR
+    S["Student"] -->|"Student authority"| U["Submission.submit"]
+    U -->|"Scoped delegation hypothesis"| E["Submission.evaluate"]
+    E -->|"Restricted imports"| W["WASM test runner"]
+    E -->|"Grading authority"| G["Authoritative grade write"]
+    E -->|"Disclosure and budget checks"| M["Optional model provider"]
+```
+
+A student may submit while independent evaluation, direct grade edits, private test access and
+external disclosure require separate grants. Keep attribution and causal correlation across the
+chain. Track authenticated caller, originating principal, effective authority, runtime identity
+and graph owner independently. The receiving runtime establishes or verifies authority from
+trusted evidence. Investigate attenuation, revalidation and revocation across process boundaries,
+durable resumption and active observation. A variant assignment grants no additional authority.
+
+**Closure.** Produce a boundary-by-boundary decision trace with one admitted path and denials for
+direct invocation, unauthorized data access and prohibited resource use. Include what Devtools,
+reflection and observation may reveal about inputs, outcomes, topology and policy decisions.
+Revisit the broader design as scoped graph access, durable retry and administrative changes
+provide concrete cases. Current admission and authorization checks apply throughout.
+
+Related research includes [WASM capability bindings](../research/142m-webassembly-portable-execution-targets.md),
+[execution eligibility](../research/158-semantic-execution-context-governance-and-evidence.md#deferred-research-on-execution-eligibility)
+and [control plane administration](../research/180-semantic-runtime-infrastructure-and-control-plane.md).

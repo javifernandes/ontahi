@@ -222,3 +222,18 @@ and its publication adapter delegates to the Supabase RPC. BookOps owns scope, l
 progress reporting, and the reader's persisted translation shape.
 
 Implementation and local Supabase race test: [BookOps #545](https://github.com/javifernandes/bookops/pull/545).
+
+## Deferred research on architectural variation
+
+**Objective.** Compare alternative implementations, engine, placement and resource bindings under
+the same semantic contract. Use the
+[Classroom portability experiment](142m-webassembly-portable-execution-targets.md) to vary one
+dimension at a time. Study assignment at deployment or invocation, and what stays pinned for
+nested calls, retries and durable resumption. Record implementation and placement in evidence
+so product experiments and architecture experiments can be interpreted independently.
+
+**Closure.** Compare at least two real alternatives, document assignment scope and stability, and
+show that assignment selects only among eligible choices. Real implementations, observable
+placement and evidence from retries are signals to revisit the design. See
+[execution eligibility](158-semantic-execution-context-governance-and-evidence.md#deferred-research-on-execution-eligibility)
+and [Operation Implementation Bindings](../current/163-operation-implementation-bindings-and-variants.md).

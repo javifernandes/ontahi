@@ -158,3 +158,16 @@ resources to external systems.
 5. Can topology variants reuse existing experimentation without making deployment policy a domain
    input?
 6. What is the minimum administrative authority model for drain, scale, place, validate, and apply?
+
+## Evidence from portable targets and administrative authority
+
+The [WASM research](142m-webassembly-portable-execution-targets.md) can provide evidence on
+compatibility and capabilities for simulation. Use existing topology evidence for the current
+phases. When testing mutable topology, distinguish permission to relocate an Operation from
+permission to change domain policies, disclosure, resource budgets or graph authority. A
+simulation should explain a denied relocation, and apply should revalidate at the responsible
+boundary. Record actor, approved configuration, and outcome of apply or rollback. Scope reflection
+and diagnostic visibility separately from permission to change configuration.
+
+See [distributed authority](../backlog/153a-model-execution-security-and-authorization.md#deferred-research-on-distributed-authority)
+and [execution eligibility](158-semantic-execution-context-governance-and-evidence.md#deferred-research-on-execution-eligibility).

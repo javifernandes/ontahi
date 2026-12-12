@@ -18,6 +18,9 @@ flowchart TD
     B -->|"Reuse MessagePort with Node bindings"| C["Node control · one runtime owns both Operations"]
     C -->|"Move one Operation over MessagePort"| D["Node main runtime + worker runtime"]
     D -->|"Swap thread for process and transport for HTTP"| E["Node main runtime + independent receiver"]
+    D --> F["Declarative topology · common composition for the three controls"]
+    E --> F
+    F -.-> G["WASM research · resource, implementation, target"]
 ```
 
 The browser pair keeps the Journal model and IndexedDB binding. The Node comparison has its own
@@ -36,9 +39,14 @@ evidence from the browser, Node thread, and Node process experiments.
 - **142.4** [Browser-local Durable Operation Recovery](142k-browser-local-durable-operation-recovery.md) — resume from IndexedDB after reopening.
 - **142.5** [Semantic Runtime Infrastructure and Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md) — work from reflection through simulation toward authorized topology changes.
 
-  142.2 reuses the adapter from 142.1.1. The browser proof comes first in the roadmap, and 142.3
-  builds on 142.2. Recovery can proceed independently of the Node experiments. The infrastructure
-  research checkpoint uses evidence from both browser and Node topologies.
+- **142.6** [WebAssembly, WASI, and Portable Execution](../research/142m-webassembly-portable-execution-targets.md) — test which guarantees survive a change of execution engine.
+  - **142.6.1** [Resource binding](../research/142m-webassembly-portable-execution-targets.md#14261-resource-binding)
+  - **142.6.2** [Implementation binding](../research/142m-webassembly-portable-execution-targets.md#14262-implementation-binding)
+  - **142.6.3** [Topology target](../research/142m-webassembly-portable-execution-targets.md#14263-topology-target)
+
+    142.2 reuses the adapter from 142.1.1. The browser proof comes first in the roadmap, and 142.3
+    builds on 142.2. Recovery can proceed independently of the Node experiments. The infrastructure
+    research checkpoint uses evidence from both browser and Node topologies.
 
 Numbers show the hierarchy in this roadmap. Canonical IDs stay stable. The
 [evidence and design history](../research/distributed-topology-evidence.md) preserves earlier
