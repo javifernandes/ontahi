@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 
-import { cloneJson } from '../../../value/json.js';
+import { cloneJson, stringifyCanonicalJson } from '../../../value/json.js';
 import type { EventDeliveryClaim, EventOccurrence, EventRuntime } from '../events/types.js';
 
 import type {
@@ -71,9 +71,12 @@ export const eventWaitMatchesOccurrence = (
 ) =>
   wait.eventId === occurrence.eventId &&
   wait.eventVersion === occurrence.eventVersion &&
-  Object.entries(wait.correlation ?? {}).every(
-    ([key, value]) => JSON.stringify(occurrence.correlation?.[key]) === JSON.stringify(value),
-  );
+  Object.entries(wait.correlation ?? {}).every(([key, value]) => {
+    const correlation = occurrence.correlation;
+    if (!correlation || !Object.prototype.hasOwnProperty.call(correlation, key)) return false;
+    const actual = correlation[key];
+    return actual !== undefined && stringifyCanonicalJson(actual) === stringifyCanonicalJson(value);
+  });
 
 export const taskEventWaitSubscriptionId = (ref: TaskRunIdentity, waitId: string) =>
   `task:${ref.taskId}:${ref.runId}:event-wait:${waitId}`;

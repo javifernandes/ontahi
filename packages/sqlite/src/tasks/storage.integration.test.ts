@@ -88,11 +88,37 @@ it.skipIf(!enabled || isRestartChild)('fences stale lease writes across connecti
     };
     await Effect.runPromise(first.create({ ...ref, runtime: expired }));
     await Effect.runPromise(first.update(ref, { status: 'running' }));
+    expect(
+      await Effect.runPromise(
+        first.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'failed' },
+          {
+            runtime: expired,
+            leaseState: 'live',
+          },
+        ),
+      ),
+    ).toBeUndefined();
     const claim = { runtime: expired, leaseState: 'available' } as const;
     const result = await Effect.runPromise(
       second.updateIfStatus!(ref, 'running', { runtime: replacement }, claim),
     );
     expect(result?.runId).toBe(ref.runId);
+    expect(
+      await Effect.runPromise(
+        first.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'failed' },
+          {
+            runtime: replacement,
+            leaseState: 'available',
+          },
+        ),
+      ),
+    ).toBeUndefined();
     expect(
       await Effect.runPromise(first.updateIfStatus!(ref, 'running', { status: 'failed' }, claim)),
     ).toBeUndefined();

@@ -58,10 +58,12 @@ export const createSqliteEventRuntime = ({
   const matchSubscription = matchDeliveries('subscription.id');
   const insertSubscription = database.prepare(`
     INSERT INTO ontahi_event_subscriptions (id, event_id, version, correlation)
-    VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`);
+    VALUES (?, ?, ?, ?)`);
+  const findSubscription = database.prepare(`
+    SELECT event_id, version, correlation, active FROM ontahi_event_subscriptions WHERE id = ?
+  `);
   const activateSubscription = database.prepare(`
-    UPDATE ontahi_event_subscriptions SET active = 1
-    WHERE id = ? AND event_id = ? AND version = ? AND correlation = ?`);
+    UPDATE ontahi_event_subscriptions SET active = 1 WHERE id = ?`);
   const deactivateSubscription = database.prepare(`
     UPDATE ontahi_event_subscriptions SET active = 0 WHERE id = ?`);
   const findCandidate = database.prepare(`
@@ -161,13 +163,23 @@ export const createSqliteEventRuntime = ({
         requireVersion(eventVersion);
         const correlation = correlationJson(subscription.correlation);
         transact(database, () => {
-          insertSubscription.run(id, eventId, eventVersion, correlation);
-          if (
-            Number(activateSubscription.run(id, eventId, eventVersion, correlation).changes) !== 1
-          )
-            throw new TypeError(
-              `Durable Event subscription ${id} is already registered differently.`,
-            );
+          const existing = findSubscription.get(id) as
+            | { event_id: string; version: number; correlation: string; active: number }
+            | undefined;
+          if (existing) {
+            if (
+              existing.event_id !== eventId ||
+              existing.version !== eventVersion ||
+              existing.correlation !== correlation
+            )
+              throw new TypeError(
+                `Durable Event subscription ${id} is already registered differently.`,
+              );
+            if (existing.active === 1) return;
+            activateSubscription.run(id);
+          } else {
+            insertSubscription.run(id, eventId, eventVersion, correlation);
+          }
           const now = Date.now();
           matchSubscription.run(now, now, id);
         });

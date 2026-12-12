@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { verifyDurableEventRuntimeConformance } from '@ontahi/core/runtime/server';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createSqliteEventRuntime, type SqliteEventDatabase } from './index.js';
 
@@ -71,3 +71,42 @@ it.skipIf(!native)(
     }
   },
 );
+
+it.skipIf(!native)('backfills only for a new or reactivated subscription', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ontahi-sqlite-event-registration-'));
+  const database = new native!.DatabaseSync(join(dir, 'events.sqlite'));
+  try {
+    const prepare = vi.spyOn(database, 'prepare');
+    const runtime = createSqliteEventRuntime({ database });
+    const delivery = runtime.durableDelivery!;
+    const backfillIndex = prepare.mock.calls.findIndex(([sql]) =>
+      sql.includes('AND subscription.id = ?'),
+    );
+    const backfill = vi.spyOn(prepare.mock.results[backfillIndex]!.value, 'run');
+    const subscription = { id: 'late', eventId: 'test.Ready', eventVersion: 1 };
+    const publish = () =>
+      runtime.accept({
+        kind: 'event-emission',
+        eventId: subscription.eventId,
+        eventVersion: subscription.eventVersion,
+        payload: {},
+      });
+    const early = await publish();
+    await delivery.register(subscription);
+    expect(backfill).toHaveBeenCalledTimes(1);
+    await delivery.register(subscription);
+    expect(backfill).toHaveBeenCalledTimes(1);
+
+    await delivery.cancel(subscription.id);
+    const inactive = await publish();
+    await delivery.register(subscription);
+    expect(backfill).toHaveBeenCalledTimes(2);
+    const records = await runtime.deliveryInspection!.inspect(subscription.id, { limit: 10 });
+    expect(records.map(record => record.occurrenceId).sort()).toEqual(
+      [early.occurrenceId, inactive.occurrenceId].sort(),
+    );
+  } finally {
+    database.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

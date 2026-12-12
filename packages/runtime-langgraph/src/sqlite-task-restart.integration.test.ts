@@ -155,7 +155,7 @@ it.skipIf(!sqlite)(
             eventId: 'SQLiteWorkerReady',
             eventVersion: 1,
             payload: { ref: correlationRef },
-            correlation: { ref: correlationRef },
+            correlation: { ref: correlationRef, scope: { a: 1, b: 2 } },
           });
         await publish('another-run');
         occurrenceId = (await publish(ref.runId)).occurrenceId;

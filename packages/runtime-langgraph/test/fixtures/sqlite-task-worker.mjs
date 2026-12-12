@@ -42,7 +42,7 @@ const task = defineTask({
                   event: {
                     id: 'ready',
                     declaration: ready,
-                    correlation: { ref: ref.runId },
+                    correlation: { ref: ref.runId, scope: { b: 2, a: 1 } },
                   },
                 },
           ),
