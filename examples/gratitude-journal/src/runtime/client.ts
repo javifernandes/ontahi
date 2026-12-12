@@ -3,7 +3,8 @@ import { createRuntimeProtocolExchange } from '@ontahi/core/runtime/protocol';
 import { createDiagnosticRuntimeTransportRouter } from '@ontahi/devtools';
 import { createBrowserOperationClient, runBrowserEffect } from '@ontahi/runtime-browser';
 
-import { entryOn, JournalEntry, journalOperationInputs } from '../entities/journal-entry.js';
+import { Gratitude, gratitudeInputs, gratitudesOn } from '../entities/gratitude.js';
+import { Tag, tagInputs, gratitudesTagged, tagsWithGratitudes } from '../entities/tag.js';
 
 import { redactJournalPayload } from './activity.js';
 import { connectJournalRuntime } from './connect.js';
@@ -22,17 +23,22 @@ export const createLocalJournalRuntime = async () => {
     ...connection,
     transport,
     execute: createBrowserOperationClient(transport),
-    read: (date: string) => runBrowserEffect(graph.get(entryOn(date), undefined)),
+    read: (date: string, tagId?: string) =>
+      runBrowserEffect(
+        graph.run(tagId ? gratitudesTagged(date, tagId) : gratitudesOn(date), undefined),
+      ),
+    tags: () => runBrowserEffect(graph.run(tagsWithGratitudes(), undefined)),
     consoleEntities: [
-      {
-        definition: JournalEntry,
-        domain: Object.fromEntries(
-          Object.entries(journalOperationInputs).map(([name, input]) => [
-            name,
-            { name, id: `JournalEntry.${name}`, entityName: 'JournalEntry', input },
-          ]),
-        ),
-      },
-    ],
+      { definition: Gratitude, inputs: gratitudeInputs },
+      { definition: Tag, inputs: tagInputs },
+    ].map(({ definition, inputs }) => ({
+      definition,
+      domain: Object.fromEntries(
+        Object.entries(inputs).map(([name, input]) => [
+          name,
+          { name, id: `${definition.name}.${name}`, entityName: definition.name, input },
+        ]),
+      ),
+    })),
   };
 };

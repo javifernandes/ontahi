@@ -41,3 +41,10 @@ journal per origin at a time. The in-memory SQLite mode is available at
 Build the example and run `node examples/gratitude-journal/test/sqlite-opfs.mjs` from the
 repository root with Playwright Chromium installed. The check saves an entry, closes
 Chromium, reopens the same profile, reads the original entry, and appends to it.
+
+Tags belong to individual gratitudes. The same tag can be linked to multiple items, and
+unlinking one item leaves the other links intact. The tag filter uses a relational Selection
+over the join table in SQLite mode. Prior journal entries are imported into the individual
+gratitude model within their existing storage mode. The browser proof exercises tag reuse,
+unlinking, and filtering across browser restarts. Pass `--indexed-db` to run it with the default
+snapshot storage.

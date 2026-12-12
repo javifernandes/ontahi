@@ -24,7 +24,7 @@ export const mountDevtools = ({
       runtimeActivityTransport,
       console: {
         entities,
-        initialDocument: 'JournalEntry.many()',
+        initialDocument: 'Gratitude.many()',
         onActionExecuted: async () => {
           await refresh();
         },

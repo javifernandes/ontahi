@@ -9,7 +9,8 @@ import {
   type RuntimeActivitySnapshot,
 } from '@ontahi/core/runtime/protocol';
 
-import { journalOperationInputs } from '../../entities/journal-entry.js';
+import { gratitudeInputs } from '../../entities/gratitude.js';
+import { tagInputs } from '../../entities/tag.js';
 import {
   journalActivityChannel,
   journalDiagnosticInput,
@@ -25,9 +26,10 @@ let active = 0;
 let revision = 0;
 const live = new Map<string, RuntimeActivityExecution>();
 const recent: RuntimeActivityExecution[] = [];
-const journalOperationIds = new Set(
-  Object.keys(journalOperationInputs).map(name => `JournalEntry.${name}`),
-);
+const journalOperationIds = new Set([
+  ...Object.keys(gratitudeInputs).map(name => `Gratitude.${name}`),
+  ...Object.keys(tagInputs).map(name => `Tag.${name}`),
+]);
 const inspect = createRuntimeProtocolDispatcher({
   handlers: {
     'runtime.activity': () =>

@@ -64,7 +64,7 @@ const isCanonicalRelationIdentity = (
   (typeof value.fieldName === 'string' ||
     (typeof value.relationName === 'string' && value.cardinality === 'many-to-many'));
 
-const isRelationshipFact = (value: unknown): value is RelationshipFact =>
+export const isRelationshipFact = (value: unknown): value is RelationshipFact =>
   isRecord(value) &&
   isCanonicalRelationIdentity(value.relation) &&
   isEntityRef(value.source) &&

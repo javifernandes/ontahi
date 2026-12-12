@@ -169,7 +169,10 @@ it('restores in-memory relationship facts when an invocation fails', async () =>
   const application = await createBrowserApplication({
     entities: [{ definition: Item }, { definition: Tag }],
     storage: {
-      load: () => ({ LinkedItem: [{ id: 'item' }], Tag: [{ id: 'tag' }] }),
+      load: () => ({
+        dataset: { LinkedItem: [{ id: 'item' }], Tag: [{ id: 'tag' }] },
+        relationships: [],
+      }),
       save: () => undefined,
     },
     bind: ({ graph }) => ({

@@ -1,4 +1,4 @@
-import { entity, field } from '@ontahi/core';
+import { createEntityRef, entity, field, type RelationshipFact } from '@ontahi/core';
 import { expect, it } from 'vitest';
 
 import { createLocalStorage } from './local-storage.js';
@@ -27,9 +27,12 @@ const memoryStorage = () => {
 it('stores arbitrary entities in one versioned application snapshot by default', () => {
   const storage = memoryStorage();
   const options = { storage, namespace: 'test' };
-  createLocalStorage(options).save(registrations, data);
+  createLocalStorage(options).save(registrations, { dataset: data, relationships: [] });
   expect([...storage.values.keys()]).toEqual(['test:application']);
-  expect(createLocalStorage(options).load(registrations)).toEqual(data);
+  expect(createLocalStorage(options).load(registrations)).toEqual({
+    dataset: data,
+    relationships: [],
+  });
 });
 
 it('uses host overrides before declarations, then falls back to the layout', () => {
@@ -44,20 +47,20 @@ it('uses host overrides before declarations, then falls back to the layout', () 
     { definition: Project, storage: { placement: 'entity' as const } },
     { definition: Counter },
   ];
-  persistence.save(entities, data);
+  persistence.save(entities, { dataset: data, relationships: [] });
   expect([...storage.values.keys()]).toEqual(['test:application', 'test:entity:Counter']);
-  expect(persistence.load(entities)).toEqual(data);
+  expect(persistence.load(entities)).toEqual({ dataset: data, relationships: [] });
   const declaredStorage = memoryStorage();
   const declared = createLocalStorage({
     storage: declaredStorage,
     namespace: 'declared',
   });
-  declared.save(entities, data);
+  declared.save(entities, { dataset: data, relationships: [] });
   expect([...declaredStorage.values.keys()]).toEqual([
     'declared:entity:Project',
     'declared:application',
   ]);
-  expect(declared.load(entities)).toEqual(data);
+  expect(declared.load(entities)).toEqual({ dataset: data, relationships: [] });
 });
 
 it('rejects invalid persisted records according to their declared entity fields', () => {
@@ -84,6 +87,36 @@ it('validates lowered references and omits absent optional fields', async () => 
     storage: memoryStorage(),
     namespace: 'links',
   });
-  persistence.save(entities, { ...data, Task: [{ id: 't', project: 'p', note: undefined }] });
-  expect((await persistence.load(entities)).Task).toEqual([{ id: 't', project: 'p' }]);
+  persistence.save(entities, {
+    dataset: { ...data, Task: [{ id: 't', project: 'p', note: undefined }] },
+    relationships: [],
+  });
+  expect((await persistence.load(entities)).dataset.Task).toEqual([{ id: 't', project: 'p' }]);
+});
+
+it('persists many-to-many links and rejects dangling facts before changing the snapshot', () => {
+  const Tag = entity('SnapshotTag', { id: field.id() }).manyToMany('projects', Project);
+  const entities = [...registrations, { definition: Tag }];
+  const storage = memoryStorage();
+  const options = { storage, namespace: 'relations', layout: 'entity' as const };
+  const link: RelationshipFact = {
+    relation: {
+      sourceEntityName: Tag.name,
+      targetEntityName: Project.name,
+      relationName: 'projects',
+      cardinality: 'many-to-many',
+    },
+    source: createEntityRef(Tag, { id: 't' }),
+    target: createEntityRef(Project, { id: 'p' }),
+  };
+  const snapshot = { dataset: { ...data, SnapshotTag: [{ id: 't' }] }, relationships: [link] };
+  createLocalStorage(options).save(entities, snapshot);
+  expect(createLocalStorage(options).load(entities)).toEqual(snapshot);
+  expect(() =>
+    createLocalStorage(options).save(entities, {
+      ...snapshot,
+      dataset: { ...snapshot.dataset, Project: [] },
+    }),
+  ).toThrow('missing endpoint');
+  expect(createLocalStorage(options).load(entities)).toEqual(snapshot);
 });

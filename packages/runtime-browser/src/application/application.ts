@@ -83,8 +83,13 @@ export const createBrowserApplicationHost = async ({
     throw new Error('Browser application entity names must be unique');
   if (storage && graphRuntime)
     throw new Error('Choose browser snapshot persistence or a transactional graph runtime.');
-  const dataset = (await storage?.load(entities)) ?? Object.create(null);
-  const memory = createInMemoryDataGraphStorage({ dataset, entities: definitions });
+  const loaded = await storage?.load(entities);
+  const dataset = loaded?.dataset ?? Object.create(null);
+  const memory = createInMemoryDataGraphStorage({
+    dataset,
+    entities: definitions,
+    relationships: [...(loaded?.relationships ?? [])],
+  });
   const graph = graphRuntime ?? memory.createRuntime();
   const scopedGraph = FiberRef.unsafeMake<Graph>(graph);
   const withinGraph = <A, E>(work: (runtime: Graph) => Effect.Effect<A, E>) =>
@@ -168,7 +173,7 @@ export const createBrowserApplicationHost = async ({
                 ? graphRuntime.transaction(scoped => Effect.locally(invoke, scopedGraph, scoped))
                 : invoke,
             );
-            await storage?.save(entities, dataset);
+            await storage?.save(entities, { dataset, relationships: memory.relationships });
             return {
               kind: 'invocation-result',
               result: { ok: true, ...(value === undefined ? {} : { value }) },

@@ -1,4 +1,4 @@
-import type { AnyEntityDefinition, InMemoryDataset } from '@ontahi/core';
+import type { AnyEntityDefinition, InMemoryDataset, RelationshipFact } from '@ontahi/core';
 
 export type StoragePlacement = 'application' | 'entity';
 
@@ -7,10 +7,17 @@ export type BrowserEntityRegistration = {
   readonly storage?: { readonly placement: StoragePlacement };
 };
 
+export type BrowserGraphSnapshot = {
+  readonly dataset: InMemoryDataset;
+  readonly relationships: readonly RelationshipFact[];
+};
+
 export type BrowserSnapshotStorage = {
-  load(entities: readonly BrowserEntityRegistration[]): InMemoryDataset | Promise<InMemoryDataset>;
+  load(
+    entities: readonly BrowserEntityRegistration[],
+  ): BrowserGraphSnapshot | Promise<BrowserGraphSnapshot>;
   save(
     entities: readonly BrowserEntityRegistration[],
-    dataset: InMemoryDataset,
+    snapshot: BrowserGraphSnapshot,
   ): void | Promise<void>;
 };

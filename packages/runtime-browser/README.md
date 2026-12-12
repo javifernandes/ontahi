@@ -26,7 +26,10 @@ before writing or hydrating them.
 Use `createIndexedDbStorage({ namespace: 'my-app' })` to store the same rows in IndexedDB.
 Application creation awaits hydration and an invocation succeeds only after its save commits.
 IndexedDB keeps one record per Entity in a shared object store and writes all registered Entity
-collections in one read-write transaction. Layout settings below apply to localStorage.
+collections and many-to-many links in one read-write transaction. Browser snapshots contain
+Entity rows and relationship facts. Existing snapshots without facts hydrate with an empty
+link set. localStorage stores facts alongside its row partitions. Layout settings below apply
+to localStorage.
 
 Storage placement can be declared alongside the Entity or chosen at the storage mount:
 

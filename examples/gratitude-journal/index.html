@@ -118,6 +118,11 @@
         </form>
         <section aria-labelledby="saved-heading">
           <h2 id="saved-heading">Tus gratitudes de hoy</h2>
+          <label for="tag-filter">Filtrar por etiqueta</label>
+          <select id="tag-filter">
+            <option value="">Todas</option>
+          </select>
+          <datalist id="known-tags"></datalist>
           <p id="empty">Todavía no guardaste ninguna.</p>
           <ol id="entries"></ol>
         </section>

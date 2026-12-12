@@ -1,14 +1,15 @@
-import { createBrowserApplicationHost, createIndexedDbStorage } from '@ontahi/runtime-browser';
+import { createBrowserApplicationHost } from '@ontahi/runtime-browser';
 
-import { JournalEntry, journalOperations } from '../entities/journal-entry.js';
+import { gratitudeOperations } from '../entities/gratitude.js';
+import { tagOperations } from '../entities/tag.js';
+import { createJournalIndexedDbStorage } from '../storage/indexed-db.js';
+import { journalEntities } from '../storage/journal-model.js';
 
 export const createJournalHost = (
   graphRuntime?: Parameters<typeof createBrowserApplicationHost>[0]['graphRuntime'],
 ) =>
   createBrowserApplicationHost({
-    entities: [{ definition: JournalEntry }],
-    ...(graphRuntime
-      ? { graphRuntime }
-      : { storage: createIndexedDbStorage({ namespace: 'ontahi.gratitude-journal' }) }),
-    bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
+    entities: journalEntities,
+    ...(graphRuntime ? { graphRuntime } : { storage: createJournalIndexedDbStorage() }),
+    bind: ({ graph }) => ({ Gratitude: gratitudeOperations(graph), Tag: tagOperations(graph) }),
   });
