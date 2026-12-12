@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
-import { createRuntimeProtocolResponse } from './envelope.js';
+import { createRuntimeProtocolRequest, createRuntimeProtocolResponse } from './envelope.js';
 import { externalTarget, inProcess, topology } from './topology.js';
 import type { RuntimeTransport } from './transport.js';
 
@@ -28,6 +28,33 @@ it('uses the default only for Operations without explicit placement', async () =
   expect(remote).toHaveBeenCalledTimes(1);
   await runtime.close();
   await expect(runtime.invoke('Submission.submit', {})).rejects.toThrow('Topology is closed');
+});
+
+it('preserves Operation validation details before routing', async () => {
+  const receiver = vi.fn(echo);
+  const onRoute = vi.fn();
+  const deployment = topology({
+    targets: { main: inProcess({ receiver }) },
+    defaultTarget: 'main',
+    placements: {},
+  });
+  const runtime = await deployment.start({ onRoute });
+  const request = createRuntimeProtocolRequest({
+    id: 'unsupported-version',
+    family: 'operation',
+    body: { version: 2, kind: 'invoke', operationId: 'Submission.submit', input: {} },
+  });
+
+  await expect(runtime.transport.request(request)).resolves.toMatchObject({
+    error: {
+      code: 'invalid_family_request',
+      message: 'Runtime Protocol family operation rejected its request body.',
+      details: { familyError: { error: { code: 'unsupported_version' } } },
+    },
+  });
+  expect(onRoute).not.toHaveBeenCalled();
+  expect(receiver).not.toHaveBeenCalled();
+  await runtime.close();
 });
 
 it('rejects unknown placements before mounting any target', () => {

@@ -6,12 +6,15 @@ import {
   createOperationPlacementResolver,
   type OperationPlacementDecision,
 } from './operation-placement.js';
-import { parseOperationProtocolRequest } from './operation.js';
+import { operationRuntimeProtocolFamily } from './operation.js';
+import { createRuntimeProtocolRegistry } from './registry.js';
 import {
   createRuntimeProtocolExchange,
   type RuntimeTransport,
   type RuntimeTransportRequestOptions,
 } from './transport.js';
+
+const operationRegistry = createRuntimeProtocolRegistry([operationRuntimeProtocolFamily]);
 
 export type TopologyTargetMount = {
   readonly transport: RuntimeTransport;
@@ -90,17 +93,15 @@ export const topology = ({
         request: async (request, options) => {
           if (closing)
             return runtimeProtocolError('dispatch_unavailable', 'Topology is closed.', request);
-          const parsed =
-            request.family === 'operation'
-              ? parseOperationProtocolRequest(request.body)
-              : undefined;
-          if (!parsed?.success || parsed.request.kind !== 'invoke')
+          const parsed = operationRegistry.parseRequest(request);
+          if (!parsed.success) return parsed.error;
+          if (parsed.request.body.kind !== 'invoke')
             return runtimeProtocolError(
               'invalid_family_request',
               'Expected an Operation invocation.',
               request,
             );
-          const { operationId } = parsed.request;
+          const { operationId } = parsed.request.body;
           const route = resolve(operationId, { checkTarget: id => checkTarget?.(operationId, id) });
           onRoute?.(request.id, route);
           if (route.kind === 'rejected')
