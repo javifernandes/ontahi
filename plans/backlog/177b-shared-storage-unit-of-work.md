@@ -21,4 +21,4 @@ Ontahí persistence providers.
 - Document the capabilities required of a storage provider and the recovery boundary for
   Task execution and external effects.
 
-Resume the [browser SQLite pilot](../next/177a-sqlite-browser-data-graph.md) before this work.
+Resume the [browser SQLite pilot](../current/177a-sqlite-browser-data-graph.md) before this work.

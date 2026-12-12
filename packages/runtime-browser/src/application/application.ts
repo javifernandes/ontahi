@@ -2,7 +2,13 @@ import {
   createInMemoryDataGraphStorage,
   query,
   type AnyEntityDefinition,
-  type InMemoryDataGraphRuntime,
+  type DataGraphExecutionRuntime,
+  type DataGraphObservationRuntime,
+  type DataGraphTransactionCapability,
+  type EntityMutationCommandExecutionRuntime,
+  type ManyToManyRelationshipCommandExecutionRuntime,
+  type OrderedRelationshipCommandExecutionRuntime,
+  type RelationshipCommandExecutionRuntime,
   type QueryOrView,
 } from '@ontahi/core';
 import { runBrowserEffect } from '@ontahi/core/runtime/browser';
@@ -19,16 +25,23 @@ import {
 } from '@ontahi/core/runtime/protocol';
 import { isJsonValue } from '@ontahi/core/value/json';
 import { hasOwn } from '@ontahi/core/value/object';
-import { Effect } from 'effect';
+import { Effect, FiberRef, Stream } from 'effect';
 
 import {
   assertBrowserOperation,
   runBrowserDomainOperation,
 } from '../execution/domain-operation.js';
 import { withUnitOfWork } from '../execution/unit-of-work.js';
-import type { BrowserEntityRegistration, BrowserPersistence } from '../storage/contracts.js';
+import type { BrowserEntityRegistration, BrowserSnapshotStorage } from '../storage/contracts.js';
 
-type Graph = Omit<InMemoryDataGraphRuntime, 'observe' | 'transaction'>;
+type Graph = DataGraphExecutionRuntime<unknown> &
+  EntityMutationCommandExecutionRuntime<unknown> &
+  RelationshipCommandExecutionRuntime<unknown> &
+  ManyToManyRelationshipCommandExecutionRuntime<unknown> &
+  OrderedRelationshipCommandExecutionRuntime<unknown>;
+type BrowserGraphRuntime = Graph &
+  DataGraphObservationRuntime<unknown> &
+  DataGraphTransactionCapability<Graph, unknown>;
 type OperationBindings = Readonly<Record<string, Readonly<Record<string, ImmediateOperation>>>>;
 type RunNested = (operation: ImmediateOperation, input: object) => Effect.Effect<unknown, unknown>;
 type BrowserApplication = {
@@ -51,24 +64,47 @@ type BrowserApplication = {
     params: TParams,
   ) => Promise<TResult | null>;
   readonly dispatch: RuntimeTransport['request'];
-  readonly observe: InMemoryDataGraphRuntime['observe'];
+  readonly observe: DataGraphObservationRuntime<unknown>['observe'];
 };
 
 export const createBrowserApplicationHost = async ({
   entities,
   storage,
+  graphRuntime,
   bind,
 }: {
   readonly entities: readonly BrowserEntityRegistration[];
-  readonly storage?: BrowserPersistence;
+  readonly storage?: BrowserSnapshotStorage;
+  readonly graphRuntime?: BrowserGraphRuntime;
   readonly bind: (context: { graph: Graph; runNested: RunNested }) => OperationBindings;
 }): Promise<BrowserApplication> => {
   const definitions = entities.map(({ definition }) => definition);
   if (new Set(definitions.map(entity => entity.name)).size !== definitions.length)
     throw new Error('Browser application entity names must be unique');
+  if (storage && graphRuntime)
+    throw new Error('Choose browser snapshot persistence or a transactional graph runtime.');
   const dataset = (await storage?.load(entities)) ?? Object.create(null);
-  const storageGraph = createInMemoryDataGraphStorage({ dataset, entities: definitions });
-  const graph = storageGraph.createRuntime();
+  const memory = createInMemoryDataGraphStorage({ dataset, entities: definitions });
+  const graph = graphRuntime ?? memory.createRuntime();
+  const scopedGraph = FiberRef.unsafeMake<Graph>(graph);
+  const withinGraph = <A, E>(work: (runtime: Graph) => Effect.Effect<A, E>) =>
+    Effect.flatMap(FiberRef.get(scopedGraph), work);
+  const operationGraph: Graph = {
+    get: (read, params) => withinGraph(runtime => runtime.get(read, params)),
+    run: (read, params) => withinGraph(runtime => runtime.run(read, params)),
+    count: (read, params) => withinGraph(runtime => runtime.count(read, params)),
+    stream: (read, params) =>
+      Stream.unwrap(Effect.map(FiberRef.get(scopedGraph), runtime => runtime.stream(read, params))),
+    runCommand: command => withinGraph(runtime => runtime.runCommand(command)),
+    runEntityMutationCommand: command =>
+      withinGraph(runtime => runtime.runEntityMutationCommand(command)),
+    runRelationshipCommand: command =>
+      withinGraph(runtime => runtime.runRelationshipCommand(command)),
+    runManyToManyRelationshipCommand: command =>
+      withinGraph(runtime => runtime.runManyToManyRelationshipCommand(command)),
+    runOrderedRelationshipCommand: command =>
+      withinGraph(runtime => runtime.runOrderedRelationshipCommand(command)),
+  };
   const resolvers = new WeakMap<AnyEntityDefinition, EntityRefInputResolver>();
   const resolveRef = (entity: AnyEntityDefinition): EntityRefInputResolver => {
     const existing = resolvers.get(entity);
@@ -84,14 +120,14 @@ export const createBrowserApplicationHost = async ({
           ),
         query(entity),
       );
-      return graph.get(read, undefined);
+      return operationGraph.get(read, undefined);
     };
     resolvers.set(entity, resolver);
     return resolver;
   };
   const runNested: RunNested = (operation, input) =>
     runBrowserDomainOperation(operation, input, resolveRef);
-  const bindings = bind({ graph, runNested });
+  const bindings = bind({ graph: operationGraph, runNested });
   const operations = new Map<string, ImmediateOperation>();
   const model = definitions.map(definition => ({
     definition,
@@ -115,28 +151,35 @@ export const createBrowserApplicationHost = async ({
             result: { ok: false, message: 'Operation unavailable' },
           };
         const execute = async () => {
-          const before = structuredClone(dataset);
-          const priorRelationships = structuredClone(storageGraph.relationships);
+          const before = graphRuntime ? undefined : structuredClone(dataset);
+          const priorRelationships = graphRuntime
+            ? undefined
+            : structuredClone(memory.relationships);
+          const invoke = withUnitOfWork(runNested(operation, (request.input ?? {}) as object)).pipe(
+            Effect.tap(value =>
+              value !== undefined && !isJsonValue(value)
+                ? Effect.fail(new Error('Operation output must be JSON-safe'))
+                : Effect.void,
+            ),
+          );
           try {
             const value = await runBrowserEffect(
-              withUnitOfWork(runNested(operation, (request.input ?? {}) as object)),
+              graphRuntime
+                ? graphRuntime.transaction(scoped => Effect.locally(invoke, scopedGraph, scoped))
+                : invoke,
             );
-            if (value !== undefined && !isJsonValue(value))
-              throw new Error('Operation output must be JSON-safe');
             await storage?.save(entities, dataset);
             return {
               kind: 'invocation-result',
               result: { ok: true, ...(value === undefined ? {} : { value }) },
             };
           } catch (error) {
-            for (const key of Object.keys(dataset)) delete dataset[key];
-            Object.assign(dataset, before);
-            storageGraph.relationships.splice(
-              0,
-              storageGraph.relationships.length,
-              ...priorRelationships,
-            );
-            notifyInMemoryGraphRestored(dataset);
+            if (before && priorRelationships) {
+              for (const key of Object.keys(dataset)) delete dataset[key];
+              Object.assign(dataset, before);
+              memory.relationships.splice(0, memory.relationships.length, ...priorRelationships);
+              notifyInMemoryGraphRestored(dataset);
+            }
             const message = (error as { message?: unknown } | null)?.message;
             return {
               kind: 'invocation-result',

@@ -1,7 +1,7 @@
 import { createEntityRef } from '@ontahi/core';
 
-import { JournalEntry } from './entities/journal-entry.js';
-import { createLocalJournalRuntime } from './local-runtime.js';
+import { JournalEntry } from '../entities/journal-entry.js';
+import { createLocalJournalRuntime } from '../runtime/client.js';
 
 export const mount = async () => {
   const { read, execute, transport, runtimeActivityTransport, consoleEntities, onSharedActivity } =
@@ -46,7 +46,7 @@ export const mount = async () => {
     globalThis.clearTimeout(midnightTimer);
     const now = new Date();
     const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    midnightTimer = globalThis.setTimeout(refreshAtDayBoundary, midnight.getTime() - now.getTime());
+    midnightTimer = window.setTimeout(refreshAtDayBoundary, midnight.getTime() - now.getTime());
   };
   const refreshAtDayBoundary = () => {
     scheduleMidnight();

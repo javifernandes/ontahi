@@ -1,4 +1,4 @@
-import type { BrowserPersistence } from './contracts.js';
+import type { BrowserSnapshotStorage } from './contracts.js';
 import { validateRows } from './schema.js';
 
 const storeName = 'entities';
@@ -16,13 +16,13 @@ const settled = (transaction: IDBTransaction): Promise<void> =>
       reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
   });
 
-export const createIndexedDbPersistence = ({
+export const createIndexedDbStorage = ({
   namespace,
   indexedDB = globalThis.indexedDB,
 }: {
   readonly namespace: string;
   readonly indexedDB?: IDBFactory;
-}): BrowserPersistence => {
+}): BrowserSnapshotStorage => {
   if (!namespace.trim()) throw new Error('An IndexedDB namespace is required');
   const open = () => {
     if (!indexedDB) throw new Error('IndexedDB is unavailable');

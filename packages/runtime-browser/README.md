@@ -18,12 +18,12 @@ restored snapshot if the invocation rolls back.
 ## Storage placement
 
 Omit `storage` for a volatile Data Graph. To persist Entity rows, pass
-`createLocalStoragePersistence({ namespace: 'my-app' })` as the storage capability.
+`createLocalStorage({ namespace: 'my-app' })` as the storage capability.
 The default writes one versioned snapshot at `my-app:application`. Each collection is keyed
 by Entity name. Snapshots contain JSON and the adapter validates rows against their stored fields
 before writing or hydrating them.
 
-Use `createIndexedDbPersistence({ namespace: 'my-app' })` to store the same rows in IndexedDB.
+Use `createIndexedDbStorage({ namespace: 'my-app' })` to store the same rows in IndexedDB.
 Application creation awaits hydration and an invocation succeeds only after its save commits.
 IndexedDB keeps one record per Entity in a shared object store and writes all registered Entity
 collections in one read-write transaction. Layout settings below apply to localStorage.
@@ -33,7 +33,7 @@ Storage placement can be declared alongside the Entity or chosen at the storage 
 ```ts
 createBrowserApplication({
   entities: [{ definition: Note, storage: { placement: 'entity' } }, { definition: Tag }],
-  storage: createLocalStoragePersistence({
+  storage: createLocalStorage({
     namespace: 'my-app',
     layout: 'application',
     entities: { Note: 'application' },
@@ -47,3 +47,8 @@ default. An Entity partition uses `my-app:entity:<encoded Entity name>`. A singl
 one storage write. Multiple keys do not provide cross-key atomicity or coordination across tabs.
 Changing placement after writing data requires a migration. Relation edge persistence
 and full server Operation capability parity are outside the current adapter.
+
+Use `connectDedicatedWorker(worker)` on the page and
+`serveDedicatedWorker(scope, createDispatch)` inside the Worker. The host initializes its
+storage before accepting requests. The client exposes a MessagePort transport and closes
+the port and terminates the Worker when disposed.

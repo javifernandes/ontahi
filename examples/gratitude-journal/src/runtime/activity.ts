@@ -1,15 +1,5 @@
 import type { JsonValue } from '@ontahi/core/value/json';
 import { isRecord } from '@ontahi/core/value/object';
-import { createBrowserApplicationHost, createIndexedDbPersistence } from '@ontahi/runtime-browser';
-
-import { JournalEntry, journalOperations } from './entities/journal-entry.js';
-
-export const createJournalHost = () =>
-  createBrowserApplicationHost({
-    entities: [{ definition: JournalEntry }],
-    storage: createIndexedDbPersistence({ namespace: 'ontahi.gratitude-journal' }),
-    bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
-  });
 
 export const journalActivityChannel = 'ontahi.gratitude-journal.activity';
 

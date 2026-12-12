@@ -11,3 +11,4 @@ export {
   type SqliteTransactionDataGraphRuntime,
 } from './runtime.js';
 export { createSqliteDataGraphStorage, type SqliteDataGraphStorage } from './storage.js';
+export { sqliteDatabaseFromWasm } from './sqlite-wasm.js';

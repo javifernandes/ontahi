@@ -129,7 +129,7 @@
     <script type="module">
       if (location.protocol !== 'file:') {
         document.querySelector('#local-file').hidden = true;
-        import('./src/screen.ts')
+        import('./src/ui/screen.ts')
           .then(({ mount }) => mount())
           .catch(error => {
             console.error(error);

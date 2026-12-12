@@ -11,7 +11,7 @@ import { defineDomainOperationImplementation } from '@ontahi/core/runtime/operat
 import { Deferred, Effect, Fiber, Stream } from 'effect';
 import { expect, it } from 'vitest';
 
-import { createLocalStoragePersistence } from '../storage/local-storage.js';
+import { createLocalStorage } from '../storage/local-storage.js';
 
 import { createBrowserApplication, createBrowserOperationClient } from './application.js';
 
@@ -81,7 +81,7 @@ it('resolves existing participants by default and hydrates the next application 
   const commands = mutateEntity(Counter);
   const ref = createEntityRef(Counter, { id: 'example' });
   const values = new Map<string, string>();
-  const storage = createLocalStoragePersistence({
+  const storage = createLocalStorage({
     namespace: 'counter-app',
     storage: {
       getItem: key => values.get(key) ?? null,

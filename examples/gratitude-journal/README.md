@@ -10,8 +10,8 @@ pnpm --filter @ontahi/example-gratitude-journal dev
 ```
 
 Open the URL printed by Vite. The example also works at `/examples/gratitude-journal/` when Vite
-serves the repository root. Select the storage adapter in `src/local-runtime.ts`. Each adapter
-opens its own storage and starts empty if it has no saved entries.
+serves the repository root. Runtime configuration lives in `src/runtime/`, SQLite setup in `src/storage/`, and the
+screen and Devtools in `src/ui/`. Each adapter opens its own storage.
 
 ## SharedWorker demo
 
@@ -28,3 +28,16 @@ Devtools Activity records each tab's own exchanges.
 
 Use only one deployment mode at a time per origin. In-process and SharedWorker mounts share the
 same IndexedDB namespace and hold separate in-memory snapshots if opened together.
+
+## SQLite in OPFS
+
+Open `/?storage=sqlite` to run the journal using the official SQLite WASM engine in a
+dedicated Worker. The Worker serves the same Domain Operations over MessagePort and
+stores their committed SQLite data in the origin's private file system. It uses a separate
+database from the default IndexedDB mode. The OPFS access handle pool opens one SQLite
+journal per origin at a time. The in-memory SQLite mode is available at
+`/?storage=sqlite-memory`.
+
+Build the example and run `node examples/gratitude-journal/test/sqlite-opfs.mjs` from the
+repository root with Playwright Chromium installed. The check saves an entry, closes
+Chromium, reopens the same profile, reads the original entry, and appends to it.

@@ -56,6 +56,10 @@ changed snapshots, including commits verified from a second connection. Intermed
 can be coalesced between polls. Process-local Task observation belongs to the in-process Task
 executor.
 
+The browser journal also runs the SQLite Data Graph adapter over SQLite WASM in a dedicated
+Worker. The Chromium proof covers reopening committed OPFS data and appending to an existing
+entry. This configuration uses one OPFS access-handle pool per origin.
+
 ### Task Storage and Task Runtime
 
 Task Storage owns private execution checkpoints and public Task snapshots. Core's shared

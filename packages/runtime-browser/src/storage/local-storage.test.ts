@@ -1,7 +1,7 @@
 import { entity, field } from '@ontahi/core';
 import { expect, it } from 'vitest';
 
-import { createLocalStoragePersistence } from './local-storage.js';
+import { createLocalStorage } from './local-storage.js';
 
 const Project = entity('Project', { id: field.id(), title: field.string() });
 const Counter = entity('Counter', { id: field.id(), value: field.number() });
@@ -27,14 +27,14 @@ const memoryStorage = () => {
 it('stores arbitrary entities in one versioned application snapshot by default', () => {
   const storage = memoryStorage();
   const options = { storage, namespace: 'test' };
-  createLocalStoragePersistence(options).save(registrations, data);
+  createLocalStorage(options).save(registrations, data);
   expect([...storage.values.keys()]).toEqual(['test:application']);
-  expect(createLocalStoragePersistence(options).load(registrations)).toEqual(data);
+  expect(createLocalStorage(options).load(registrations)).toEqual(data);
 });
 
 it('uses host overrides before declarations, then falls back to the layout', () => {
   const storage = memoryStorage();
-  const persistence = createLocalStoragePersistence({
+  const persistence = createLocalStorage({
     storage,
     namespace: 'test',
     layout: 'entity',
@@ -48,7 +48,7 @@ it('uses host overrides before declarations, then falls back to the layout', () 
   expect([...storage.values.keys()]).toEqual(['test:application', 'test:entity:Counter']);
   expect(persistence.load(entities)).toEqual(data);
   const declaredStorage = memoryStorage();
-  const declared = createLocalStoragePersistence({
+  const declared = createLocalStorage({
     storage: declaredStorage,
     namespace: 'declared',
   });
@@ -62,7 +62,7 @@ it('uses host overrides before declarations, then falls back to the layout', () 
 
 it('rejects invalid persisted records according to their declared entity fields', () => {
   const storage = memoryStorage();
-  const persistence = createLocalStoragePersistence({ storage, namespace: 'test' });
+  const persistence = createLocalStorage({ storage, namespace: 'test' });
   storage.setItem(
     'test:application',
     JSON.stringify({
@@ -80,7 +80,7 @@ it('validates lowered references and omits absent optional fields', async () => 
     note: field.optional(field.string()),
   });
   const entities = [...registrations, { definition: Task }];
-  const persistence = createLocalStoragePersistence({
+  const persistence = createLocalStorage({
     storage: memoryStorage(),
     namespace: 'links',
   });
