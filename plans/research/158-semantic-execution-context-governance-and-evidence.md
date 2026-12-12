@@ -392,3 +392,31 @@ Research newly opened. The first milestone is a trustworthy identity-and-scope i
 public API. Move the plan to `next` only after the subject/concern distinction and first propagation
 slice are concrete enough to implement without introducing mandatory persistence or a universal
 governance engine.
+
+## Deferred research on execution eligibility
+
+**Objective.** Determine how independent decisions constrain the alternatives for one invocation.
+Study semantic compatibility, authorization, runtime capabilities, placement, resource governance,
+disclosure and consistency. Experiment assignment and scheduling can select from eligible
+alternatives. Model ordering explicitly where a decision needs receiver-side revalidation or
+reserves resources.
+
+```mermaid
+flowchart LR
+    C["Candidate executions"] --> D["Compatibility, authority, placement, disclosure and budget"]
+    D --> E["Eligible alternatives"]
+    D --> X["Scoped rejection evidence"]
+    E --> S["Experiment assignment or scheduling"]
+    S --> R["Receiver revalidation"]
+```
+
+**Closure.** Explain a concrete conflict from the Classroom fixture, such as a technically
+compatible evaluator denied external disclosure or missing grading authority. Record selection
+and rejection evidence with access controls. Identify decisions made during composition, at
+invocation, and at the receiver. Revisit the design when independent mechanisms need coordination
+or topology simulation needs to explain why a configuration fails. Generalize from recurring
+behavior while enforcing the concrete guarantees in each experiment.
+
+See [distributed authority](../backlog/153a-model-execution-security-and-authorization.md#deferred-research-on-distributed-authority),
+[architectural variation](176-derived-variants-and-resource-governance.md#deferred-research-on-architectural-variation),
+and [Plan 180](180-semantic-runtime-infrastructure-and-control-plane.md).

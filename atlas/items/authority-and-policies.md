@@ -11,6 +11,8 @@ supports:
 relatedPlans:
   - ontahi://plans/161-authority-scoped-nested-view-materialization
   - ontahi://plans/153a-model-execution-security-and-authorization
+  - ontahi://plans/158-semantic-execution-context-governance-and-evidence
+  - ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane
   - ontahi://plans/157-bartlett-consumer-ergonomics
   - bookops://plans/78-first-class-authorization-and-relationship-policies
   - bookops://plans/59-authority-scoped-domain-operations-over-the-data-graph

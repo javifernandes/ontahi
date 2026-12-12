@@ -157,3 +157,11 @@ provider Resource construction remain separate follow-ups.
 3. Do not make silent fallback the default failure behavior.
 4. Do not expose credentials, provider URLs, or deployment topology in the semantic contract.
 5. Do not require model-backed Operations to return provider metadata as business output.
+
+## Follow-up on execution variation
+
+The [portable execution research](../research/142m-webassembly-portable-execution-targets.md)
+will compare a WASM-backed implementation under the same Operation contract and receiver.
+[Plan 176](../research/176-derived-variants-and-resource-governance.md#deferred-research-on-architectural-variation)
+owns the deferred question of assigning alternatives across implementations, infrastructure and
+resource bindings.
