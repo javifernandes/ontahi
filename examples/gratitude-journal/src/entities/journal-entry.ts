@@ -24,11 +24,19 @@ const validate = (text: string) =>
     ? Effect.succeed(text.trim())
     : failOperation('blank_gratitude', 'Gratitude cannot be blank');
 
+export const journalOperationInputs = {
+  writeEntry: graphSchema.object({ date: field.string(), text: field.string() }),
+  appendGratitude: graphSchema.object({
+    entry: graphSchema.existingRef(JournalEntry),
+    text: field.string(),
+  }),
+};
+
 export const journalOperations = (
   graph: DataGraphRuntime<unknown> & EntityMutationCommandExecutionRuntime<unknown>,
 ) => ({
   writeEntry: defineOperation({
-    input: graphSchema.object({ date: field.string(), text: field.string() }),
+    input: journalOperationInputs.writeEntry,
     run: ({ date, text }) =>
       Effect.gen(function* () {
         const gratitude = yield* validate(text);
@@ -44,10 +52,7 @@ export const journalOperations = (
       }),
   }),
   appendGratitude: defineOperation({
-    input: graphSchema.object({
-      entry: graphSchema.existingRef(JournalEntry),
-      text: field.string(),
-    }),
+    input: journalOperationInputs.appendGratitude,
     run: ({ entry, text }) =>
       Effect.gen(function* () {
         const gratitude = yield* validate(text);

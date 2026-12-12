@@ -423,20 +423,40 @@ export const ResultTable = ({
   );
 };
 
-const DomainValue = ({ value }: { readonly value: unknown }) => {
-  if (Array.isArray(value)) return <ResultTable value={value} />;
+const DomainValue = ({
+  value,
+  nested = false,
+}: {
+  readonly value: unknown;
+  readonly nested?: boolean;
+}) => {
+  if (Array.isArray(value)) {
+    if (nested && (!value.length || value.some(item => !isRecord(item))))
+      return (
+        <span style={styles.semanticValue}>{value.map(formatLeaf).join(', ') || 'Empty list'}</span>
+      );
+    return <ResultTable value={value} />;
+  }
   if (!isRecord(value)) return <span style={styles.semanticValue}>{formatLeaf(value)}</span>;
   if (isEntityRefValue(value)) {
     return <span style={styles.semanticValue}>{formatEntityRef(value)}</span>;
   }
   if (value.kind === 'graph-read-result') return <DomainValue value={value.value} />;
+  const fields = Object.entries(value);
   return (
-    <div style={styles.semanticGrid}>
-      {Object.entries(value).map(([key, item]) => (
-        <div key={key} style={styles.semanticCard}>
+    <div style={{ ...styles.semanticGrid, paddingInlineStart: nested ? 12 : 0 }}>
+      {fields.map(([key, item], index) => (
+        <div
+          key={key}
+          style={
+            index < fields.length - 1
+              ? styles.semanticCard
+              : { ...styles.semanticCard, borderBottom: 0, paddingBottom: 0 }
+          }
+        >
           <span style={styles.semanticLabel}>{key}</span>
           {Array.isArray(item) || isRecord(item) ? (
-            <DomainValue value={item} />
+            <DomainValue value={item} nested />
           ) : (
             <span style={styles.semanticValue}>{formatLeaf(item)}</span>
           )}

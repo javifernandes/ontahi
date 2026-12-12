@@ -32,6 +32,7 @@ const createConfigurableTransport = () =>
       'graph.command': 'websocket',
       'model.command': 'websocket',
       'runtime.variants': 'websocket',
+      'runtime.activity': 'websocket',
       'durable.operation.observe': 'websocket',
       'graph.observe': 'websocket',
     },
@@ -44,7 +45,7 @@ describe('RuntimeTransportSettings', () => {
     const runtimeTransport = createConfigurableTransport();
     render(<RuntimeTransportSettings runtimeTransport={runtimeTransport} />);
 
-    expect(screen.getAllByRole('combobox')).toHaveLength(8);
+    expect(screen.getAllByRole('combobox')).toHaveLength(9);
     const graphRead = screen.getByRole('combobox', { name: 'Transport for graph reads' });
     fireEvent.keyDown(graphRead, { key: 'ArrowDown' });
     fireEvent.keyDown(graphRead, { key: 'Home' });
@@ -79,10 +80,11 @@ describe('RuntimeTransportSettings', () => {
       'graph.command': 'http',
       'model.command': 'http',
       'runtime.variants': 'http',
+      'runtime.activity': 'http',
       'durable.operation.observe': 'http',
       'graph.observe': 'websocket',
     });
-    expect(screen.getByText('7 HTTP · 1 WebSocket')).toBeTruthy();
+    expect(screen.getByText('8 HTTP · 1 WebSocket')).toBeTruthy();
     expect(screen.queryByText(/Todo/)).toBeNull();
   });
 

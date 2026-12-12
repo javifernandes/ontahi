@@ -6,7 +6,7 @@ Canonical ID: `ontahi://plans/142j-node-worker-operation-placement`
 
 Parent plan: [142h. Distributed Execution Topologies](142h-distributed-execution-topologies.md)
 
-Depends on: [142i. MessagePort And SharedWorker Browser Runtime](../next/142i-messageport-and-sharedworker-browser-runtime.md)
+Depends on: [142i. MessagePort And SharedWorker Browser Runtime](../current/142i-messageport-and-sharedworker-browser-runtime.md)
 
 Shapes: [Execution Topology](../../atlas/items/application-architecture-surface/execution-topology.md),
 [Data Graph Execution Routing](../../atlas/items/application-architecture-surface/data-graph-execution-routing.md),
@@ -74,6 +74,17 @@ Classroom merely to make the example look distributed.
 - [ ] Changing topology requires only composition and placement configuration.
 
 ## Open Questions
+
+Candidate placement experiment: **find related gratitudes**. Start with a small pretrained
+embedding model running locally. Compare retrieval relevance against keyword search using a
+fixed corpus and return Refs to real Journal entries. Measure model loading, indexing, query
+latency, and caller responsiveness with in-process inference and worker-owned inference. Keep
+the semantic Operation, corpus, and model constant across both placements. Investigate runtime
+and backend portability before choosing the worker fixture.
+
+WollokIA could use the same retrieval capability to surface conceptually related exercises or
+examples from its own corpus. Evaluate relevance separately for each application. Consider
+training or adapting a model only if measured failures justify it.
 
 1. Is Operation implementation binding the first placement key, or should composition select by
    Operation identity while bindings remain independently selectable?

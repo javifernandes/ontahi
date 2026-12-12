@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { JsonView as JsonTree } from 'react-json-view-lite';
 
 import { styles } from './devtools-styles.js';
@@ -79,24 +79,35 @@ const primitiveColor = (value: unknown) => {
   return '#bcd4c7';
 };
 
-export const JsonView = ({ value, label }: { readonly value: unknown; readonly label: string }) => {
-  const [copied, setCopied] = useState(false);
+export const JsonView = ({
+  value,
+  label,
+  toolbarAction,
+}: {
+  readonly value: unknown;
+  readonly label: string;
+  readonly toolbarAction?: ReactNode;
+}) => {
+  const [copied, setCopied] = useState<string>();
   const serialized = JSON.stringify(value, null, 2) ?? 'undefined';
   const copy = async () => {
     try {
       const clipboard = globalThis.navigator?.clipboard;
       if (!clipboard) return;
       await clipboard.writeText(serialized);
-      setCopied(true);
+      setCopied(serialized);
     } catch {
-      setCopied(false);
+      setCopied(undefined);
     }
   };
   return (
     <>
-      <button type='button' style={styles.copyButton} onClick={copy} aria-label={`Copy ${label}`}>
-        {copied ? 'Copied' : 'Copy'}
-      </button>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'baseline', gap: 8 }}>
+        {toolbarAction}
+        <button type='button' style={styles.copyButton} onClick={copy} aria-label={`Copy ${label}`}>
+          {copied === serialized ? 'Copied' : 'Copy'}
+        </button>
+      </div>
       {isTreeValue(value) ? (
         <JsonTree
           data={value}

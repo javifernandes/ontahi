@@ -37,6 +37,10 @@ const capabilityCopy: Record<
     label: 'Variant discovery',
     description: 'Introspection of context variants available to this session.',
   },
+  'runtime.activity': {
+    label: 'Runtime activity',
+    description: 'Read-only snapshots of shared runtime executions.',
+  },
   'model.command': {
     label: 'Model commands',
     description: 'Natural-language interpretation and canonical actions.',

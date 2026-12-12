@@ -27,9 +27,9 @@ evidence from the browser, Node thread, and Node process experiments.
 
 ## Research tree
 
-- **142.1** [MessagePort and SharedWorker](../next/142i-messageport-and-sharedworker-browser-runtime.md) — share one Browser Runtime across tabs.
-  - **142.1.1** [Browser host and MessagePort](../next/142i-messageport-and-sharedworker-browser-runtime.md#14211-browser-host-and-messageport)
-  - **142.1.2** [SharedWorker and multi-tab proof](../next/142i-messageport-and-sharedworker-browser-runtime.md#14212-sharedworker-and-multi-tab-proof)
+- **142.1** [MessagePort and SharedWorker](../current/142i-messageport-and-sharedworker-browser-runtime.md) — share one Browser Runtime across tabs.
+  - **142.1.1** [Browser host and MessagePort](../current/142i-messageport-and-sharedworker-browser-runtime.md#14211-browser-host-and-messageport)
+  - **142.1.2** [SharedWorker and multi-tab proof](../current/142i-messageport-and-sharedworker-browser-runtime.md#14212-sharedworker-and-multi-tab-proof)
 - **142.2** [Node Worker Operation Placement](142j-node-worker-operation-placement.md) — move one Operation to another runtime.
 - **142.3** [Independent Node Process](142l-independent-node-process-placement.md) — repeat placement over a network transport.
 - **142.4** [Browser-local Durable Operation Recovery](142k-browser-local-durable-operation-recovery.md) — resume from IndexedDB after reopening.

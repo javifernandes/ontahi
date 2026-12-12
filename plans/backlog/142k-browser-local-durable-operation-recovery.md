@@ -6,7 +6,7 @@ Canonical ID: `ontahi://plans/142k-browser-local-durable-operation-recovery`
 
 Parent plan: [142h. Distributed Execution Topologies](142h-distributed-execution-topologies.md)
 
-Related plan: [142i. MessagePort And SharedWorker Browser Runtime](../next/142i-messageport-and-sharedworker-browser-runtime.md)
+Related plan: [142i. MessagePort And SharedWorker Browser Runtime](../current/142i-messageport-and-sharedworker-browser-runtime.md)
 
 Roadmap position: **142.4**
 

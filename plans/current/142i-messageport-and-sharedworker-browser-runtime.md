@@ -1,6 +1,6 @@
 # 142i. MessagePort And SharedWorker Browser Runtime
 
-Status: next
+Status: current
 
 Canonical ID: `ontahi://plans/142i-messageport-and-sharedworker-browser-runtime`
 
@@ -134,7 +134,30 @@ correlation, malformed replies, abort, disconnect, and cleanup.
 2. **MessagePort conformance:** exercise request/result, correlation, failure, malformed messages,
    abort, disconnect, and cleanup against linked ports.
 
+The Journal supports `?transport=message-port` as a linked-port composition in one tab.
+Its Operations and Graph Reads use the same Runtime Protocol dispatcher in both modes.
+Caller abort and timeout settle the exchange without cancelling already admitted work.
+
+Verified the production build in Chromium in both modes. Each mode created an entry, appended
+a gratitude, and recovered both in order after reload. The automated parity suite also covers
+duplicate-entry rejection and Ref materialization. Linked-port tests cover reversed and
+duplicate replies, malformed replies, abort, and explicit peer teardown.
+
 ### 142.1.2 SharedWorker and multi-tab proof
+
+Chromium production-build evidence: two tabs showed the same worker runtime ID. Tab B observed
+one pending Operation during an opt-in 3.5-second delay. Closing tab A before dispatch still
+allowed the worker to commit the entry. Tab B saw it, appended another gratitude, and recovered
+both after reload. A demo-only BroadcastChannel carries counts and refresh revisions. Runtime
+Protocol carries reads and invocations over MessagePort. Devtools Activity remains tab-local.
+
+The Activity panel also has an opt-in shared-runtime section. It polls the versioned
+`runtime.activity` inspection family over the observer tab's port. The worker returns active
+Operations and up to 32 terminal outcomes, with runtime-owned execution IDs. The Journal projects
+only its date or entry locator, a redaction marker for gratitude text, and a safe outcome summary.
+The worker measures duration from admission through completion, including the demo delay. Raw
+payloads and failure details stay at the original exchange. The polling lifetime follows the
+Shared view and the worker retains execution state across caller disconnects while it stays alive.
 
 **Objective.** Mount one journal receiver in a SharedWorker and let independent tabs use it.
 
