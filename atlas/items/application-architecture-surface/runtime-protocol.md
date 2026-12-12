@@ -32,6 +32,8 @@ relatedPlans:
   - ontahi://plans/159-nextjs-application-runtime-mount
   - ontahi://plans/142h-distributed-execution-topologies
   - ontahi://plans/146l-event-brokers-egress-and-processing
+  - ontahi://plans/142i-messageport-and-sharedworker-browser-runtime
+  - ontahi://plans/142j-node-worker-operation-placement
 ---
 
 The Ontahí Runtime Protocol is the transport-independent contract through which distributed

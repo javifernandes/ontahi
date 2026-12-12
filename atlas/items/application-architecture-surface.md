@@ -17,6 +17,8 @@ relatedPlans:
   - ontahi://plans/100e-ontahi-runtime-capabilities-and-repository-topology
   - ontahi://plans/160-semantic-modules-composition-and-system-boundaries
   - ontahi://plans/146m-managed-http-event-egress
+  - ontahi://plans/142h-distributed-execution-topologies
+  - ontahi://plans/180-semantic-runtime-infrastructure-and-control-plane
 migratedFrom: bookops://atlas/application-architecture-surface
 sourceCommit: 67713696
 ---
@@ -42,3 +44,4 @@ external boundary and from execution topology.
 6. [`Data Graph Execution Routing`](./application-architecture-surface/data-graph-execution-routing.md)
 7. [`Authentication And Principal`](./application-architecture-surface/authentication-and-principal.md)
 8. [`Ontahí Runtime Protocol`](./application-architecture-surface/runtime-protocol.md)
+9. [`Execution Topology`](./application-architecture-surface/execution-topology.md)

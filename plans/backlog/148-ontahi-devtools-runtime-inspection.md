@@ -16,6 +16,8 @@ Related plans:
 3. [146h. WebSocket Runtime Transport And Durable Progress](../done/146h-websocket-runtime-transport-and-durable-progress.md)
 4. [146i. Runtime Protocol Negotiation And Conformance](../backlog/146i-runtime-protocol-negotiation-and-conformance.md)
 5. [154d. Semantic Mutation Journal And Query Invalidation](../done/154d-semantic-mutation-journal-and-query-invalidation.md)
+6. [142i. MessagePort And SharedWorker Browser Runtime](../next/142i-messageport-and-sharedworker-browser-runtime.md)
+7. [180. Semantic Runtime Infrastructure And Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md)
 
 ## Summary
 
