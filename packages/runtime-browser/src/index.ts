@@ -5,10 +5,11 @@ export {
   createBrowserOperationClient,
 } from './application/application.js';
 export { connectMessagePort, serveMessagePort } from './transport/message-port.js';
-export { createIndexedDbPersistence } from './storage/indexed-db.js';
-export { createLocalStoragePersistence } from './storage/local-storage.js';
+export { createIndexedDbStorage } from './storage/indexed-db.js';
+export { createLocalStorage } from './storage/local-storage.js';
 export type {
   BrowserEntityRegistration,
-  BrowserPersistence,
+  BrowserSnapshotStorage,
   StoragePlacement,
 } from './storage/contracts.js';
+export { connectDedicatedWorker, serveDedicatedWorker } from './transport/dedicated-worker.js';

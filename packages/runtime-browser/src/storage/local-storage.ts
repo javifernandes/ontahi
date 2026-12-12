@@ -3,7 +3,7 @@ import { hasOwn } from '@ontahi/core/value/object';
 
 import type {
   BrowserEntityRegistration,
-  BrowserPersistence,
+  BrowserSnapshotStorage,
   StoragePlacement,
 } from './contracts.js';
 import { isRecord, validateRows } from './schema.js';
@@ -15,12 +15,12 @@ type LocalStorageOptions = {
   readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 };
 
-export const createLocalStoragePersistence = ({
+export const createLocalStorage = ({
   namespace,
   layout = 'application',
   entities: overrides = {},
   storage = globalThis.localStorage,
-}: LocalStorageOptions): BrowserPersistence => {
+}: LocalStorageOptions): BrowserSnapshotStorage => {
   if (!namespace.trim()) throw new Error('A localStorage namespace is required');
   const groups = (entities: readonly BrowserEntityRegistration[]) => {
     const partition = new Map<string, AnyEntityDefinition[]>();

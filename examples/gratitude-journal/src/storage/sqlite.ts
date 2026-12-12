@@ -6,11 +6,22 @@ import {
 } from '@ontahi/sqlite/data-graph';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
-import { JournalEntry } from './entities/journal-entry.js';
+import { JournalEntry } from '../entities/journal-entry.js';
 
 export const openSqliteJournalGraph = async () => {
   const sqlite = await sqlite3InitModule();
   return createSqliteJournalGraph(sqliteDatabaseFromWasm(new sqlite.oo1.DB(':memory:')));
+};
+
+export const openOpfsJournalGraph = async () => {
+  const sqlite = await sqlite3InitModule();
+  const pool = await sqlite.installOpfsSAHPoolVfs({
+    directory: '.ontahi-gratitude-journal',
+    preserveOnInitFailure: true,
+  });
+  return createSqliteJournalGraph(
+    sqliteDatabaseFromWasm(new pool.OpfsSAHPoolDb('/journal.sqlite3')),
+  );
 };
 
 export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {

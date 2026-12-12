@@ -16,9 +16,9 @@ import {
 import { sqliteDatabaseFromWasm } from '@ontahi/sqlite/data-graph';
 import { expect, it } from 'vitest';
 
-import { entryOn, JournalEntry, journalOperations } from './entities/journal-entry.js';
+import { entryOn, JournalEntry, journalOperations } from '../entities/journal-entry.js';
 
-import { createSqliteJournalGraph } from './sqlite-runtime.js';
+import { createSqliteJournalGraph } from '../storage/sqlite.js';
 
 const modes = ['in-process', 'message-port'] as (
   | 'in-process'

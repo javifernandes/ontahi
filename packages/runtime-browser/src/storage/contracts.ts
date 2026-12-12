@@ -7,7 +7,7 @@ export type BrowserEntityRegistration = {
   readonly storage?: { readonly placement: StoragePlacement };
 };
 
-export type BrowserPersistence = {
+export type BrowserSnapshotStorage = {
   load(entities: readonly BrowserEntityRegistration[]): InMemoryDataset | Promise<InMemoryDataset>;
   save(
     entities: readonly BrowserEntityRegistration[],

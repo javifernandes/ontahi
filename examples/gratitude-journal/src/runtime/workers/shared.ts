@@ -9,13 +9,13 @@ import {
   type RuntimeActivitySnapshot,
 } from '@ontahi/core/runtime/protocol';
 
-import { journalOperationInputs } from './entities/journal-entry.js';
+import { journalOperationInputs } from '../../entities/journal-entry.js';
 import {
-  createJournalHost,
   journalActivityChannel,
   journalDiagnosticInput,
   type JournalActivity,
-} from './journal-host.js';
+} from '../activity.js';
+import { createJournalHost } from '../host.js';
 
 const scope = self as unknown as SharedWorkerGlobalScope;
 const host = createJournalHost();

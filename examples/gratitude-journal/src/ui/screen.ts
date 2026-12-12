@@ -1,7 +1,7 @@
 import { createEntityRef } from '@ontahi/core';
 
-import { JournalEntry } from './entities/journal-entry.js';
-import { createLocalJournalRuntime } from './local-runtime.js';
+import { JournalEntry } from '../entities/journal-entry.js';
+import { createLocalJournalRuntime } from '../runtime/client.js';
 
 export const mount = async () => {
   const { read, execute, transport, runtimeActivityTransport, consoleEntities, onSharedActivity } =

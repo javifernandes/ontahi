@@ -32,7 +32,7 @@ import {
   runBrowserDomainOperation,
 } from '../execution/domain-operation.js';
 import { withUnitOfWork } from '../execution/unit-of-work.js';
-import type { BrowserEntityRegistration, BrowserPersistence } from '../storage/contracts.js';
+import type { BrowserEntityRegistration, BrowserSnapshotStorage } from '../storage/contracts.js';
 
 type Graph = DataGraphExecutionRuntime<unknown> &
   EntityMutationCommandExecutionRuntime<unknown> &
@@ -74,7 +74,7 @@ export const createBrowserApplicationHost = async ({
   bind,
 }: {
   readonly entities: readonly BrowserEntityRegistration[];
-  readonly storage?: BrowserPersistence;
+  readonly storage?: BrowserSnapshotStorage;
   readonly graphRuntime?: BrowserGraphRuntime;
   readonly bind: (context: { graph: Graph; runNested: RunNested }) => OperationBindings;
 }): Promise<BrowserApplication> => {

@@ -10,8 +10,8 @@ pnpm --filter @ontahi/example-gratitude-journal dev
 ```
 
 Open the URL printed by Vite. The example also works at `/examples/gratitude-journal/` when Vite
-serves the repository root. Select the storage adapter in `src/local-runtime.ts`. Each adapter
-opens its own storage and starts empty if it has no saved entries.
+serves the repository root. Runtime configuration lives in `src/runtime/`, SQLite setup in `src/storage/`, and the
+screen and Devtools in `src/ui/`. Each adapter opens its own storage.
 
 ## SharedWorker demo
 
