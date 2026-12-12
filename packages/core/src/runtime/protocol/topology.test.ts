@@ -1,0 +1,112 @@
+import { expect, it, vi } from 'vitest';
+
+import { createRuntimeProtocolRequest, createRuntimeProtocolResponse } from './envelope.js';
+import { externalTarget, inProcess, topology } from './topology.js';
+import type { RuntimeTransport } from './transport.js';
+
+const echo: RuntimeTransport['request'] = async request =>
+  createRuntimeProtocolResponse(request, {
+    operationId: (request.body as { operationId: string }).operationId,
+  });
+
+it('uses the default only for Operations without explicit placement', async () => {
+  const receiver = vi.fn(echo);
+  const remote = vi
+    .fn<RuntimeTransport['request']>()
+    .mockRejectedValue(new Error('Reply unavailable'));
+  const deployment = topology({
+    targets: { main: inProcess({ receiver }), remote: externalTarget({ request: remote }) },
+    defaultTarget: 'main',
+    placements: { 'Submission.evaluate': 'remote' },
+  });
+  const runtime = await deployment.start();
+  await expect(runtime.invoke('Submission.submit', {})).resolves.toEqual({
+    operationId: 'Submission.submit',
+  });
+  await expect(runtime.invoke('Submission.evaluate', {})).rejects.toThrow('Reply unavailable');
+  expect(receiver).toHaveBeenCalledTimes(1);
+  expect(remote).toHaveBeenCalledTimes(1);
+  await runtime.close();
+  await expect(runtime.invoke('Submission.submit', {})).rejects.toThrow('Topology is closed');
+});
+
+it('preserves Operation validation details before routing', async () => {
+  const receiver = vi.fn(echo);
+  const onRoute = vi.fn();
+  const deployment = topology({
+    targets: { main: inProcess({ receiver }) },
+    defaultTarget: 'main',
+    placements: {},
+  });
+  const runtime = await deployment.start({ onRoute });
+  const request = createRuntimeProtocolRequest({
+    id: 'unsupported-version',
+    family: 'operation',
+    body: { version: 2, kind: 'invoke', operationId: 'Submission.submit', input: {} },
+  });
+
+  await expect(runtime.transport.request(request)).resolves.toMatchObject({
+    error: {
+      code: 'invalid_family_request',
+      message: 'Runtime Protocol family operation rejected its request body.',
+      details: { familyError: { error: { code: 'unsupported_version' } } },
+    },
+  });
+  expect(onRoute).not.toHaveBeenCalled();
+  expect(receiver).not.toHaveBeenCalled();
+  await runtime.close();
+});
+
+it('rejects unknown placements before mounting any target', () => {
+  const start = vi.fn();
+  expect(() => topology({ targets: { main: { start } }, placements: { op: 'unknown' } })).toThrow(
+    'Unknown topology target',
+  );
+  expect(() =>
+    topology({ targets: { main: { start } }, placements: {}, defaultTarget: 'unknown' }),
+  ).toThrow('Unknown topology target');
+  expect(start).not.toHaveBeenCalled();
+});
+
+it('closes every mounted target in reverse order when a later target fails to start', async () => {
+  const closed: string[] = [];
+  const target = (id: string) => ({
+    start: () => ({
+      transport: { request: echo },
+      close: () => {
+        closed.push(id);
+      },
+    }),
+  });
+  const deployment = topology({
+    targets: {
+      first: target('first'),
+      second: target('second'),
+      broken: {
+        start: () => {
+          throw new Error('Startup failed');
+        },
+      },
+    },
+    placements: {},
+  });
+  await expect(deployment.start()).rejects.toThrow('Startup failed');
+  expect(closed).toEqual(['second', 'first']);
+});
+
+it('closes owned targets once and leaves external targets host-owned', async () => {
+  const close = vi.fn();
+  const externalClose = vi.fn();
+  const external = { request: echo, close: externalClose };
+  const deployment = topology({
+    targets: {
+      owned: { start: () => ({ transport: { request: echo }, close }) },
+      remote: externalTarget(external),
+    },
+    placements: {},
+  });
+  const runtime = await deployment.start();
+  await Promise.all([runtime.close(), runtime.close()]);
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(externalClose).not.toHaveBeenCalled();
+});

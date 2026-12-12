@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { MessageChannel, Worker, threadId } from 'node:worker_threads';
+import { threadId } from 'node:worker_threads';
 
 import { createEntityRef } from '@ontahi/core';
-import { createRuntimeProtocolExchange, runtimeProtocolError } from '@ontahi/core/runtime/protocol';
-import { connectMessagePort } from '@ontahi/runtime-browser';
+import { externalTarget, inProcess, topology } from '@ontahi/core/runtime/protocol';
+import { nodeWorker } from '@ontahi/runtime-browser/node';
 
 import {
   createEvaluationReceiver,
@@ -39,17 +39,6 @@ const createFixture = async t => {
 };
 
 const waitForWorkerEntry = worker => once(worker, 'message', { signal: AbortSignal.timeout(5000) });
-const transportByTarget = { main: 'in-process', worker: 'message-port', process: 'http' };
-
-const mountWorker = (filename, hold, admitEvaluation) => {
-  const { port1, port2 } = new MessageChannel();
-  const worker = new Worker(new URL('./node-operation-worker.test-support.mjs', import.meta.url), {
-    workerData: { port: port2, filename, hold, admitEvaluation },
-    transferList: [port2],
-  });
-  const client = connectMessagePort(port1, { timeoutMs: 5000 });
-  return { worker, client };
-};
 
 const mountProcess = async (filename, admitEvaluation, dropReply) => {
   const credential = randomUUID();
@@ -104,8 +93,7 @@ const composeEvaluation = async ({
 }) => {
   // The main runtime reads the same database after the worker commits via its own connection.
   const reader = openSubmissionGraph(filename);
-  const mounted =
-    placement[evaluationId] === 'worker' ? mountWorker(filename, hold, admitEvaluation) : undefined;
+  let worker;
   const processReceiver =
     placement[evaluationId] === 'process'
       ? await mountProcess(filename, admitEvaluation, dropReply).catch(error => {
@@ -117,65 +105,82 @@ const composeEvaluation = async ({
   const routes = [];
   const executions = [];
   const parent = new AsyncLocalStorage();
-  mounted?.worker.on('message', execution => executions.push(execution));
   processReceiver?.child.on('message', execution => executions.push(execution));
   const local = createEvaluationReceiver({
     graph: reader.graph,
     admitEvaluation,
-    invokeEvaluation: async submission => (await invoke(evaluationId, submission)).result,
+    invokeEvaluation: async submission =>
+      (await runtime.invoke(evaluationId, { submission })).result,
     onInvoke: execution => {
       executions.push({ ...execution, threadId });
       if (execution.operationId === evaluationId) localOwners.push(threadId);
     },
   });
-  const transport = {
-    request: (request, options) => {
-      const operationId = request.family === 'operation' ? request.body?.operationId : undefined;
-      const target = operationId === submissionId ? 'main' : placement[operationId];
-      const parentId = parent.getStore();
-      routes.push({
-        requestId: request.id,
-        operationId,
-        parentId,
-        target,
-        transport: transportByTarget[target],
-      });
-      if ((target === 'worker' || target === 'process') && parentId && requireSharedUnitOfWork)
-        return Promise.resolve(
-          runtimeProtocolError(
-            'dispatch_unavailable',
-            'Remote evaluation cannot share the caller Unit of Work',
-            request,
-          ),
-        );
-      if (target === 'main')
-        return parent.run(request.id, () => local(request, { requestId: request.id }, options));
-      if (target === 'worker' && mounted) return mounted.client.transport.request(request, options);
-      if (target === 'process' && processReceiver) return processReceiver.request(request, options);
-      return Promise.resolve(
-        runtimeProtocolError('dispatch_unavailable', 'No eligible execution placement', request),
-      );
+  const deployment = topology({
+    defaultTarget: 'main',
+    placements: placement,
+    targets: {
+      main: inProcess({
+        receiver: (request, options) =>
+          parent.run(request.id, () => local(request, { requestId: request.id }, options)),
+      }),
+      ...(placement[evaluationId] === 'worker'
+        ? {
+            worker: nodeWorker({
+              entry: new URL('./node-operation-worker.test-support.mjs', import.meta.url),
+              data: { filename, hold, admitEvaluation },
+              onStart: owner => {
+                worker = owner;
+                owner.on('message', execution => executions.push(execution));
+              },
+            }),
+          }
+        : {}),
+      ...(processReceiver
+        ? {
+            process: externalTarget({
+              descriptor: { kind: 'http' },
+              request: processReceiver.request,
+            }),
+          }
+        : {}),
     },
-  };
-  const exchange = createRuntimeProtocolExchange({ transport });
-  const invoke = (operationId, submission) =>
-    exchange({
-      family: 'operation',
-      body: { version: 1, kind: 'invoke', operationId, input: { submission } },
+  });
+  const runtime = await deployment
+    .start({
+      checkTarget: (_operationId, targetId) =>
+        targetId !== 'main' && parent.getStore() && requireSharedUnitOfWork
+          ? 'Remote evaluation cannot share the caller Unit of Work'
+          : undefined,
+      onRoute: (requestId, decision) => {
+        routes.push({
+          requestId,
+          operationId: decision.operationId,
+          parentId: parent.getStore(),
+          target: decision.targetId,
+          ...(decision.kind === 'selected'
+            ? { transport: decision.transport.descriptor?.kind }
+            : { rejection: decision.reason }),
+        });
+      },
+    })
+    .catch(async error => {
+      await processReceiver?.stop();
+      reader.close();
+      throw error;
     });
   const ref = id => createEntityRef(Submission, { id });
   return {
-    worker: mounted?.worker,
+    worker,
     processReceiver,
     localOwners,
     routes,
     executions,
-    evaluate: id => invoke(evaluationId, ref(id)),
-    submit: id => invoke(submissionId, ref(id)),
+    evaluate: id => runtime.invoke(evaluationId, { submission: ref(id) }),
+    submit: id => runtime.invoke(submissionId, { submission: ref(id) }),
     read: reader.read,
     async close() {
-      mounted?.client.close();
-      await mounted?.worker.terminate();
+      await runtime.close();
       await processReceiver?.stop();
       reader.close();
     },
@@ -218,6 +223,7 @@ test('composition moves the same graph Operation to a worker', async t => {
   } finally {
     await Promise.all([main.close(), remote.close()]);
   }
+  assert.equal(remote.worker.threadId, -1);
 });
 
 test('terminating an in-flight worker fails the caller without evaluating or mutating locally', async t => {
@@ -298,6 +304,8 @@ for (const [config, message] of [
         app.executions.map(({ operationId }) => operationId),
         [submissionId],
       );
+      if (config.requireSharedUnitOfWork)
+        assert.equal(app.routes[1].rejection, 'incompatible_target');
       assert.equal((await app.read())[0].grade, 'ungraded');
     } finally {
       await app.close();
@@ -322,6 +330,28 @@ test('HTTP receiver denies a request without an admitted credential', async t =>
   } finally {
     await app.close();
   }
+});
+
+test('a failed worker startup closes a previously mounted worker', async t => {
+  const filename = await createFixture(t);
+  let mounted;
+  const deployment = topology({
+    targets: {
+      ready: nodeWorker({
+        entry: new URL('./node-operation-worker.test-support.mjs', import.meta.url),
+        data: { filename },
+        onStart: worker => {
+          mounted = worker;
+        },
+      }),
+      broken: nodeWorker({
+        entry: new URL('./missing-worker-entry.mjs', import.meta.url),
+      }),
+    },
+    placements: {},
+  });
+  await assert.rejects(deployment.start(), /missing-worker-entry/);
+  assert.equal(mounted.threadId, -1);
 });
 
 test('HTTP reply lost after commit leaves an ambiguous outcome and stopping the receiver fails closed', async t => {

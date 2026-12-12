@@ -52,6 +52,17 @@ Reads, Commands, and effects route to authorities owning different Entity popula
 `server-only` and `bridge` exposure remain the fail-closed implemented vocabulary; Plan 142h owns
 research into richer placement rather than treating a third exposure value as sufficient.
 
+Core's explicit Operation placement resolver looks up a target by semantic Operation identity in
+trusted composition. A selected route identifies the target and its transport. Rejections distinguish
+an unplaced Operation, an unavailable target binding, and an incompatible caller requirement.
+The selected receiver still owns invocation admission and graph authority. The resolver performs
+no dispatch or fallback.
+
+The `topology(...)` composition surface mounts declared targets and applies the resolver to
+Operation invocations. It owns lifecycle only for targets that supply teardown. An external
+HTTP target stays host-owned, and an explicit default applies only to Operations without an
+assignment. The Node worker adapter owns port creation and worker startup outside Core.
+
 Distributed Ontahí communication includes more than Event propagation. Reads, Commands, and
 Operation Invocations use request/result routes; Event subscriptions use delivery lifecycles. Both
 may be local or cross-runtime and may share Runtime Protocol transports, correlation, capability

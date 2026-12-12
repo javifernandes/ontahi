@@ -18,7 +18,10 @@ Roadmap position: **142.2**
 
 **Objective.** Move one portable Domain Operation to an identified Node worker by changing application composition.
 
-**Closure.** The same scenario passes in both Node topologies. Worker-side evidence proves execution in a real thread, and terminating it produces an explicit failure without local fallback.
+**Closure.** One application composes its main runtime, Node worker, and independently mounted
+HTTP receiver through the same `topology(...)` surface. The parity scenario changes placement
+through configuration, and a failed explicit target returns an actionable failure without local
+fallback. Close the explicit-placement stage after the API, lifecycle, and parity checks below pass.
 
 ## Summary
 
@@ -75,7 +78,14 @@ It terminates a worker before the Operation runs and checks that the grade stays
 SQLite is the control adapter for these Node tests. Receiver authority and cross-runtime
 UnitOfWork semantics remain open.
 
-### Remaining placement work
+### Resolved placement and nested invocation evidence
+
+After the HTTP checkpoint, the fixture now uses Core's explicit Operation placement resolver.
+Trusted composition binds Operation IDs to target IDs and supplies an existing Runtime Transport
+per target. The resolver returns the selected route or a diagnostic for an unplaced Operation,
+an unavailable binding, or an incompatible requirement. The fixture applies its shared Unit of
+Work constraint at resolution and records rejected routes alongside selected ones. Admission
+continues at the receiver through the existing Operation contract.
 
 Nested invocation checkpoint: `Submission.submit` calls an injected semantic evaluation binding
 with a Submission Ref. The composition lowers the call to the existing Operation family and
@@ -92,23 +102,91 @@ policy and context-propagation contracts open.
 
 Compare the fixture's composition map with the existing Runtime Transport router. The current
 router selects a transport by protocol family or observation capability. This fixture selects
-an execution receiver by semantic Operation identity within one family. Explore a composite
-invocation route that resolves trusted placement first and delegates to an existing transport.
-Keep receiver admission and graph authority at the target. Promote a Core API after another
-fixture demonstrates the same route contract and failure semantics.
+an execution receiver by semantic Operation identity within one family. Its composite invocation
+route now resolves trusted placement first and delegates to an existing transport. Keep receiver
+admission and graph authority at the target. Compare a second domain fixture before expanding
+the resolver beyond explicit Operation-to-target mappings.
 
-1. Bind the browser-proven MessagePort adapter to Node worker threads.
-2. Give main and worker runtimes explicit identities and observable execution evidence.
-3. Place one Operation implementation in the worker through application composition.
-4. Reconstruct portable input, Refs, trusted context, and locally bound resources at the receiver.
-5. Define nested invocation, UnitOfWork, authority, cancellation, timeout, worker crash, and lost
-   response behavior for the supported slice.
-6. Run one topology parity harness against monolith and worker configurations.
-7. Fail closed when placement or required guarantees are unavailable.
+### 142.2.1 Declarative topology composition
+
+Integrate the browser-proven MessagePort adapter, Node worker evidence, HTTP evidence from
+[142.3](142l-independent-node-process-placement.md), and the explicit resolver behind one
+app-facing composition boundary. The snippet uses the exports exercised by the fixture. The Node
+adapter remains in a private workspace package behind its Node-only entrypoint.
+
+```ts
+import { externalTarget, inProcess, topology } from '@ontahi/core/runtime/protocol';
+import { nodeWorker } from '@ontahi/runtime-browser/node';
+
+const deployment = topology({
+  targets: {
+    main: inProcess({ receiver: mainReceiver }),
+    compute: nodeWorker({
+      entry: new URL('./evaluation-worker.mjs', import.meta.url),
+      data: { filename },
+    }),
+    remote: externalTarget(remoteTransport),
+  },
+  defaultTarget: 'main',
+  placements: {
+    'Submission.evaluate': 'compute',
+  },
+});
+
+const runtime = await deployment.start();
+try {
+  await runtime.invoke('Submission.submit', { submission: submissionRef });
+} finally {
+  await runtime.close();
+}
+```
+
+The application supplies the worker entrypoint, its local runtime bindings, and the connection
+to an HTTP receiver started independently. A Node adapter owns thread and MessagePort lifecycle.
+Core owns composition and resolution over target interfaces. The default applies only when the
+Operation has no explicit placement. The receiver retains existing admission and `exposure`
+semantics in all three cases.
+
+```mermaid
+flowchart LR
+    App["Application topology"]
+    App --> Life["Mount and close declared targets"]
+    App --> Resolver["Resolve Operation ID to target"]
+    Resolver --> Main["Main receiver · direct"]
+    Resolver --> Worker["Worker receiver · MessagePort"]
+    Resolver --> HTTP["Independent receiver · HTTP"]
+    Resolver --> Reject["Missing or incompatible target"]
+```
+
+- [x] Provide a runnable consumer example and its architecture diagram as acceptance evidence.
+- [x] Changing only `placements` switches the same nested Operation between the three targets.
+- [x] The consumer composition uses a worker entrypoint and config. Channel creation, handoff,
+      and worker shutdown belong to the adapter.
+- [x] An explicit `defaultTarget` covers unplaced Operations. Unknown targets fail configuration
+      validation before startup, and an unavailable explicit target fails the call without fallback.
+- [x] Closing the topology releases its owned worker and port. A failed startup cleans up any
+      targets already started. Externally mounted HTTP receiver lifecycle remains host-owned.
+- [x] Existing parity and failure scenarios pass through the same API, including receiver denial,
+      incompatible UnitOfWork requirements, worker termination, and a lost HTTP reply after commit.
+- [x] Route evidence preserves the configured destination, selected transport, actual execution
+      owner, and parent/child exchange IDs across the three configurations.
+
+The executable consumer example is `message-port.node.integration.mjs`. Core tests cover
+initial validation, explicit defaults, and reverse-order teardown. The Node proof checks that
+a real worker terminates on close and that a first worker is torn down if a second fails to
+mount. The HTTP test keeps startup and teardown of the external process under test-host control.
+
+### Follow-up boundary
+
+This closes the explicit-placement composition stage. Admission-policy evolution, runtime
+discovery, scheduling and worker pools, distributed UnitOfWork, runtime visualization, and the
+local embeddings workload are separate work. Carry forward the correlated route evidence and
+the existing candidate workload below.
 
 ## Non-Goals
 
-1. No independent process or network transport.
+1. Independent-process transport semantics are established by 142.3. This slice consumes an
+   already-mounted HTTP receiver without provisioning it.
 2. No worker pool, autoscaling, actor placement, or population partitioning.
 3. No generic distributed transaction or transparent JavaScript closure transfer.
 4. No storage replication or migration of in-flight work.
