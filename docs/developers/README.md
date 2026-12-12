@@ -45,6 +45,8 @@ candidate release reconcile its code and documentation in the same review.
 13. [Models and Intent](02-core-concepts/11-models-and-intent.md)
 14. [Resources and Governance](02-core-concepts/12-resources-and-governance.md)
 
+Also in this part: [Effect](02-core-concepts/13-effect.md).
+
 ### Part III — Runtimes
 
 15. [Runtime Composition and Capabilities](03-runtimes/01-runtime-composition-and-capabilities.md)
