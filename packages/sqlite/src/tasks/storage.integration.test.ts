@@ -69,3 +69,87 @@ it.skipIf(!enabled || isRestartChild)('honors atomic admission across connection
 });
 
 verifyTaskStorageRestart(import.meta.url, storage, enabled);
+
+it.skipIf(!enabled || isRestartChild)('fences stale lease writes across connections', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'ontahi-sqlite-lease-'));
+  try {
+    const first = storage(directory);
+    const second = storage(directory);
+    const ref = { taskId: 'task', runId: 'fenced' };
+    const expired = {
+      name: 'langgraph',
+      runId: 'first-thread',
+      executionLease: { token: 'expired', expiresAt: '2000-01-01T00:00:00.000Z' },
+    };
+    const replacement = {
+      name: 'langgraph',
+      runId: 'replacement-thread',
+      executionLease: { token: 'replacement', expiresAt: '2100-01-01T00:00:00.000Z' },
+    };
+    await Effect.runPromise(first.create({ ...ref, runtime: expired }));
+    await Effect.runPromise(first.update(ref, { status: 'running' }));
+    expect(
+      await Effect.runPromise(
+        first.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'failed' },
+          {
+            runtime: expired,
+            leaseState: 'live',
+          },
+        ),
+      ),
+    ).toBeUndefined();
+    const claim = { runtime: expired, leaseState: 'available' } as const;
+    const result = await Effect.runPromise(
+      second.updateIfStatus!(ref, 'running', { runtime: replacement }, claim),
+    );
+    expect(result?.runId).toBe(ref.runId);
+    expect(
+      await Effect.runPromise(
+        first.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'failed' },
+          {
+            runtime: replacement,
+            leaseState: 'available',
+          },
+        ),
+      ),
+    ).toBeUndefined();
+    expect(
+      await Effect.runPromise(first.updateIfStatus!(ref, 'running', { status: 'failed' }, claim)),
+    ).toBeUndefined();
+    expect(
+      await Effect.runPromise(
+        first.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'failed' },
+          {
+            runtime: expired,
+            leaseState: 'live',
+          },
+        ),
+      ),
+    ).toBeUndefined();
+    expect(
+      await Effect.runPromise(
+        second.updateIfStatus!(
+          ref,
+          'running',
+          { status: 'completed' },
+          {
+            runtime: replacement,
+            leaseState: 'live',
+          },
+        ),
+      ),
+    ).toMatchObject({ ...ref, status: 'completed' });
+  } finally {
+    for (const connection of connections.splice(0)) connection.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

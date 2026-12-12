@@ -988,7 +988,7 @@ const createLangGraphTaskRuntime = (
           const task = tasks.get(ref.taskId);
           if (!task?.execution && legacyRuntime.observe) return legacyRuntime.observe(ref);
           yield* refresh(ref);
-          const snapshots = projection.observe(ref);
+          const snapshots = storage.observeSnapshots?.(ref) ?? projection.observe(ref);
           if (!host.events) return snapshots;
           return snapshots.pipe(
             Stream.drainFork(

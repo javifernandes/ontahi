@@ -968,7 +968,8 @@ const buildFixture = async (directory: string, env: NodeJS.ProcessEnv) => {
     {
       cwd: directory,
       env,
-      timeout: 30_000,
+      // Coverage CI can compile this fixture alongside several other packages.
+      timeout: 45_000,
     },
   );
 };

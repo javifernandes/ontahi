@@ -28,8 +28,12 @@ transactions. To resume a waiting Interaction after restart, reopen the same dat
 the same Task definition, and use an explicit checkpointed execution. For local development,
 run a single in-process executor against the file. A claim has one winner across connections.
 Execution after a crash can replay a step. This package supplies Task Storage and relies on the
-configured runtime for execution and resumption. It supplies no worker leases or cross-process
-observation stream. Inspect the persisted snapshot to read the current state from another process.
+configured runtime for execution and resumption. `observeSnapshots()` reads committed Task
+snapshots across processes, emitting the initial and changed snapshots at the configured
+`observationPollMs` interval (default 100 ms). Intermediate updates can be coalesced.
+SQLite provides atomic conditional updates for executors that manage leases. The LangGraph
+restart test kills a worker mid-execution and has a replacement poll the known run and take
+over from its persisted checkpoint after lease expiry. Steps can replay after a crash.
 
 ## Data Graph
 
@@ -108,18 +112,41 @@ join-table endpoints support indexed lookups. Relation-image Selections are read
 ## Local runtime guarantees
 
 - **Data Graph observation.** `stream()` emits the rows of one query and then completes.
-  SQLite storage does not supply the live Data Graph `observe()` capability. Consumers can
-  issue a fresh read to see committed changes. Live query invalidation, notifications from
-  other connections or processes, and replay of graph changes are outside this adapter.
+  `observe()` at the root runtime emits the initial result array, then polls and emits
+  changed snapshots. Set `observationIntervalMs` on storage or runtime creation (default
+  250 ms). Reads share the connection lock with adapter-managed transactions. Committed
+  changes from a second connection appear on a subsequent read. Polling can coalesce changes
+  between reads, and a read error ends the subscription. Cancel subscriptions before closing
+  the connection. Change history and replay are unavailable.
 - **Task observation.** The in-process executor publishes a process-local Task projection.
-  A separate process can inspect the persisted snapshot through Task Storage. SQLite Task
-  Storage exposes no cross-process snapshot subscription or worker lease. The restart proof
-  covers an explicitly checkpointed Interaction with a single active executor.
-- **Events.** These adapters expose no SQLite Event Runtime. With the default Core Event
-  Runtime, subscriptions and delivery are in memory. SQLite Task Storage can persist an
-  Event-wait checkpoint and give one claimant the wait, but retained delivery to that wait
-  requires a separately configured durable Event Runtime. Opening all components on the same
-  file would not by itself make Event publication atomic with a graph mutation or Task update.
+  SQLite Task Storage also offers cross-process snapshot polling. LangGraph uses that stream
+  for explicit Tasks and uses conditional updates to fence writes from stale lease holders.
+  The native in-process executor's restart proof covers a checkpointed Interaction with a
+  single active executor.
+- **Events.** Compose `@ontahi/sqlite/events` with Task Storage to retain occurrences and
+  deliver them to waiting Tasks across worker restarts. Data Graph commits, Task checkpoint
+  updates, and Event acceptance have separate transaction boundaries.
+
+## Durable Event Runtime
+
+```ts
+import { DatabaseSync } from 'node:sqlite';
+import { createSqliteEventRuntime } from '@ontahi/sqlite/events';
+
+const database = new DatabaseSync('./runtime.sqlite');
+database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
+const eventRuntime = createSqliteEventRuntime({ database });
+// Pass eventRuntime to ontahi({ ...options, eventRuntime }).
+```
+
+The adapter initializes its Event tables on the host-owned connection. It retains accepted
+occurrences and matches subscriptions by Event identity, version, and correlation. Leased
+deliveries support acknowledgement, release, delayed retries, terminal failure, and inspection.
+A worker can poll registered Tasks with LangGraph's `runEventsOnce()`. The file-backed proof
+kills a worker parked on an Event wait, publishes after the worker exits, and verifies that a
+replacement discovers the wait, acknowledges the matching occurrence, and completes the
+same Task run. Timeout continuations and atomic graph publication are separate concerns.
+Live subscriptions and cursor replay are unavailable.
 
 See the [Adapter Capability Matrix](../../docs/developers/03-runtimes/05-adapter-capability-matrix.md)
 for the separate storage, execution, and delivery contracts.

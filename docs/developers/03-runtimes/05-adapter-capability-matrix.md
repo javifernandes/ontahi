@@ -7,17 +7,17 @@ shared transaction merely because another implementation uses the same infrastru
 
 ## Verified implementations
 
-| Adapter              | Data Graph                                                                                           | Task Storage / execution                                                                      | Events                                                        | Host / transport                              |
-| -------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------- |
-| Core in-memory       | Complete reference execution, process-local state, compositional transaction unavailable             | In-memory Task Storage and native in-process executor; process-local observation              | Ephemeral live Event Runtime                                  | Transport-neutral Runtime Protocol receiver   |
-| PostgreSQL           | Transactional SQL execution and compositional Data Graph transactions                                | Durable Task Storage and deferred PostgreSQL worker                                           | Retained occurrences and leased durable delivery              | Not applicable                                |
-| MySQL 8.4 / InnoDB   | Transactional SQL execution with documented driver/schema limits                                     | Durable Task Storage; native in-process execution composes separately                         | Retained occurrences and leased durable delivery              | Not applicable                                |
-| Supabase / PostgREST | Graph reads and focused invoker-rights mutation RPCs; no compositional transaction                   | Durable Task Storage and atomic Interaction/Event-wait claim RPCs; no native observation      | Not implemented                                               | Not applicable                                |
-| SQLite               | SQL graph reads, CRUD, upsert, direct, many-to-many and ordered Relation mutations, and transactions | Durable Task Storage with atomic admission and Interaction/Event-wait claims                  | Not implemented                                               | Not applicable                                |
-| Express              | Uses the composed application runtime                                                                | Operation and Task observation host                                                           | Live browser subscription and authenticated Event ingress     | HTTP and WebSocket Runtime Protocol, Explorer |
-| Next.js App Router   | Uses an injected receiver/dispatcher                                                                 | Operation and Runtime Protocol HTTP host                                                      | Authenticated Event ingress                                   | Fetch Runtime Protocol Route Handler          |
-| Vercel Workflow      | Uses host-provided execution context                                                                 | Explicit execution with admission, Interaction resumption, and fenced cancellation            | Durable Event waits through an injected durable Event Runtime | Not a general HTTP host                       |
-| LangGraph            | Uses host-provided execution context                                                                 | Explicit execution with admission, Interaction resumption, renewable leases, and cancellation | Durable Event waits through an injected durable Event Runtime | Not a general HTTP host                       |
+| Adapter              | Data Graph                                                                                           | Task Storage / execution                                                                                                      | Events                                                           | Host / transport                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------- |
+| Core in-memory       | Complete reference execution, process-local state, compositional transaction unavailable             | In-memory Task Storage and native in-process executor; process-local observation                                              | Ephemeral live Event Runtime                                     | Transport-neutral Runtime Protocol receiver   |
+| PostgreSQL           | Transactional SQL execution and compositional Data Graph transactions                                | Durable Task Storage and deferred PostgreSQL worker                                                                           | Retained occurrences and leased durable delivery                 | Not applicable                                |
+| MySQL 8.4 / InnoDB   | Transactional SQL execution with documented driver/schema limits                                     | Durable Task Storage; native in-process execution composes separately                                                         | Retained occurrences and leased durable delivery                 | Not applicable                                |
+| Supabase / PostgREST | Graph reads and focused invoker-rights mutation RPCs; no compositional transaction                   | Durable Task Storage and atomic Interaction/Event-wait claim RPCs; no native observation                                      | Not implemented                                                  | Not applicable                                |
+| SQLite               | SQL graph reads, CRUD, upsert, direct, many-to-many and ordered Relation mutations, and transactions | Durable Task Storage with snapshot polling, conditional lease updates, and atomic admission and Interaction/Event-wait claims | Retained occurrences and leased durable delivery through polling | Not applicable                                |
+| Express              | Uses the composed application runtime                                                                | Operation and Task observation host                                                                                           | Live browser subscription and authenticated Event ingress        | HTTP and WebSocket Runtime Protocol, Explorer |
+| Next.js App Router   | Uses an injected receiver/dispatcher                                                                 | Operation and Runtime Protocol HTTP host                                                                                      | Authenticated Event ingress                                      | Fetch Runtime Protocol Route Handler          |
+| Vercel Workflow      | Uses host-provided execution context                                                                 | Explicit execution with admission, Interaction resumption, and fenced cancellation                                            | Durable Event waits through an injected durable Event Runtime    | Not a general HTTP host                       |
+| LangGraph            | Uses host-provided execution context                                                                 | Explicit execution with admission, Interaction resumption, renewable leases, and cancellation                                 | Durable Event waits through an injected durable Event Runtime    | Not a general HTTP host                       |
 
 The matrix is descriptive, not additive. Installing `@ontahi/postgres` does not enable every column.
 The host imports and configures `@ontahi/postgres`, `@ontahi/postgres/tasks`, and
@@ -51,9 +51,10 @@ SQLite supports transaction-scoped reads and mutations, including relational Sel
 many-to-many membership, and ordered Relation commands. Relation-image Selections are read-only.
 Many-to-many joins require single-field identities at both endpoints and reject composite identities.
 Its `stream()` executes one query, emits each returned row separately, and completes. An empty
-query emits no values. Live query observation is unavailable, including notifications for
-writes made through another connection or process. Process-local Task observation belongs
-to the in-process Task executor.
+query emits no values. Root `observe()` samples the query and emits the initial result and
+changed snapshots, including commits verified from a second connection. Intermediate results
+can be coalesced between polls. Process-local Task observation belongs to the in-process Task
+executor.
 
 ### Task Storage and Task Runtime
 
@@ -65,17 +66,23 @@ compatible Task Storage.
 
 Task writes are not automatically atomic with Data Graph mutations or Event acceptance.
 
+SQLite Task Storage polls committed snapshots across processes. Its conditional updates support
+the LangGraph execution lease. A real-file test kills an active LangGraph process and a replacement
+polls and resumes the same known Task run after lease expiry. This proof covers checkpoint recovery
+without Event delivery. The native in-process executor still uses process-local observation and
+its restart proof runs one active executor.
+
 ### Event Runtime
 
-Core supplies the ephemeral reference runtime. PostgreSQL and MySQL pass the durable Event Runtime
+Core supplies the ephemeral reference runtime. PostgreSQL, MySQL, and SQLite pass the durable Event Runtime
 conformance suite with retained occurrences, stable subscriptions, correlation matching, leased
 claims, acknowledgement, release, stale-claim fencing, and restart recovery.
 
-Neither SQL adapter currently advertises cursor replay, general history, deduplication, or atomic
-Data Graph/Event publication. SQLite and Supabase have no provider Event Runtime. Their Task
-Storage can persist and atomically claim an Event-wait checkpoint; retained delivery and
-resumption require a separately configured durable Event Runtime. The SQLite package consumer
-proof covers Interaction resumption and does not establish retained Event delivery.
+These SQL adapters do not advertise cursor replay, general history, deduplication, or atomic
+Data Graph/Event publication. SQLite uses polling and a separate file-backed LangGraph proof
+verifies late acceptance and acknowledgement across worker processes. Supabase Task Storage
+can persist and atomically claim an Event-wait checkpoint; delivery requires a separately
+configured durable Event Runtime.
 
 ### Hosts, ingress, and transport
 

@@ -1,8 +1,11 @@
 import {
   hasEntityMutationCondition,
+  isJsonValue,
   materializeEntityMutationDelta,
+  stringifyCanonicalJson,
   toEntityMutationGraphCommand,
   type DataGraphExecutionRuntime,
+  type DataGraphObservationRuntime,
   type DataGraphTransactionCapability,
   type EntityMutationCommandExecutionRuntime,
   type GraphCommandSpec,
@@ -11,7 +14,7 @@ import {
   type OrderedRelationshipCommandExecutionRuntime,
 } from '@ontahi/core';
 import { createSqlMappingRegistry, createSqlReadRuntime, type SqlEntityMapping } from '@ontahi/sql';
-import { Cause, Effect, Stream } from 'effect';
+import { Cause, Effect, Schedule, Stream } from 'effect';
 
 import { runSqliteCommand, SqliteDataGraphError } from './command.js';
 import {
@@ -30,6 +33,7 @@ export type SqliteDataGraphRuntime = DataGraphExecutionRuntime<SqliteDataGraphEr
   ManyToManyRelationshipCommandExecutionRuntime<SqliteDataGraphError> &
   OrderedRelationshipCommandExecutionRuntime<SqliteDataGraphError>;
 export type SqliteTransactionDataGraphRuntime = SqliteDataGraphRuntime &
+  DataGraphObservationRuntime<SqliteDataGraphError> &
   DataGraphTransactionCapability<SqliteDataGraphRuntime, SqliteDataGraphError>;
 
 const connections = new WeakMap<
@@ -47,10 +51,14 @@ export const connectionLock = (database: SqliteDataGraphDatabase) => {
 export const createSqliteDataGraphRuntime = ({
   database,
   mappings,
+  observationIntervalMs = 250,
 }: {
   database: SqliteDataGraphDatabase;
   mappings: readonly SqlEntityMapping[];
+  observationIntervalMs?: number;
 }): SqliteTransactionDataGraphRuntime => {
+  if (!Number.isSafeInteger(observationIntervalMs) || observationIntervalMs <= 0)
+    throw new TypeError('SQLite observation interval must be a positive integer in milliseconds.');
   const registry = createSqlMappingRegistry(mappings);
   const lock = connectionLock(database);
   const fail = (cause: unknown) =>
@@ -200,6 +208,20 @@ export const createSqliteDataGraphRuntime = ({
     stream: (query, params) =>
       Stream.fromEffect(protect(reads.run(query, params))).pipe(
         Stream.flatMap(Stream.fromIterable),
+      ),
+    observe: (query, params) =>
+      Stream.repeatEffectWithSchedule(
+        protect(reads.run(query, params)),
+        Schedule.spaced(observationIntervalMs),
+      ).pipe(
+        Stream.map(rows => ({
+          rows,
+          key: isJsonValue(rows) ? stringifyCanonicalJson(rows) : undefined,
+        })),
+        Stream.changesWith(
+          (previous, current) => previous.key !== undefined && previous.key === current.key,
+        ),
+        Stream.map(({ rows }) => rows),
       ),
     runCommand: command => transaction(runtime => runtime.runCommand(command)),
     runRelationshipCommand: command =>

@@ -313,6 +313,22 @@ describe('durable Task Event waits', () => {
     expect(
       eventWaitMatchesOccurrence({ ...wait, correlation: { requestId: 'other' } }, occurrence),
     ).toBe(false);
+    const nestedWait = { ...wait, correlation: { scope: { b: [2, 3], a: 1 } } };
+    expect(
+      eventWaitMatchesOccurrence(nestedWait, {
+        ...occurrence,
+        correlation: { scope: { a: 1, b: [2, 3] } },
+      }),
+    ).toBe(true);
+    expect(
+      eventWaitMatchesOccurrence(nestedWait, {
+        ...occurrence,
+        correlation: { scope: { a: 1, b: [3, 2] } },
+      }),
+    ).toBe(false);
+    expect(
+      eventWaitMatchesOccurrence({ ...wait, correlation: { missing: null } }, occurrence),
+    ).toBe(false);
   });
 
   it.each(['occurrence-before-wait', 'wait-before-occurrence'] as const)(

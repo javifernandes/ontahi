@@ -27,19 +27,3 @@ export const initialize = (database: SqliteTaskDatabase) =>
       PRIMARY KEY (task_id, policy, admission_key)
     );
   `);
-
-export const transact = <T>(database: SqliteTaskDatabase, work: () => T): T => {
-  database.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    database.exec('COMMIT');
-    return result;
-  } catch (error) {
-    try {
-      database.exec('ROLLBACK');
-    } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], 'SQLite Task Storage transaction failed.');
-    }
-    throw error;
-  }
-};
