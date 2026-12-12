@@ -22,17 +22,25 @@ sequence when a validation fails.
 In an atomic Operation with retries, the retry policy wraps the whole attempt, including
 its transaction.
 
-```text
-Retry policy
-│
-├─ Attempt
-│  ┌─ Transaction ───────────────────────────┐
-│  │ Precondition → Read → Command            │
-│  │ Success → commit · Failure → rollback   │
-│  └─────────────────────────────────────────┘
-│
-└─ Retryable failure with attempts left
-   → wait for backoff → start a new attempt ↺
+```mermaid
+flowchart TB
+  subgraph retry["Retry policy"]
+    subgraph attempt["One attempt"]
+      subgraph transaction["Transaction"]
+        begin["Begin transaction"] --> check["Check precondition"]
+        check --> read["Read"] --> command["Run command"]
+        command -->|Success| commit["Commit"]
+        check -->|Failure| rollback["Roll back"]
+        read -->|Failure| rollback
+        command -->|Failure| rollback
+      end
+    end
+    rollback --> decision{"Retryable failure and attempts left?"}
+    decision -->|Yes| backoff["Wait for backoff"]
+    backoff -->|New attempt| begin
+  end
+  commit --> success["Return success"]
+  decision -->|No| failure["Return failure"]
 ```
 
 - **Transactions and context.** The runner can execute composed graph work inside a transaction
