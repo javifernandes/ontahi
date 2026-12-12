@@ -1,5 +1,15 @@
 # @ontahi/runtime-express
 
+## 1.0.0-alpha.36
+
+### Patch Changes
+
+- Updated dependencies [cc665b8]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+  - @ontahi/explorer-react@1.0.0-alpha.36
+  - @ontahi/runtime-http@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes
