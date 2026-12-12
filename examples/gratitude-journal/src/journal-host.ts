@@ -4,10 +4,14 @@ import { createBrowserApplicationHost, createIndexedDbPersistence } from '@ontah
 
 import { JournalEntry, journalOperations } from './entities/journal-entry.js';
 
-export const createJournalHost = () =>
+export const createJournalHost = (
+  graphRuntime?: Parameters<typeof createBrowserApplicationHost>[0]['graphRuntime'],
+) =>
   createBrowserApplicationHost({
     entities: [{ definition: JournalEntry }],
-    storage: createIndexedDbPersistence({ namespace: 'ontahi.gratitude-journal' }),
+    ...(graphRuntime
+      ? { graphRuntime }
+      : { storage: createIndexedDbPersistence({ namespace: 'ontahi.gratitude-journal' }) }),
     bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
   });
 

@@ -125,7 +125,7 @@ The artifact verification script runs this fixture alongside the existing Intera
 Using one SQLite file gives these components a common persistence substrate. The current
 composition still uses independent transaction boundaries. The broader
 [shared Storage and UnitOfWork design](../backlog/177b-shared-storage-unit-of-work.md) is
-deferred while the [browser SQLite Data Graph pilot](../next/177a-sqlite-browser-data-graph.md)
+deferred while the [browser SQLite Data Graph pilot](../current/177a-sqlite-browser-data-graph.md)
 resumes.
 
 ## Acceptance

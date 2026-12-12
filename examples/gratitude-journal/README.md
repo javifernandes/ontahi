@@ -28,3 +28,7 @@ Devtools Activity records each tab's own exchanges.
 
 Use only one deployment mode at a time per origin. In-process and SharedWorker mounts share the
 same IndexedDB namespace and hold separate in-memory snapshots if opened together.
+
+Append `?storage=sqlite` to try the SQLite WASM pilot. It runs the same operations and graph
+reads through the shared SQLite Data Graph adapter. This mode opens an in-memory database
+and starts fresh on reload. The default IndexedDB mode still persists journal entries.

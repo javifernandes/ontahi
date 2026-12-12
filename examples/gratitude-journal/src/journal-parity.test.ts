@@ -11,11 +11,14 @@ import {
   serveMessagePort,
   runBrowserEffect,
 } from '@ontahi/runtime-browser';
+import initSqlJs from 'sql.js';
 import { expect, it } from 'vitest';
 
 import { entryOn, JournalEntry, journalOperations } from './entities/journal-entry.js';
 
-it.each(['in-process', 'message-port'] as const)(
+import { createSqliteJournalGraph } from './sqlite-runtime.js';
+
+it.each(['in-process', 'message-port', 'sqlite-message-port'] as const)(
   'runs the same journal declarations in Node and through the browser %s transport',
   async mode => {
     const date = '2026-12-11';
@@ -39,11 +42,13 @@ it.each(['in-process', 'message-port'] as const)(
       },
       { exposure: 'server-only', layer: 'journal-parity' },
     );
+    const sqlite = mode === 'sqlite-message-port' ? new (await initSqlJs()).Database() : undefined;
     const browser = await createBrowserApplicationHost({
       entities: [{ definition: JournalEntry }],
+      ...(sqlite ? { graphRuntime: createSqliteJournalGraph(sqlite) } : {}),
       bind: ({ graph }) => ({ JournalEntry: journalOperations(graph) }),
     });
-    const channel = mode === 'message-port' ? new MessageChannel() : undefined;
+    const channel = mode !== 'in-process' ? new MessageChannel() : undefined;
     const stop = channel && serveMessagePort(channel.port1, browser.dispatch);
     const client = channel && connectMessagePort(channel.port2);
     const transport = client?.transport ?? { request: browser.dispatch };
@@ -67,6 +72,7 @@ it.each(['in-process', 'message-port'] as const)(
     } finally {
       client?.close();
       stop?.();
+      sqlite?.close();
     }
   },
 );
