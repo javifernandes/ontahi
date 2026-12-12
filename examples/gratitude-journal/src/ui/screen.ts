@@ -5,6 +5,8 @@ import { renderTagControls } from './tags.js';
 export const mount = async () => {
   const {
     read,
+    durableSummaries,
+    summaries,
     tags,
     execute,
     transport,
@@ -33,6 +35,28 @@ export const mount = async () => {
     return date;
   };
 
+  const summaryButton = document.createElement('button');
+  const summaryResult = document.createElement('output');
+  if (durableSummaries) {
+    summaryButton.type = 'button';
+    summaryButton.textContent = 'Generar resumen';
+    summaryResult.id = 'journal-summary';
+    summaryResult.setAttribute('aria-live', 'polite');
+    form.after(summaryButton, summaryResult);
+    summaryButton.addEventListener('click', async () => {
+      summaryButton.disabled = true;
+      try {
+        await execute('JournalSummary.generate', { date: today() });
+      } catch (cause) {
+        error.textContent = 'No se pudo iniciar el resumen.';
+        error.hidden = false;
+        console.error(cause);
+      } finally {
+        summaryButton.disabled = false;
+      }
+    });
+  }
+
   const changeTag = async (
     control: HTMLButtonElement,
     operation: string,
@@ -59,7 +83,11 @@ export const mount = async () => {
     const revision = ++refreshRevision;
     const date = today();
     const tagId = filter.value;
-    const [items, availableTags] = await Promise.all([read(date, tagId || undefined), tags()]);
+    const [items, availableTags, savedSummaries] = await Promise.all([
+      read(date, tagId || undefined),
+      tags(),
+      durableSummaries ? summaries(date) : [],
+    ]);
     if (revision !== refreshRevision) return;
     const drafts = new Map(
       Array.from(entries.querySelectorAll('input'), field => [field.id, field.value]),
@@ -87,6 +115,14 @@ export const mount = async () => {
             change: changeTag,
           }),
         );
+        return item;
+      }),
+    );
+    summaryResult.replaceChildren(
+      ...savedSummaries.map(summary => {
+        const item = document.createElement('p');
+        item.textContent = `Resumen · ${summary.entryCount} gratitudes`;
+        item.dataset.runId = summary.id;
         return item;
       }),
     );

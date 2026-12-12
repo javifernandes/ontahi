@@ -1,6 +1,6 @@
 # 142.3 Independent Node Process Placement
 
-Status: current
+Status: done
 
 Canonical ID: `ontahi://plans/142l-independent-node-process-placement`
 

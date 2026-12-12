@@ -15,3 +15,10 @@ import type { defineDomainOperationImplementation } from './operation/definition
 export type ImmediateOperation = ReturnType<typeof defineDomainOperationImplementation>;
 
 export { executeEntityMutationLifecycle } from './entity-mutation/lifecycle.js';
+
+export {
+  currentOperationExecutionContext,
+  withOperationExecutionContext,
+} from './operation-execution-context.js';
+export { executeTaskCheckpointStep } from './server/tasks/execute-checkpoint-step.js';
+export type { TaskDefinition, TaskExecutionCheckpoint } from './server/tasks/types.js';

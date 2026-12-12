@@ -1,6 +1,6 @@
 # 142j. Node Worker Operation Placement
 
-Status: current
+Status: done
 
 Canonical ID: `ontahi://plans/142j-node-worker-operation-placement`
 
@@ -194,17 +194,25 @@ the existing candidate workload below.
 
 ## Verification
 
-- [ ] Monolith and worker configurations run the same behavioral scenario and domain source.
-- [ ] The selected Operation executes on a distinct real worker thread.
-- [ ] A negative test fails if local fallback executes the selected Operation.
-- [ ] Runtime identities and cross-boundary correlation are observable.
-- [ ] Portable Refs and inputs reconstruct through the receiving model rather than transferring
+- [x] Monolith and worker configurations run the same behavioral scenario and domain source.
+- [x] The selected Operation executes on a distinct real worker thread.
+- [x] A negative test fails if local fallback executes the selected Operation.
+- [x] Runtime identities and cross-boundary correlation are observable.
+- [x] Portable Refs and inputs reconstruct through the receiving model rather than transferring
       graph objects, database handles, Effect closures, or mutable JavaScript references.
-- [ ] Unsupported UnitOfWork or authority guarantees reject before effects execute.
-- [ ] Worker startup, crash, timeout, cancellation, and teardown have explicit tested outcomes.
-- [ ] Changing topology requires only composition and placement configuration.
+- [x] Unsupported UnitOfWork or authority guarantees reject before effects execute.
+- [x] The worker integration exercises startup failure, termination during dispatch, and teardown.
+- [x] Changing topology requires only composition and placement configuration.
 
-## Open Questions
+## Closure
+
+[The Node integration](../../packages/runtime-browser/src/transport/message-port.node.integration.mjs)
+covers the three placements, nested invocation correlation, failure without local fallback, and
+receiver-side rejection. [PR #447](https://github.com/javifernandes/ontahi/pull/447) delivered
+declarative composition. Caller abort and timeout are transport outcomes. Cancelling admitted work
+across runtime boundaries remains a lifecycle question.
+
+## Follow-up questions
 
 Candidate placement experiment: **find related gratitudes**. Start with a small pretrained
 embedding model running locally. Compare retrieval relevance against keyword search using a

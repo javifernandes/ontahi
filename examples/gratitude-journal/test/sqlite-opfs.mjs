@@ -128,6 +128,87 @@ try {
       1,
     );
   }
+  if (process.argv.includes('--durable')) {
+    assert.ok(indexedDb && shared, 'Durable summaries require IndexedDB and SharedWorker');
+    const delayed = await openTab(await browser.newPage(), `${url}&delay=15000`);
+    await delayed.getByRole('button', { name: 'Generar resumen' }).click();
+    await activity(delayed).filter({ hasText: '1 en curso' }).waitFor();
+    const taskRecords = (page, replay) =>
+      page.evaluate(
+        pending =>
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open('ontahi.gratitude-journal.tasks', 1);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const database = open.result;
+              const transaction = database.transaction('runs', pending ? 'readwrite' : 'readonly');
+              const store = transaction.objectStore('runs');
+              const request = pending ? store.put(pending) : store.getAll();
+              transaction.onabort = () => {
+                database.close();
+                reject(transaction.error);
+              };
+              transaction.oncomplete = () => {
+                database.close();
+                resolve(request.result);
+              };
+            };
+          }),
+        replay,
+      );
+    const [before] = await taskRecords(delayed);
+    const showSharedActivity = async page => {
+      await page.getByRole('button', { name: 'Open Ontahí Devtools', exact: true }).click();
+      await page.getByRole('button', { name: /^Activity/ }).click();
+      await page.getByRole('button', { name: 'Shared', exact: true }).click();
+      return page.locator(`[data-execution-id="${before.id}"]`);
+    };
+    assert.equal(before.status, 'running');
+    await (await showSharedActivity(delayed)).getByText('running', { exact: true }).waitFor();
+    await close(delayed);
+
+    const recovered = await open();
+    const summary = recovered.locator('#journal-summary p');
+    await summary.filter({ hasText: 'Resumen · 3 gratitudes' }).waitFor();
+    await activity(recovered).filter({ hasText: '0 en curso' }).waitFor();
+    assert.equal(await summary.count(), 1);
+    assert.equal(await summary.getAttribute('data-run-id'), before.id);
+    const openDevtools = recovered.getByRole('button', {
+      name: 'Open Ontahí Devtools',
+      exact: true,
+    });
+    if (await openDevtools.isVisible()) await openDevtools.click();
+    await recovered.getByRole('button', { name: /^Activity/ }).click();
+    await recovered.getByRole('button', { name: 'Shared', exact: true }).click();
+    await recovered
+      .locator(`[data-execution-id="${before.id}"]`)
+      .getByText('completed', { exact: true })
+      .waitFor();
+    assert.deepEqual(
+      (await taskRecords(recovered)).map(({ id, status }) => ({ id, status })),
+      [{ id: before.id, status: 'completed' }],
+    );
+    // Recreate the persisted state after a graph commit with a lost Task completion write.
+    await taskRecords(recovered, before);
+    await close(recovered);
+    const again = await open();
+    await again.waitForFunction(async id => {
+      const open = indexedDB.open('ontahi.gratitude-journal.tasks', 1);
+      return new Promise(resolve => {
+        open.onsuccess = () => {
+          const database = open.result;
+          const transaction = database.transaction('runs');
+          const request = transaction.objectStore('runs').get(id);
+          request.onsuccess = () => resolve(request.result?.status === 'completed');
+          transaction.oncomplete = () => database.close();
+        };
+      });
+    }, before.id);
+    assert.deepEqual(await again.locator('#journal-summary p').allTextContents(), [
+      'Resumen · 3 gratitudes',
+    ]);
+    console.log('The Journal recovered the original summary run and published one graph Entity.');
+  }
   console.log(
     `${indexedDb ? 'IndexedDB' : 'SQLite OPFS'} retained reusable tags and unlinking across browser sessions.`,
   );
