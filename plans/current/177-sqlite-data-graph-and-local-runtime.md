@@ -110,9 +110,27 @@ writes and Task Storage checkpoints have separate transaction boundaries.
 | Task observation and recovery | [SQLite Task Storage](../../packages/sqlite/src/tasks/storage.ts) polls committed snapshots and fences conditional updates against the execution lease. The [LangGraph proof](../../packages/runtime-langgraph/src/sqlite-task-restart.integration.test.ts) kills a worker and resumes the same known run after expiry. The [packed restart proof](../../fixtures/package-consumer/src/sqlite-local-restart.mjs) independently covers a waiting Interaction with one in-process executor. | The LangGraph worker is given the run identity. Autonomous discovery and ordered snapshot replay are outside this proof. The native in-process executor keeps its single-executor guarantee. |
 | Retained Event delivery       | The [SQLite Event Runtime](../../packages/sqlite/src/events/runtime.ts) passes the shared durable delivery proof, including late subscription, claim expiry, retry, and terminal failure. The [process test](../../packages/runtime-langgraph/src/sqlite-task-restart.integration.test.ts) publishes while the worker is down, then discovers the wait, acknowledges the matching Event, and completes the original Task.                                                                 | Live subscriptions, cursor replay, Event timeout continuations, and atomic graph publication are outside this slice.                                                                         |
 
+## Packed composition with retained Events
+
+The [package-consumer fixture](../../fixtures/package-consumer/src/sqlite-event-composition.mjs)
+installs the packed Data Graph, Task Storage, and Event Runtime exports. On one file, the
+first process commits an Entity and parks a Task on an Event wait. After that process is
+killed, a publisher accepts the Event and exits. A replacement process resumes the run
+with the in-process executor and writes a second Entity. A final fresh process verifies
+both committed Entities, the same completed run, and the matching acknowledged Event.
+The artifact verification script runs this fixture alongside the existing Interaction proof.
+
+## Shared storage and transaction scope
+
+Using one SQLite file gives these components a common persistence substrate. The current
+composition still uses independent transaction boundaries. The broader
+[shared Storage and UnitOfWork design](../backlog/177b-shared-storage-unit-of-work.md) is
+deferred while the [browser SQLite Data Graph pilot](../next/177a-sqlite-browser-data-graph.md)
+resumes.
+
 ## Acceptance
 
-- [ ] Read and command conformance passes using a real SQLite file.
+- [x] Read and command conformance passes using a real SQLite file.
 - [x] Compositional rollback, Relation mutations, and supported physical value round trips are
       verified, with explicit diagnostics for unsupported cases.
 - [x] A clean consumer installs the packed artifacts and restarts with both Data Graph and Task
@@ -122,4 +140,5 @@ writes and Task Storage checkpoints have separate transaction boundaries.
 - [x] Verify root Data Graph observation with two connections to a real SQLite file.
 - [x] Verify Task snapshot observation across processes and checkpoint takeover after worker death.
 - [x] Verify retained Event delivery to a parked Task after worker death.
+- [x] A clean consumer verifies the packed Event Runtime alongside Data Graph and Task Storage.
 - [ ] Changeset and release checks pass separately from the initial Task Storage release.
