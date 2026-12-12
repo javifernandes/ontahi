@@ -1,5 +1,16 @@
 # @ontahi/runtime-langgraph
 
+## 1.0.0-alpha.36
+
+### Patch Changes
+
+- c708828: Support cross-process SQLite Task snapshot polling and lease-guarded updates. LangGraph observes
+  persisted snapshots when Task Storage supplies them. A replacement executor can recover a known
+  SQLite Task run after the previous worker's lease expires.
+- Updated dependencies [cc665b8]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes

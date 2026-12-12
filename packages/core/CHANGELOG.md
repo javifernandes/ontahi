@@ -1,5 +1,12 @@
 # @ontahi/core
 
+## 1.0.0-alpha.36
+
+### Patch Changes
+
+- cc665b8: Expose shared operation declaration, ref materialization, and UnitOfWork primitives for runtime hosts.
+- c708828: Compare nested Task Event correlation objects independently of JSON key order.
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes

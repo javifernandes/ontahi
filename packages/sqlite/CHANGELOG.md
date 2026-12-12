@@ -1,5 +1,25 @@
 # @ontahi/sqlite
 
+## 1.0.0-alpha.36
+
+### Minor Changes
+
+- c708828: Support SQLite Data Graph observation through polling. Root subscriptions emit an initial snapshot
+  followed by changed results, with a configurable polling interval.
+- c708828: Add a SQLite Event Runtime for retained occurrences and leased delivery through polling. SQLite
+  Task Storage can discover waiting Event continuations for LangGraph workers after a restart.
+- c708828: Support cross-process SQLite Task snapshot polling and lease-guarded updates. LangGraph observes
+  persisted snapshots when Task Storage supplies them. A replacement executor can recover a known
+  SQLite Task run after the previous worker's lease expires.
+
+### Patch Changes
+
+- 3cc6ba9: Execute relational Selections in SQLite Data Graph reads, including many-to-many membership filters.
+- Updated dependencies [cc665b8]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+  - @ontahi/sql@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes
