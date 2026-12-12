@@ -15,15 +15,21 @@ try {
   server = await preview({ root, configFile: false, preview: { host: '127.0.0.1', port: 0 } });
   const { port } = server.httpServer.address();
   const indexedDb = process.argv.includes('--indexed-db');
-  const url = `http://127.0.0.1:${port}/${indexedDb ? '' : '?storage=sqlite'}`;
-  const open = async () => {
-    browser = await chromium.launchPersistentContext(profile, { headless: true });
-    const page = browser.pages()[0] ?? (await browser.newPage());
+  const shared = process.argv.includes('--shared-worker');
+  const params = new URLSearchParams();
+  if (!indexedDb) params.set('storage', 'sqlite');
+  if (shared) params.set('transport', 'shared-worker');
+  const url = `http://127.0.0.1:${port}/?${params}`;
+  const openTab = async (page, address = url) => {
     // Keep the test independent of a date rollover between the two browser sessions.
     await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'));
-    await page.goto(url);
+    await page.goto(address);
     await page.locator('#journal').waitFor({ state: 'visible' });
     return page;
+  };
+  const open = async address => {
+    browser = await chromium.launchPersistentContext(profile, { headless: true });
+    return openTab(browser.pages()[0] ?? (await browser.newPage()), address);
   };
   const add = async (page, text, index) => {
     await page.locator('#gratitude').fill(text);
@@ -47,21 +53,45 @@ try {
   };
   const initial = await open();
   assert.equal(await items(initial).count(), 0);
-  await add(initial, first, 0);
-  await add(initial, second, 1);
+  const activity = page => page.locator('#shared-activity');
+  let runtime;
+  let writer = initial;
+  if (shared) {
+    const peer = await openTab(await browser.newPage());
+    await activity(initial).waitFor();
+    await activity(peer).waitFor();
+    runtime = await activity(initial).textContent();
+    assert.match(runtime, /^Runtime compartido [a-f0-9]{8} · 0 en curso$/);
+    assert.equal(await activity(peer).textContent(), runtime);
+
+    await add(initial, first, 0);
+    await items(peer).first().filter({ hasText: first }).waitFor();
+    await add(peer, 'Una nota desde la otra pestaña', 1);
+    await items(initial).nth(1).filter({ hasText: 'Una nota desde la otra pestaña' }).waitFor();
+    await initial.close();
+    writer = peer;
+  } else {
+    await add(initial, first, 0);
+  }
+  await add(writer, second, shared ? 2 : 1);
+  if (shared) {
+    await activity(writer).filter({ hasText: runtime }).waitFor();
+  }
+  const secondIndex = shared ? 2 : 1;
+  const expected = shared ? [first, 'Una nota desde la otra pestaña', second] : [first, second];
   const invalid = '㍿'.repeat(14);
-  const firstTagInput = items(initial).first().getByLabel('Crear o reutilizar una etiqueta');
+  const firstTagInput = items(writer).first().getByLabel('Crear o reutilizar una etiqueta');
   await firstTagInput.fill(invalid);
-  await items(initial).first().getByRole('button', { name: 'Agregar etiqueta' }).click();
-  await initial.getByRole('alert').filter({ hasText: 'entre 1 y 40' }).waitFor();
+  await items(writer).first().getByRole('button', { name: 'Agregar etiqueta' }).click();
+  await writer.getByRole('alert').filter({ hasText: 'entre 1 y 40' }).waitFor();
   assert.equal(await firstTagInput.inputValue(), invalid);
-  await tag(initial, 0, 'Amigos');
+  await tag(writer, 0, 'Amigos');
   assert.equal(await firstTagInput.inputValue(), '');
-  await tag(initial, 1, 'amigos');
-  await close(initial);
+  await tag(writer, secondIndex, 'amigos');
+  await close(writer);
 
   const reopened = await open();
-  assert.deepEqual(await texts(reopened), [first, second]);
+  assert.deepEqual(await texts(reopened), expected);
   assert.equal(await reopened.getByRole('button', { name: 'Quitar etiqueta Amigos' }).count(), 2);
   await items(reopened).nth(0).getByRole('button', { name: 'Quitar etiqueta Amigos' }).click();
   await items(reopened)
@@ -69,26 +99,42 @@ try {
     .getByRole('button', { name: 'Quitar etiqueta Amigos' })
     .waitFor({ state: 'detached' });
   await reopened.getByLabel('Filtrar por etiqueta').selectOption({ label: 'Amigos' });
-  await items(reopened).filter({ hasText: first }).waitFor({ state: 'detached' });
+  await items(reopened).first().filter({ hasText: second }).waitFor();
   assert.deepEqual(await texts(reopened), [second]);
   await close(reopened);
 
   const verified = await open();
-  assert.deepEqual(await texts(verified), [first, second]);
+  assert.deepEqual(await texts(verified), expected);
   assert.equal(
     await items(verified).nth(0).getByRole('button', { name: 'Quitar etiqueta Amigos' }).count(),
     0,
   );
   assert.equal(
-    await items(verified).nth(1).getByRole('button', { name: 'Quitar etiqueta Amigos' }).count(),
+    await items(verified)
+      .nth(secondIndex)
+      .getByRole('button', { name: 'Quitar etiqueta Amigos' })
+      .count(),
     1,
   );
   await verified.getByLabel('Filtrar por etiqueta').selectOption({ label: 'Amigos' });
-  await items(verified).filter({ hasText: first }).waitFor({ state: 'detached' });
+  await items(verified).first().filter({ hasText: second }).waitFor();
   assert.deepEqual(await texts(verified), [second]);
+  if (shared && !indexedDb) {
+    await close(verified);
+    const dedicated = await open(`http://127.0.0.1:${port}/?storage=sqlite`);
+    assert.deepEqual(await texts(dedicated), expected);
+    assert.equal(
+      await dedicated.getByRole('button', { name: 'Quitar etiqueta Amigos' }).count(),
+      1,
+    );
+  }
   console.log(
     `${indexedDb ? 'IndexedDB' : 'SQLite OPFS'} retained reusable tags and unlinking across browser sessions.`,
   );
+  if (shared)
+    console.log(
+      'Two tabs shared one runtime, observed writes both ways, and wrote after closing a tab.',
+    );
 } finally {
   await browser?.close();
   if (server) await server.close();

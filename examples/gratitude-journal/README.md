@@ -35,7 +35,11 @@ Open `/?storage=sqlite` to run the journal using the official SQLite WASM engine
 dedicated Worker. The Worker serves the same Domain Operations over MessagePort and
 stores their committed SQLite data in the origin's private file system. It uses a separate
 database from the default IndexedDB mode. The OPFS access handle pool opens one SQLite
-journal per origin at a time. The in-memory SQLite mode is available at
+journal per origin at a time. To share that connection across tabs, open
+`/?storage=sqlite&transport=shared-worker` in both. A Web Lock elects one tab to
+start the DedicatedWorker and relay requests from the SharedWorker. When that tab closes, the
+remaining tab reopens the same SQLite database in a new DedicatedWorker. Use one SQLite deployment
+mode at a time on the same origin. The in-memory SQLite mode is available at
 `/?storage=sqlite-memory`.
 
 Build the example and run `node examples/gratitude-journal/test/sqlite-opfs.mjs` from the
@@ -48,3 +52,7 @@ over the join table in SQLite mode. Prior journal entries are imported into the 
 gratitude model within their existing storage mode. The browser proof exercises tag reuse,
 unlinking, and filtering across browser restarts. Pass `--indexed-db` to run it with the default
 snapshot storage.
+
+Pass `--shared-worker` to the same proof to write from two tabs, observe both writes,
+close the first tab, and continue writing before restarting the browser. The flag can
+also be combined with `--indexed-db`.

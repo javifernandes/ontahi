@@ -56,7 +56,8 @@ Also in this part: [Effect](02-core-concepts/13-effect.md).
 19. [Adapter Capability Matrix](03-runtimes/05-adapter-capability-matrix.md)
 
 Also in this part: [Observability](03-runtimes/06-observability.md) and
-[Integrations by concern](03-runtimes/07-integrations.md).
+[Integrations by concern](03-runtimes/07-integrations.md), and
+[Execution Topology](03-runtimes/08-execution-topology.md).
 
 ### Part IV — Reflection and Clients
 
@@ -81,7 +82,7 @@ Also in this part: [Observability](03-runtimes/06-observability.md) and
 Part I gets a small application running. Part II is the semantic backbone: Entity, Ref, Relation,
 Selection, Query, Command, Operation, and Model interpretation each carry a distinct job. It also
 separates semantic authority from governance of the Resources consumed while interpreting the
-model. Part III explains where that model executes. Part IV explains how it reflects and projects
+model. Part III explains runtime composition and where that model executes. Part IV explains how it reflects and projects
 into clients.
 
 ## Reading the newer contracts
