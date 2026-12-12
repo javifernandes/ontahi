@@ -36,6 +36,17 @@ Operation would add vocabulary without behavior. Rich lifecycle work such as cas
 deletion, notifications, authorization requirements, or durable execution still belongs in a
 named Operation.
 
+> **Why Effect?** An `Effect` describes a computation that can produce a value, fail with a typed
+> error, or require context to run. Calling an async function starts the computation and gives you
+> a Promise for its result. Returning an Effect gives Ontahí the computation itself to run later.
+> The runtime can wrap it in a transaction or apply a retry policy before running it. In the browser,
+> it also uses Effect's fiber-local context to scope the graph runtime to the
+> execution without relying on Node's async context.
+>
+> In the example, each `yield*` composes a step into the same Effect. Callers can still use `await`
+> to invoke the Operation. See [Effect](13-effect.md) for how Ontahí composes these steps and
+> applies execution policies.
+
 ## Compose effectful bodies without wrapper ceremony
 
 When an Operation needs sequential Effect composition, `run` may be authored directly as an
