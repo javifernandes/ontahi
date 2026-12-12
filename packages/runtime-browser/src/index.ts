@@ -14,3 +14,7 @@ export type {
   StoragePlacement,
 } from './storage/contracts.js';
 export { connectDedicatedWorker, serveDedicatedWorker } from './transport/dedicated-worker.js';
+export {
+  connectSharedWorkerRuntime,
+  createSharedWorkerRuntimeRelay,
+} from './transport/shared-worker.js';
