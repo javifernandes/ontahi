@@ -39,6 +39,7 @@ const createFixture = async t => {
 };
 
 const waitForWorkerEntry = worker => once(worker, 'message', { signal: AbortSignal.timeout(5000) });
+const transportByTarget = { main: 'in-process', worker: 'message-port', process: 'http' };
 
 const mountWorker = (filename, hold, admitEvaluation) => {
   const { port1, port2 } = new MessageChannel();
@@ -137,8 +138,7 @@ const composeEvaluation = async ({
         operationId,
         parentId,
         target,
-        transport:
-          target === 'worker' ? 'message-port' : target === 'process' ? 'http' : 'in-process',
+        transport: transportByTarget[target],
       });
       if ((target === 'worker' || target === 'process') && parentId && requireSharedUnitOfWork)
         return Promise.resolve(
@@ -240,8 +240,12 @@ test('terminating an in-flight worker fails the caller without evaluating or mut
   }
 });
 
-test('the same semantic submit links its evaluation to the selected runtime', async t => {
-  for (const target of ['main', 'worker', 'process']) {
+for (const [target, expectedTransport] of [
+  ['main', 'in-process'],
+  ['worker', 'message-port'],
+  ['process', 'http'],
+]) {
+  test(`semantic submit links its evaluation to the ${target} runtime`, async t => {
     const app = await composeEvaluation({
       filename: await createFixture(t),
       placement: { [evaluationId]: target },
@@ -257,10 +261,7 @@ test('the same semantic submit links its evaluation to the selected runtime', as
       assert.equal(evaluate.operationId, evaluationId);
       assert.equal(evaluate.parentId, submit.requestId);
       assert.equal(evaluate.target, target);
-      assert.equal(
-        evaluate.transport,
-        { worker: 'message-port', process: 'http', main: 'in-process' }[target],
-      );
+      assert.equal(evaluate.transport, expectedTransport);
       assert.deepEqual(app.executions, [
         { operationId: submissionId, requestId: submit.requestId, threadId },
         {
@@ -275,14 +276,14 @@ test('the same semantic submit links its evaluation to the selected runtime', as
     } finally {
       await app.close();
     }
-  }
-});
+  });
+}
 
-test('nested receiver denial and incompatible Unit of Work leave the grade unchanged', async t => {
-  for (const [config, message] of [
-    [{ admitEvaluation: false }, 'Evaluation denied by receiver'],
-    [{ requireSharedUnitOfWork: true }, 'Remote evaluation cannot share the caller Unit of Work'],
-  ]) {
+for (const [config, message] of [
+  [{ admitEvaluation: false }, 'Evaluation denied by receiver'],
+  [{ requireSharedUnitOfWork: true }, 'Remote evaluation cannot share the caller Unit of Work'],
+]) {
+  test(`nested rejection leaves the grade unchanged: ${message}`, async t => {
     const app = await composeEvaluation({
       filename: await createFixture(t),
       placement: { [evaluationId]: 'worker' },
@@ -301,8 +302,8 @@ test('nested receiver denial and incompatible Unit of Work leave the grade uncha
     } finally {
       await app.close();
     }
-  }
-});
+  });
+}
 
 test('HTTP receiver denies a request without an admitted credential', async t => {
   const app = await composeEvaluation({

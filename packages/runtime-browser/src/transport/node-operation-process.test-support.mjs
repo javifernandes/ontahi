@@ -14,6 +14,7 @@ process.once('message', ({ filename, credential, dropReply }) => {
   });
   const denied = createEvaluationReceiver({ graph: storage.graph, admitEvaluation: false });
   const app = express();
+  app.disable('x-powered-by');
   app.post(
     '/runtime',
     express.json(),
