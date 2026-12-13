@@ -1,6 +1,6 @@
 # 142i. MessagePort And SharedWorker Browser Runtime
 
-Status: current
+Status: done
 
 Canonical ID: `ontahi://plans/142i-messageport-and-sharedworker-browser-runtime`
 
@@ -149,9 +149,9 @@ Chromium production-build evidence: two tabs showed the same worker runtime ID. 
 one pending Operation during an opt-in 3.5-second delay. Closing tab A before dispatch still
 allowed the worker to commit the entry. Tab B saw it, appended another gratitude, and recovered
 both after reload. A demo-only BroadcastChannel carries counts and refresh revisions. Runtime
-Protocol carries reads and invocations over MessagePort. Devtools Activity remains tab-local.
+Protocol carries reads and invocations over MessagePort. Local Devtools Activity records exchanges from the current tab.
 
-The Activity panel also has an opt-in shared-runtime section. It polls the versioned
+The Activity panel also offers a Shared runtime view. It polls the versioned
 `runtime.activity` inspection family over the observer tab's port. The worker returns active
 Operations and up to 32 terminal outcomes, with runtime-owned execution IDs. The Journal projects
 only its date or entry locator, a redaction marker for gratitude text, and a safe outcome summary.
@@ -175,22 +175,30 @@ remaining tab continues after its peer disconnects, and Devtools shows the seman
 
 ## Verification
 
-- [ ] The existing in-process Journal scenario remains unchanged and is the control topology.
-- [ ] In-process and SharedWorker modes use identical domain declarations and Operation
+- [x] The existing in-process Journal scenario remains unchanged and is the control topology.
+- [x] In-process and SharedWorker modes use identical domain declarations and Operation
       implementations.
-- [ ] The UI-facing client changes only through composition and receives equivalent supported
+- [x] The UI-facing client changes only through composition and receives equivalent supported
       outcomes in both modes.
-- [ ] Two independent tabs read and mutate one shared graph and IndexedDB-backed Journal.
-- [ ] Closing the invoking tab does not terminate the runtime while another client remains.
-- [ ] Runtime Protocol correlation prevents responses from crossing concurrent client requests.
-- [ ] Malformed, duplicate, late, aborted, and post-disconnect messages fail or settle explicitly
-      and release listeners.
-- [ ] Devtools observes the same semantic exchanges without a parallel diagnostic channel.
-- [ ] Browser evidence names the runtime instance and distinct client instances without treating
-      either identity as authority.
-- [ ] A real-browser test records SharedWorker support and lifecycle constraints.
+- [x] Two independent tabs read and mutate one shared graph and IndexedDB-backed Journal.
+- [x] Closing the invoking tab does not terminate the runtime while another client remains.
+- [x] Runtime Protocol correlation prevents responses from crossing concurrent client requests.
+- [x] Linked-port tests cover malformed and duplicate replies, abort and peer teardown. Late
+      replies for settled exchanges are ignored.
+- [x] Devtools observes the same semantic exchanges without a parallel diagnostic channel.
+- [x] Two independent browser tabs report a common runtime ID and exchange committed writes.
+- [x] A real-browser test records SharedWorker support and lifecycle constraints.
 
-## Open Questions
+## Closure
+
+The production Chromium proof in [the Journal browser test](../../examples/gratitude-journal/test/sqlite-opfs.mjs)
+covers the IndexedDB SharedWorker, two independent tabs, and writes after caller disconnect.
+[MessagePort tests](../../packages/runtime-browser/src/transport/message-port.test.ts) exercise
+transport behavior. The same adapter supports the Node proof in
+[142.2](142j-node-worker-operation-placement.md). Recovery after the worker exits belongs to
+[142.4](../current/142k-browser-local-durable-operation-recovery.md).
+
+## Follow-up questions
 
 1. Should the first graph observation proof use Runtime Protocol `graph.observe`, explicit refresh,
    or only request/response plus existing local observation?

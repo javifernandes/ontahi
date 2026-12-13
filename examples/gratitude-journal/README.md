@@ -56,3 +56,15 @@ snapshot storage.
 Pass `--shared-worker` to the same proof to write from two tabs, observe both writes,
 close the first tab, and continue writing before restarting the browser. The flag can
 also be combined with `--indexed-db`.
+
+## Durable summary in the SharedWorker
+
+Add an entry in `/?transport=shared-worker`. Open
+`/?transport=shared-worker&delay=15000` and choose **Generar resumen**. Devtools shows `JournalSummary.generate` under
+**Activity → Shared**. Close the browser while the run is active and reopen the Journal at
+the same origin and profile. The SharedWorker resumes the persisted run and publishes its
+summary to the graph.
+
+The pilot uses IndexedDB for both the run checkpoint and the Journal, with separate commits.
+The summary Entity uses the run ID as its identity. Replaying an unfinished run after its
+summary committed leaves that Entity in place.

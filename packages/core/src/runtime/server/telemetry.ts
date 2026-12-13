@@ -58,3 +58,6 @@ export const markRuntimeFailure = (
 export const getRuntimeTelemetryAttributes = (
   input: Parameters<ServerRuntimeTelemetryAdapter['getRuntimeAttributes']>[0],
 ): Record<string, unknown> => getServerRuntimeConfig().telemetry.getRuntimeAttributes(input);
+
+export const captureRuntimeTraceContext = () =>
+  getConfiguredRuntimeTelemetry()?.captureTraceContext?.();

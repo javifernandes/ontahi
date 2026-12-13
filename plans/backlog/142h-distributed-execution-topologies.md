@@ -30,13 +30,16 @@ evidence from the browser, Node thread, and Node process experiments.
 
 ## Research tree
 
-- **142.1** [MessagePort and SharedWorker](../current/142i-messageport-and-sharedworker-browser-runtime.md) — share one Browser Runtime across tabs.
-  - **142.1.1** [Browser host and MessagePort](../current/142i-messageport-and-sharedworker-browser-runtime.md#14211-browser-host-and-messageport)
-  - **142.1.2** [SharedWorker and multi-tab proof](../current/142i-messageport-and-sharedworker-browser-runtime.md#14212-sharedworker-and-multi-tab-proof)
-- **142.2** [Node Worker Operation Placement](../current/142j-node-worker-operation-placement.md) — move one Operation to another runtime.
-  - **142.2.1** [Declarative topology composition](../current/142j-node-worker-operation-placement.md#14221-declarative-topology-composition) — consolidate the direct, worker, and HTTP proofs behind one application API.
-- **142.3** [Independent Node Process](../current/142l-independent-node-process-placement.md) — repeat placement over a network transport.
-- **142.4** [Browser-local Durable Operation Recovery](142k-browser-local-durable-operation-recovery.md) — resume from IndexedDB after reopening.
+- **142.1** [MessagePort and SharedWorker](../done/142i-messageport-and-sharedworker-browser-runtime.md) — share one Browser Runtime across tabs.
+  - **142.1.1** [Browser host and MessagePort](../done/142i-messageport-and-sharedworker-browser-runtime.md#14211-browser-host-and-messageport)
+  - **142.1.2** [SharedWorker and multi-tab proof](../done/142i-messageport-and-sharedworker-browser-runtime.md#14212-sharedworker-and-multi-tab-proof)
+- **142.2** [Node Worker Operation Placement](../done/142j-node-worker-operation-placement.md) — move one Operation to another runtime.
+  - **142.2.1** [Declarative topology composition](../done/142j-node-worker-operation-placement.md#14221-declarative-topology-composition) — consolidate the direct, worker, and HTTP proofs behind one application API.
+- **142.3** [Independent Node Process](../done/142l-independent-node-process-placement.md) — repeat placement over a network transport.
+- **142.4** [Browser-local Durable Operation Recovery](../current/142k-browser-local-durable-operation-recovery.md) — resume from IndexedDB after reopening.
+  - **142.4.1** [Reusable browser executor and Task Storage](../current/142k-browser-local-durable-operation-recovery.md#14241-reusable-browser-executor-and-task-storage)
+  - **142.4.2** [Durable waits and recovery](../current/142k-browser-local-durable-operation-recovery.md#14242-durable-waits-and-recovery)
+  - **142.4.3** [Effects and capability evidence](../current/142k-browser-local-durable-operation-recovery.md#14243-effects-and-capability-evidence)
 - **142.5** [Semantic Runtime Infrastructure and Control Plane](../research/180-semantic-runtime-infrastructure-and-control-plane.md) — work from reflection through simulation toward authorized topology changes.
 
 - **142.6** [WebAssembly, WASI, and Portable Execution](../research/142m-webassembly-portable-execution-targets.md) — test which guarantees survive a change of execution engine.

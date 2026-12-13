@@ -4,6 +4,7 @@ import { createDiagnosticRuntimeTransportRouter } from '@ontahi/devtools';
 import { createBrowserOperationClient, runBrowserEffect } from '@ontahi/runtime-browser';
 
 import { Gratitude, gratitudeInputs, gratitudesOn } from '../entities/gratitude.js';
+import { journalSummariesOn } from '../entities/summary.js';
 import { Tag, tagInputs, gratitudesTagged, tagsWithGratitudes } from '../entities/tag.js';
 
 import { redactJournalPayload } from './activity.js';
@@ -27,6 +28,7 @@ export const createLocalJournalRuntime = async () => {
       runBrowserEffect(
         graph.run(tagId ? gratitudesTagged(date, tagId) : gratitudesOn(date), undefined),
       ),
+    summaries: (date: string) => runBrowserEffect(graph.run(journalSummariesOn(date), undefined)),
     tags: () => runBrowserEffect(graph.run(tagsWithGratitudes(), undefined)),
     consoleEntities: [
       { definition: Gratitude, inputs: gratitudeInputs },

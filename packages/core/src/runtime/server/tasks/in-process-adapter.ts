@@ -1,9 +1,10 @@
 import { Cause, Effect, Option, Stream } from 'effect';
 
 import { cloneJson } from '../../../value/json.js';
+import { currentOperationExecutionContext } from '../../operation-execution-context.js';
 import { getConfiguredRuntimeTelemetry } from '../config.js';
 import type { OperationRuntimeContext } from '../context-types.js';
-import { getOperationRuntimeContext, operationRuntimeContextStorage } from '../context.js';
+import { getOperationRuntimeContext, runWithServerOperationContext } from '../context.js';
 import { traceRuntimeEffect } from '../telemetry.js';
 import {
   commitMutationSetToCurrentUnitOfWork,
@@ -22,6 +23,7 @@ import {
   materializeTaskEventWait,
   taskEventWaitSubscriptionId,
 } from './event-waits.js';
+import { executeTaskCheckpointStep } from './execute-checkpoint-step.js';
 import {
   isTaskExecutionState,
   materializeTaskExecutionInteraction,
@@ -84,6 +86,14 @@ let fallbackInteractionIdSequence = 0;
 
 const createInteractionId = () =>
   globalThis.crypto?.randomUUID() ?? `interaction-${Date.now()}-${++fallbackInteractionIdSequence}`;
+
+const runWithOperationContext = <A, E, T>(
+  execution: Effect.Effect<A, E>,
+  context: OperationRuntimeContext | undefined,
+  run: (effect: Effect.Effect<A, E>) => T,
+): T => {
+  return context ? runWithServerOperationContext(context, execution, run) : run(execution);
+};
 
 type PendingInteraction = {
   interaction: TaskPendingInteraction;
@@ -292,10 +302,10 @@ export const createInProcessTaskRuntime = ({
   };
   const createTaskOperationContext = (
     source: TaskRunSource,
+    parent = getOperationRuntimeContext(),
   ): OperationRuntimeContext | undefined => {
     const configured = createExecutionContext?.(source);
     if (configured) return configured;
-    const parent = getOperationRuntimeContext();
     return parent
       ? {
           ...parent,
@@ -492,7 +502,6 @@ export const createInProcessTaskRuntime = ({
     if (activeExplicitExecutions.has(executionKey)) return undefined;
     activeExplicitExecutions.add(executionKey);
 
-    const definition = task.execution!;
     const background = Effect.gen(function* () {
       if (refresh) {
         // The previous execution may have settled after the caller read its checkpoint.
@@ -507,35 +516,20 @@ export const createInProcessTaskRuntime = ({
           let checkpoint = source.checkpoint!;
 
           while (true) {
-            if (checkpoint.version !== 1 || !isTaskExecutionState(checkpoint.state)) {
-              return yield* Effect.fail(
-                invalidTaskDefinitionFailure(
-                  task.id,
-                  'Persisted explicit execution state is invalid.',
-                  {},
-                ),
-              );
-            }
             if (deferExplicitExecution) yield* storage.loadSource(ref);
-            const step = definition.steps[checkpoint.state.step];
-            if (!step) {
-              return yield* Effect.fail(missingTaskStepFailure(task.id, checkpoint.state.step));
-            }
-            const transition = yield* step.run({
+            const { stepId, transition } = yield* executeTaskCheckpointStep({
+              task,
               input: source.input,
-              state: checkpoint.state,
-              ...(checkpoint.response ? { response: checkpoint.response } : {}),
-              ...(checkpoint.eventOccurrence ? { event: checkpoint.eventOccurrence } : {}),
+              checkpoint,
               context,
             });
 
             if (transition.kind === 'complete') {
-              const result = yield* validateTaskOutput(task, transition.result);
               const executionMetadata = yield* Effect.sync(captureExecutionMetadata);
               yield* update(ref, {
                 status: 'completed',
                 completedAt: now(),
-                result,
+                result: transition.result,
                 ...(executionMetadata ? { executionMetadata } : {}),
                 checkpoint: undefined,
               });
@@ -551,16 +545,6 @@ export const createInProcessTaskRuntime = ({
               }
               return;
             }
-            if (!isTaskExecutionState(transition.state)) {
-              return yield* Effect.fail(
-                invalidTaskDefinitionFailure(
-                  task.id,
-                  'Explicit execution step returned an invalid JSON-safe state.',
-                  { stepId: checkpoint.state.step },
-                ),
-              );
-            }
-
             if (transition.kind === 'continue') {
               checkpoint = { version: 1, state: cloneJson(transition.state) };
               yield* update(ref, { checkpoint });
@@ -581,7 +565,7 @@ export const createInProcessTaskRuntime = ({
                     task.id,
                     'A Task timer requires a UTC ISO instant.',
                     {
-                      stepId: checkpoint.state.step,
+                      stepId,
                     },
                   ),
                 );
@@ -691,9 +675,9 @@ export const createInProcessTaskRuntime = ({
     if (deferExplicitExecution || source.runtime?.name === deferredTaskRuntimeName) return false;
     const execution = prepareExplicitExecution(ref, task, source, refresh);
     if (!execution) return false;
-    const run = () => Effect.runPromise(execution).catch(error => onBackgroundError?.(error));
-    if (operationContext) operationRuntimeContextStorage.run(operationContext, run);
-    else void run();
+    void runWithOperationContext(execution, operationContext, effect =>
+      Effect.runPromise(effect).catch(error => onBackgroundError?.(error)),
+    );
     return true;
   };
   const canRunCheckpoint = (source: TaskRunSource) =>
@@ -767,7 +751,10 @@ export const createInProcessTaskRuntime = ({
         if (source.status === 'queued') {
           yield* update(ref, { status: 'running', startedAt: now() });
         }
-        const operationContext = createTaskOperationContext(source);
+        const operationContext = createTaskOperationContext(
+          source,
+          yield* currentOperationExecutionContext,
+        );
         const execution = prepareExplicitExecution(ref, task, source);
         if (!execution) return false;
         yield* operationContext
@@ -776,8 +763,8 @@ export const createInProcessTaskRuntime = ({
               const exited = new Promise<void>(resolve => {
                 notifyExit = resolve;
               });
-              const cancel = operationRuntimeContextStorage.run(operationContext, () =>
-                Effect.runCallback(execution, {
+              const cancel = runWithOperationContext(execution, operationContext, effect =>
+                Effect.runCallback(effect, {
                   onExit: exit => {
                     notifyExit();
                     resume(exit);
@@ -855,7 +842,10 @@ export const createInProcessTaskRuntime = ({
         if (deferExplicitExecution) return startedRef;
         const source = yield* storage.loadSource(ref);
         const context = createTaskContext(task, source);
-        const operationContext = createTaskOperationContext(source);
+        const operationContext = createTaskOperationContext(
+          source,
+          yield* currentOperationExecutionContext,
+        );
         const executionDefinition = task.execution;
         if (executionDefinition) {
           const background = Effect.gen(function* () {
@@ -934,9 +924,9 @@ export const createInProcessTaskRuntime = ({
           }),
         );
 
-        const run = () => Effect.runPromise(background).catch(error => onBackgroundError?.(error));
-        if (operationContext) operationRuntimeContextStorage.run(operationContext, run);
-        else void run();
+        void runWithOperationContext(background, operationContext, effect =>
+          Effect.runPromise(effect).catch(error => onBackgroundError?.(error)),
+        );
         return startedRef;
       }),
     getSnapshot: ref =>

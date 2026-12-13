@@ -4,6 +4,7 @@ import {
   createRuntimeProtocolDispatcher,
   isRuntimeProtocolError,
   parseOperationProtocolRequest,
+  runtimeProtocolError,
   type RuntimeActivityExecution,
   type RuntimeActivitySnapshot,
 } from '@ontahi/core/runtime/protocol';
@@ -17,11 +18,12 @@ import {
   sqliteSharedWorkerName,
   type JournalActivity,
 } from '../activity.js';
+import { createDurableSummaryHost } from '../durable-summary.js';
 import { createJournalHost } from '../host.js';
 
 const scope = globalThis as unknown as SharedWorkerGlobalScope;
 const sqlite = scope.name === sqliteSharedWorkerName;
-const indexedDb = sqlite ? undefined : createJournalHost();
+const indexedDb = sqlite ? undefined : createJournalHost(undefined, true);
 const relay = sqlite ? createSharedWorkerRuntimeRelay() : undefined;
 const activity = new BroadcastChannel(journalActivityChannel(sqlite));
 const runtimeId = crypto.randomUUID();
@@ -33,19 +35,72 @@ const journalOperationIds = new Set([
   ...Object.keys(gratitudeInputs).map(name => `Gratitude.${name}`),
   ...Object.keys(tagInputs).map(name => `Tag.${name}`),
 ]);
+const durable = indexedDb
+  ? createDurableSummaryHost(indexedDb, () => {
+      revision += 1;
+      publish();
+    })
+  : undefined;
+void durable
+  ?.recover()
+  .catch(error => console.error('No se pudieron recuperar los resúmenes.', error));
 const inspect = createRuntimeProtocolDispatcher({
   handlers: {
-    'runtime.activity': () =>
+    'runtime.activity': async () =>
       ({
         kind: 'activity-snapshot',
         runtimeId,
-        executions: [...live.values(), ...recent],
+        executions: [
+          ...((await durable?.list()) ?? []).map(run => ({
+            id: run.id,
+            operationId: 'JournalSummary.generate',
+            status: run.status,
+            input: { date: run.date },
+            ...(run.status === 'completed'
+              ? { response: { ok: true, value: { id: run.id } } }
+              : run.status === 'failed'
+                ? {
+                    response: {
+                      ok: false,
+                      message: 'El resumen se puede recuperar al reabrir el diario.',
+                    },
+                  }
+                : {}),
+          })),
+          ...live.values(),
+          ...recent,
+        ],
       }) satisfies RuntimeActivitySnapshot,
   },
 });
 
+const startSummary = createRuntimeProtocolDispatcher<{ delayMs: number }>({
+  handlers: {
+    operation: async (request, { delayMs }) => {
+      const input = request.kind === 'invoke' ? request.input : undefined;
+      const date = input && typeof input === 'object' && 'date' in input ? input.date : undefined;
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))
+        return { kind: 'invocation-result', result: { ok: false, message: 'Invalid date' } };
+      try {
+        await durable!.recover();
+        const value = await durable!.start(date, delayMs);
+        return { kind: 'invocation-result', result: { ok: true, value } };
+      } catch (error) {
+        console.error('No se pudo admitir el resumen del diario.', error);
+        return {
+          kind: 'invocation-result',
+          result: { ok: false, message: 'Could not save the summary checkpoint' },
+        };
+      }
+    },
+  },
+});
 const publish = () =>
-  activity.postMessage({ runtimeId, active, revision } satisfies JournalActivity);
+  activity.postMessage({
+    runtimeId,
+    active: active + (durable?.running ?? 0),
+    revision,
+  } satisfies JournalActivity);
 
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
@@ -59,6 +114,16 @@ scope.onconnect = ({ ports: [port] }) => {
     const requestHost = relay?.dispatch ?? (await indexedDb)!.dispatch;
     if (request.family !== 'operation') return requestHost(request);
     const parsed = parseOperationProtocolRequest(request.body);
+    if (parsed.success && parsed.request.kind === 'invoke') {
+      if (parsed.request.operationId === 'JournalSummary.publish')
+        return runtimeProtocolError(
+          'dispatch_unavailable',
+          'Publication is owned by the Journal runtime.',
+          request,
+        );
+      if (durable && parsed.request.operationId === 'JournalSummary.generate')
+        return startSummary(request, { delayMs });
+    }
     if (
       !parsed.success ||
       parsed.request.kind !== 'invoke' ||
