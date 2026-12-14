@@ -1,6 +1,7 @@
 # 142. Distributed Execution Topologies
 
 Status: backlog
+Advances: ontahi.goal.execution-independence
 
 Canonical ID: `ontahi://plans/142h-distributed-execution-topologies`
 
@@ -9,6 +10,9 @@ Source plan: [Declarative Model Semantics And Execution Planning](../done/142-de
 Can one Ontahí application change where its Operations execute while preserving its domain
 declarations, portable implementations, and supported guarantees? Start from the browser-local
 Gratitude Journal in PR #430. Each child closes on an independently useful result.
+
+This research advances [Execution Independence](../../atlas/items/goals/execution-independence.md)
+by testing which guarantees an Operation preserves across eligible placements.
 
 ## Architecture evolution
 

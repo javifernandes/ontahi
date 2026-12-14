@@ -65,6 +65,12 @@ Operations, one Event Runtime, one Interaction surface, one graph segment, or ev
 An application does not need to be wholly “built with Ontahí” before any of those boundaries are
 useful.
 
+## Foundational goals under exploration
+
+The [Primary Goals working note](./primary-goals.md) describes the enduring properties that
+motivate this architecture and the evidence that could support them. Its scope includes the open
+relationship between Experimental Evolution and Intentional Evolution.
+
 ## Four research pillars
 
 ### Interaction models
