@@ -3,8 +3,9 @@
 Status: current
 Advances: ontahi.goal.execution-independence
 
-The Goal link records a retrospective interpretation. The browser and Node comparison
-is a bounded example of preserving Operation behavior across evaluators.
+The browser and Node comparison is a bounded example of preserving Operation behavior across
+evaluators. Its connection to [Execution Independence](../../atlas/items/goals/execution-independence.md)
+is a retrospective interpretation.
 
 ## Intent
 

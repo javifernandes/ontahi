@@ -11,6 +11,9 @@ Can one Ontahí application change where its Operations execute while preserving
 declarations, portable implementations, and supported guarantees? Start from the browser-local
 Gratitude Journal in PR #430. Each child closes on an independently useful result.
 
+This research advances [Execution Independence](../../atlas/items/goals/execution-independence.md)
+by testing which guarantees an Operation preserves across eligible placements.
+
 ## Architecture evolution
 
 ```mermaid
