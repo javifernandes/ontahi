@@ -121,6 +121,68 @@ try {
     'IndexedDB TaskStorage proved atomic admission, takeover, fencing, and cancellation writes.',
   );
 
+  assert.deepEqual(
+    await call(page, 'storage-executor-cancel', undefined, 'cancelled', 'executor'),
+    {
+      cancelled: true,
+      interrupted: true,
+      published: false,
+      status: 'cancelled',
+    },
+  );
+  console.log('The browser executor interrupted its active checkpoint and persisted cancellation.');
+
+  const leased = 'lease-recovery';
+  const firstOwner = await call(page, 'storage-lease-run', 'original', leased, 'lease-original');
+  assert.equal(firstOwner.progress.phase, 'original');
+  // The contender waits across the original expiry while the owner renews its token.
+  const blocked = call(
+    page,
+    'storage-lease-run',
+    'blocked',
+    leased,
+    'contender-before-close',
+  ).catch(() => undefined);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  const renewed = await call(page, 'storage-lease-read', undefined, leased, 'observer');
+  assert.equal(renewed.status, 'running');
+  assert.equal(renewed.runtime.executionLease.token, firstOwner.runtime.executionLease.token);
+  assert.ok(renewed.runtime.executionLease.expiresAt > firstOwner.runtime.executionLease.expiresAt);
+  await context.close();
+  await blocked;
+
+  page = await open();
+  const observation = call(page, 'storage-lease-observe', undefined, leased, 'observer');
+  const contenders = await Promise.all([
+    call(page, 'storage-lease-run', 'replacement-a', leased, 'lease-replacement-a'),
+    call(page, 'storage-lease-run', 'replacement-b', leased, 'lease-replacement-b'),
+  ]);
+  const winner = contenders[0].result;
+  assert.ok(['replacement-a', 'replacement-b'].includes(winner));
+  assert.equal(contenders[1].result, winner);
+  assert.notEqual(
+    contenders[0].runtime.executionLease.token,
+    firstOwner.runtime.executionLease.token,
+  );
+  const history = [
+    ['queued', null],
+    ['running', null],
+    ['running', 'original'],
+    ['running', 'original'],
+    ['running', winner],
+    ['completed', winner],
+  ];
+  assert.deepEqual(await observation, history);
+  await context.close();
+  page = await open();
+  assert.deepEqual(
+    await call(page, 'storage-lease-observe', undefined, leased, 'observer'),
+    history,
+  );
+  console.log(
+    'A replacement executor claimed the same run and observers replayed its ordered history.',
+  );
+
   console.log(
     'IndexedDB recovery, competing claims, stale-write fencing, and atomic completion passed.',
   );

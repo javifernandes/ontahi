@@ -1,5 +1,8 @@
-import { createIndexedDbTaskStorage } from '@ontahi/runtime-browser';
-import { Effect } from 'effect';
+import {
+  createBrowserCheckpointExecutor,
+  createIndexedDbTaskStorage,
+} from '@ontahi/runtime-browser';
+import { Chunk, Deferred, Effect, Stream } from 'effect';
 
 // Storage experiment for 142.4. The worker speaks only to the browser test fixture.
 import { summarizeCheckpoint } from './durable-summary-step.ts';
@@ -89,7 +92,131 @@ const execute = async ({ action, runId, token }) => {
 };
 
 const taskStorage = createIndexedDbTaskStorage({ namespace: 'durable-task-storage-proof' });
-const executeStorage = ({ action, runId }) => {
+const proveCancellation = async runId => {
+  const started = await Effect.runPromise(Deferred.make());
+  const finished = await Effect.runPromise(Deferred.make());
+  let interrupted = false;
+  let published = false;
+  const task = {
+    id: 'Journal.cancellable',
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => ({ step: 'wait' }),
+      steps: {
+        wait: {
+          run: () =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.zipRight(Effect.never),
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  interrupted = true;
+                }),
+              ),
+            ),
+        },
+      },
+    },
+  };
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage: taskStorage,
+    readInput: () => undefined,
+    publish: async () => {
+      published = true;
+    },
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(finished, undefined));
+    },
+  });
+  const ref = { taskId: task.id, runId };
+  await Effect.runPromise(
+    taskStorage.create({
+      ...ref,
+      checkpoint: { version: 1, state: { step: 'wait' } },
+    }),
+  );
+  executor.resume(runId);
+  await Effect.runPromise(Deferred.await(started));
+  const cancelled = await executor.cancel(runId);
+  await Effect.runPromise(Deferred.await(finished));
+  return {
+    cancelled,
+    interrupted,
+    published,
+    status: (await Effect.runPromise(taskStorage.loadSource(ref))).status,
+  };
+};
+const leaseTaskId = 'Journal.leased';
+const leaseExecutor = (phase, ready, finished) => {
+  const executor = createBrowserCheckpointExecutor({
+    task: {
+      id: leaseTaskId,
+      run: () => Effect.dieMessage('Expected checkpoint execution'),
+      execution: {
+        initial: () => ({ step: 'run' }),
+        steps: {
+          run: {
+            run: ({ context }) =>
+              context
+                .progress({ phase })
+                .pipe(
+                  Effect.zipRight(Deferred.succeed(ready, undefined)),
+                  Effect.zipRight(
+                    phase === 'original'
+                      ? Effect.never
+                      : Effect.succeed({ kind: 'complete', result: phase }),
+                  ),
+                ),
+          },
+        },
+      },
+    },
+    storage: taskStorage,
+    leaseMs: 500,
+    readInput: () => undefined,
+    publish: async () => {},
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(finished, undefined));
+    },
+  });
+  return executor;
+};
+const executeLease = async ({ action, runId, token: phase }) => {
+  const ref = { taskId: leaseTaskId, runId };
+  if (action === 'storage-lease-read') return Effect.runPromise(taskStorage.loadSource(ref));
+  if (action === 'storage-lease-observe') {
+    const snapshots = await Effect.runPromise(
+      leaseExecutor()
+        .observe(runId)
+        .pipe(
+          Stream.takeUntil(snapshot => snapshot.status === 'completed'),
+          Stream.runCollect,
+          Effect.timeout('6 seconds'),
+        ),
+    );
+    return Chunk.toReadonlyArray(snapshots).map(snapshot => [
+      snapshot.status,
+      snapshot.progress?.phase ?? null,
+    ]);
+  }
+  if (phase === 'original') {
+    await Effect.runPromise(
+      taskStorage.create({
+        ...ref,
+        checkpoint: { version: 1, state: { step: 'run' } },
+      }),
+    );
+  }
+  const ready = await Effect.runPromise(Deferred.make());
+  const finished = await Effect.runPromise(Deferred.make());
+  leaseExecutor(phase, ready, finished).resume(runId);
+  await Effect.runPromise(
+    Deferred.await(phase === 'original' ? ready : finished).pipe(Effect.timeout('6 seconds')),
+  );
+  return Effect.runPromise(taskStorage.loadSource(ref));
+};
+const executeStorage = ({ action, runId, token }) => {
+  if (action.startsWith('storage-lease-')) return executeLease({ action, runId, token });
   const ref = { taskId: 'Journal.summarize', runId };
   const lease = (token, expiresAt) => ({ name: 'browser', executionLease: { token, expiresAt } });
   const expired = lease('old', '2000-01-01T00:00:00.000Z');
@@ -157,6 +284,8 @@ const executeStorage = ({ action, runId }) => {
           },
         ),
       );
+    case 'storage-executor-cancel':
+      return proveCancellation(runId);
     case 'storage-read':
       return Effect.runPromise(taskStorage.loadSource(ref));
     default:

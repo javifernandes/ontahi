@@ -195,7 +195,7 @@ try {
     await close(recovered);
     const again = await open();
     await again.waitForFunction(async id => {
-      const open = indexedDB.open('ontahi.gratitude-journal.task-storage', 1);
+      const open = indexedDB.open('ontahi.gratitude-journal.task-storage');
       return new Promise(resolve => {
         open.onsuccess = () => {
           const database = open.result;

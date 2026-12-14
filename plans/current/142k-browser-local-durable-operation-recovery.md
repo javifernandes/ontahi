@@ -200,3 +200,36 @@ The Journal now uses the reusable IndexedDB Task Storage for its checkpoints and
 records. It imports runs from the pilot store by stable ID and preserves existing graph
 effects during replay. The Journal's SharedWorker still owns scheduling for this example.
 The next boundary is the reusable executor and its lifecycle guarantees.
+
+#### SharedWorker executor checkpoint
+
+The Journal composes `createBrowserCheckpointExecutor` with IndexedDB Task Storage and supplies
+its graph publication callback. The executor interprets persisted checkpoints, scopes context
+and telemetry to the run, and owns checkpoint transitions. It supports continuing and
+completing explicit steps. Interactions, timers and Events remain in 142.4.2.
+
+The owning executor can interrupt a running Effect and persists cancellation before publication.
+Once the host starts publication, the attempt owns completion or recovery and cancellation
+returns false. The Chromium storage proof exercises active interruption in a real SharedWorker.
+The Journal's production browser proof still covers restart, Activity and replay by run ID.
+
+#### 142.4.1 closure evidence
+
+The browser executor acquires a renewable IndexedDB lease before running a checkpoint.
+Conditional writes verify the live token. A replacement can take over after expiry, and an
+old attempt cannot publish a new checkpoint or final Task state. Publication itself must remain
+idempotent by run identity when its outcome is ambiguous.
+
+IndexedDB records public Task snapshots in the same transaction as each change. Reconnecting
+observers replay those snapshots by per-run sequence and then tail new records. Internal lease
+renewals do not add public snapshots. Existing databases get one baseline snapshot per run.
+
+The real Chromium proof holds a lease through renewal, closes the original browser, and races
+two replacement SharedWorkers against the same persisted run. An observer reads the ordered
+history during the takeover and another reads the same history after reopening. Atomic
+admission, cancelled and stale writes, active interruption, and the production Journal recovery
+proof together close 142.4.1. Ordered observation here is the executor's Task snapshot stream.
+The Journal Activity view continues to show the current runtime projection.
+
+Continue with 142.4.2 for durable waits. Bound observation retention before using the journal
+for indefinitely running workloads.

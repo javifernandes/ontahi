@@ -1,18 +1,15 @@
 import { createRemoteDataGraphRuntime } from '@ontahi/core';
 import {
   captureRuntimeTraceContext,
-  executeTaskCheckpointStep,
-  traceRuntimeEffect,
-  withOperationExecutionContext,
   type TaskDefinition,
   type TaskExecutionCheckpoint,
-  type TaskRunSource,
   type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 import {
   createRuntimeProtocolExchange,
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
+import { createBrowserCheckpointExecutor } from '@ontahi/runtime-browser';
 import { Effect } from 'effect';
 
 import { gratitudesOn } from '../entities/gratitude.js';
@@ -76,9 +73,6 @@ export const createDurableSummaryHost = (
   storage: TaskStorage,
   onChange: () => void,
 ) => {
-  // The named SharedWorker owns execution. A replacement replays unfinished runs.
-  const active = new Set<string>();
-  const stopped = new Set<string>();
   const runTask = Effect.runPromise;
   const list = async () =>
     (await runTask(storage.listRecent(Number.MAX_SAFE_INTEGER))).filter(
@@ -119,32 +113,17 @@ export const createDurableSummaryHost = (
     }
   };
 
-  const resume = (run: TaskRunSource, delay = 0) => {
-    if (active.has(run.runId)) return;
-    const work = async () => {
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage,
+    onChange,
+    onError: error => console.error('No se pudo completar el resumen del diario.', error),
+    readInput: run => {
       const date = run.subject?.id;
-      if (!date || !run.checkpoint) throw new Error('Invalid Journal summary checkpoint');
-      await runTask(storage.update(run, { status: 'running' }));
-      if (delay) await runTask(Effect.sleep(delay));
-      const { transition } = await runTask(
-        withOperationExecutionContext(
-          executeTaskCheckpointStep({
-            task,
-            input: { date },
-            checkpoint: run.checkpoint,
-            context: {
-              taskId: task.id,
-              runId: run.runId,
-              trigger: run.trigger,
-              subject: run.subject,
-              sleep: Effect.sleep,
-              progress: progress => storage.update(run, { progress }),
-            },
-          }),
-          { scope: run.runId, telemetrySpanName: task.id, resources: new Map() },
-        ),
-      );
-      if (transition.kind !== 'complete') throw new Error('Expected a completed summary step');
+      if (!date) throw new Error('Invalid Journal summary checkpoint');
+      return { date };
+    },
+    publish: async (run, entryCount) => {
       const transport: RuntimeTransport = { request: (await application).dispatch };
       const invoke = createRuntimeProtocolExchange({ transport });
       const response = (await invoke({
@@ -153,45 +132,13 @@ export const createDurableSummaryHost = (
           version: 1,
           kind: 'invoke',
           operationId: 'JournalSummary.publish',
-          input: { id: run.runId, date, entryCount: transition.result },
+          input: { id: run.runId, date: run.subject!.id, entryCount },
         },
       })) as { result?: { ok?: boolean; message?: string } };
       if (!response.result?.ok)
         throw new Error(response.result?.message ?? 'Could not publish journal summary');
-      await runTask(
-        storage.update(run, {
-          status: 'completed',
-          result: transition.result,
-          completedAt: new Date().toISOString(),
-          checkpoint: undefined,
-        }),
-      );
-    };
-    active.add(run.runId);
-    const attempt = traceRuntimeEffect(
-      'ontahi.runtime.task.attempt',
-      Effect.tryPromise({ try: work, catch: error => error }),
-      undefined,
-      run.enqueueTrace ? { links: [run.enqueueTrace] } : {},
-    );
-    void runTask(attempt)
-      .catch(async error => {
-        // Keep the checkpoint. Reopening the runtime retries with the same graph identity.
-        stopped.add(run.runId);
-        console.error('No se pudo completar el resumen del diario.', error);
-        try {
-          await runTask(storage.update(run, { status: 'failed' }));
-          stopped.delete(run.runId);
-        } catch (storageError) {
-          console.error('No se pudo guardar el estado del resumen.', storageError);
-        }
-      })
-      .finally(() => {
-        active.delete(run.runId);
-        onChange();
-      });
-    onChange();
-  };
+    },
+  });
 
   return {
     list: async () =>
@@ -201,21 +148,21 @@ export const createDurableSummaryHost = (
         status:
           run.status === 'completed'
             ? ('completed' as const)
-            : run.status === 'failed' || stopped.has(run.runId)
+            : run.status === 'failed' || executor.isStopped(run.runId)
               ? ('failed' as const)
-              : active.has(run.runId)
+              : executor.isActive(run.runId)
                 ? ('running' as const)
                 : ('waiting' as const),
       })),
     get running() {
-      return active.size;
+      return executor.running;
     },
     recover: () =>
       (recovery ??= (async () => {
         await importLegacyRuns();
         for (const run of await list()) {
           if (run.status === 'queued' || run.status === 'running' || run.status === 'failed')
-            resume(await runTask(storage.loadSource(run)));
+            executor.resume(run.runId);
         }
       })().catch(error => {
         recovery = undefined;
@@ -239,7 +186,7 @@ export const createDurableSummaryHost = (
           checkpoint: { version: 1, state: { step: 'summarize', entryCount } },
         }),
       );
-      resume(run, delay);
+      executor.resume(run.runId, delay);
       return { id };
     },
   };
