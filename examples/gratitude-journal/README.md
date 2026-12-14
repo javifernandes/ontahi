@@ -68,3 +68,7 @@ summary to the graph.
 The pilot uses IndexedDB for both the run checkpoint and the Journal, with separate commits.
 The summary Entity uses the run ID as its identity. Replaying an unfinished run after its
 summary committed leaves that Entity in place.
+
+The Journal binds the reusable IndexedDB Task Storage through a dedicated database. The
+SharedWorker imports existing pilot runs using their original IDs. Graph summaries
+already published by the pilot keep their identities during recovery.

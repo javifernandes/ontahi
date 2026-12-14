@@ -186,3 +186,17 @@ contracts, and expose supported capabilities through runtime reflection.
 **Closure.** Record browser conformance results for idempotent graph effects and external-effect
 reconciliation. Document storage eviction, authority on resume, and unsupported configurations with
 their explicit outcomes. Keep WASM and Task Storage unification in their separate research tracks.
+
+#### IndexedDB storage checkpoint
+
+`createIndexedDbTaskStorage({ namespace })` binds the existing Task Storage contract to a
+dedicated IndexedDB database. A read-write transaction owns each admission decision and each
+conditional run update. The browser proof uses two independent named SharedWorkers and a
+persistent Chromium profile to check admission, takeover, stale-write rejection and durable
+cancellation state. This proves the storage transitions. Executor cancellation, ordered
+observation and wiring the Journal to the reusable executor remain in 142.4.1.
+
+The Journal now uses the reusable IndexedDB Task Storage for its checkpoints and Activity
+records. It imports runs from the pilot store by stable ID and preserves existing graph
+effects during replay. The Journal's SharedWorker still owns scheduling for this example.
+The next boundary is the reusable executor and its lifecycle guarantees.

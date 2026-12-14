@@ -44,11 +44,11 @@ try {
     await page.goto(origin);
     return page;
   };
-  const call = (page, action, token) =>
+  const call = (page, action, token, runId = 'journal-summary', workerName = 'fixture') =>
     page.evaluate(
       data =>
         new Promise((resolve, reject) => {
-          const worker = new SharedWorker('/worker.js');
+          const worker = new SharedWorker('/worker.js', data.workerName);
           worker.port.onmessage = ({ data: { result, error } }) => {
             worker.port.close();
             if (error) reject(new Error(error));
@@ -60,7 +60,7 @@ try {
           };
           worker.port.postMessage(data);
         }),
-      { action, token, runId: 'journal-summary' },
+      { action, token, runId, workerName },
     );
 
   let page = await open();
@@ -92,6 +92,35 @@ try {
     run: { ...recovered, status: 'completed' },
     summaries: [{ runId: 'journal-summary', entryCount: 2 }],
   });
+  const admitted = await Promise.all([
+    call(page, 'storage-admit', undefined, 'candidate-a', 'storage-a'),
+    call(page, 'storage-admit', undefined, 'candidate-b', 'storage-b'),
+  ]);
+  assert.equal(admitted.filter(item => item.created).length, 1);
+  const id = admitted[0].source.runId;
+  assert.equal(admitted[1].source.runId, id);
+  await call(page, 'storage-start', undefined, id, 'storage-a');
+  await context.close();
+
+  page = await open();
+  const callStorage = (action, owner = 'storage-a') => call(page, action, undefined, id, owner);
+  assert.deepEqual((await callStorage('storage-read')).checkpoint, {
+    version: 1,
+    state: { step: 'summarize' },
+  });
+  const takeovers = await Promise.all([
+    callStorage('storage-claim'),
+    callStorage('storage-claim', 'storage-b'),
+  ]);
+  assert.equal(takeovers.filter(Boolean).length, 1);
+  assert.equal(await callStorage('storage-finish-stale'), undefined);
+  assert.equal((await callStorage('storage-cancel')).status, 'cancelled');
+  assert.equal(await callStorage('storage-finish-after-cancel'), undefined);
+  assert.equal((await callStorage('storage-read', 'storage-b')).status, 'cancelled');
+  console.log(
+    'IndexedDB TaskStorage proved atomic admission, takeover, fencing, and cancellation writes.',
+  );
+
   console.log(
     'IndexedDB recovery, competing claims, stale-write fencing, and atomic completion passed.',
   );

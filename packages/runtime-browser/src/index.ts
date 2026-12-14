@@ -18,3 +18,5 @@ export {
   connectSharedWorkerRuntime,
   createSharedWorkerRuntimeRelay,
 } from './transport/shared-worker.js';
+
+export { createIndexedDbTaskStorage } from './storage/indexed-db-tasks.js';

@@ -1,3 +1,6 @@
+import { createIndexedDbTaskStorage } from '@ontahi/runtime-browser';
+import { Effect } from 'effect';
+
 // Storage experiment for 142.4. The worker speaks only to the browser test fixture.
 import { summarizeCheckpoint } from './durable-summary-step.ts';
 const requestResult = request =>
@@ -85,10 +88,88 @@ const execute = async ({ action, runId, token }) => {
   }
 };
 
+const taskStorage = createIndexedDbTaskStorage({ namespace: 'durable-task-storage-proof' });
+const executeStorage = ({ action, runId }) => {
+  const ref = { taskId: 'Journal.summarize', runId };
+  const lease = (token, expiresAt) => ({ name: 'browser', executionLease: { token, expiresAt } });
+  const expired = lease('old', '2000-01-01T00:00:00.000Z');
+  const current = lease('replacement', '2999-01-01T00:00:00.000Z');
+
+  switch (action) {
+    case 'storage-admit':
+      return Effect.runPromise(
+        taskStorage.admit(
+          {
+            ...ref,
+            input: { date: '2026-12-12' },
+            checkpoint: { version: 1, state: { step: 'summarize' } },
+          },
+          { policy: 'skip-if-completed', key: 'once' },
+        ),
+      );
+    case 'storage-start':
+      return Effect.runPromise(
+        taskStorage.updateIfStatus(ref, 'queued', { status: 'running', runtime: expired }),
+      );
+    case 'storage-claim':
+      return Effect.runPromise(
+        taskStorage.updateIfStatus(
+          ref,
+          'running',
+          { runtime: current },
+          {
+            runtime: expired,
+            leaseState: 'available',
+          },
+        ),
+      );
+    case 'storage-finish-stale':
+      return Effect.runPromise(
+        taskStorage.updateIfStatus(
+          ref,
+          'running',
+          { status: 'completed' },
+          {
+            runtime: expired,
+          },
+        ),
+      );
+    case 'storage-cancel':
+      return Effect.runPromise(
+        taskStorage.updateIfStatus(
+          ref,
+          'running',
+          {
+            status: 'cancelled',
+            checkpoint: undefined,
+          },
+          { runtime: current, leaseState: 'live' },
+        ),
+      );
+    case 'storage-finish-after-cancel':
+      return Effect.runPromise(
+        taskStorage.updateIfStatus(
+          ref,
+          'running',
+          { status: 'completed' },
+          {
+            runtime: current,
+          },
+        ),
+      );
+    case 'storage-read':
+      return Effect.runPromise(taskStorage.loadSource(ref));
+    default:
+      throw new Error('Unknown storage test action');
+  }
+};
+
 self.onconnect = ({ ports: [port] }) => {
   port.onmessage = async ({ data }) => {
     try {
-      port.postMessage({ result: await execute(data) });
+      port.postMessage({
+        result: await (data.action.startsWith('storage-') ? executeStorage(data) : execute(data)),
+      });
     } catch (error) {
       port.postMessage({ error: String(error) });
     }

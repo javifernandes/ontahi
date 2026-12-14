@@ -8,7 +8,11 @@ import {
   type RuntimeActivityExecution,
   type RuntimeActivitySnapshot,
 } from '@ontahi/core/runtime/protocol';
-import { createSharedWorkerRuntimeRelay, serveMessagePort } from '@ontahi/runtime-browser';
+import {
+  createIndexedDbTaskStorage,
+  createSharedWorkerRuntimeRelay,
+  serveMessagePort,
+} from '@ontahi/runtime-browser';
 
 import { gratitudeInputs } from '../../entities/gratitude.js';
 import { tagInputs } from '../../entities/tag.js';
@@ -36,10 +40,14 @@ const journalOperationIds = new Set([
   ...Object.keys(tagInputs).map(name => `Tag.${name}`),
 ]);
 const durable = indexedDb
-  ? createDurableSummaryHost(indexedDb, () => {
-      revision += 1;
-      publish();
-    })
+  ? createDurableSummaryHost(
+      indexedDb,
+      createIndexedDbTaskStorage({ namespace: 'ontahi.gratitude-journal.task-storage' }),
+      () => {
+        revision += 1;
+        publish();
+      },
+    )
   : undefined;
 void durable
   ?.recover()
@@ -55,7 +63,7 @@ const inspect = createRuntimeProtocolDispatcher({
             id: run.id,
             operationId: 'JournalSummary.generate',
             status: run.status,
-            input: { date: run.date },
+            input: run.date ? { date: run.date } : null,
             ...(run.status === 'completed'
               ? { response: { ok: true, value: { id: run.id } } }
               : run.status === 'failed'
