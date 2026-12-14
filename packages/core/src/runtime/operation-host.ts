@@ -24,3 +24,16 @@ export { executeTaskCheckpointStep } from './server/tasks/execute-checkpoint-ste
 export type { TaskDefinition, TaskExecutionCheckpoint } from './server/tasks/types.js';
 
 export { captureRuntimeTraceContext, traceRuntimeEffect } from './server/telemetry.js';
+
+export {
+  applyTaskRunSourcePatch,
+  createTaskStorageAdapter,
+} from './server/tasks/storage-adapter.js';
+export { duplicateTaskRunFailure, missingTaskRunFailure } from './server/tasks/failures.js';
+export { normalizeTaskTrigger } from './server/tasks/triggers.js';
+export type {
+  TaskRunCreateInput,
+  TaskRunIdentity,
+  TaskRunSource,
+  TaskStorage,
+} from './server/tasks/types.js';

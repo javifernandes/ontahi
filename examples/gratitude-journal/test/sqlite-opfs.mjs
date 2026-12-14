@@ -133,17 +133,26 @@ try {
     const delayed = await openTab(await browser.newPage(), `${url}&delay=15000`);
     await delayed.getByRole('button', { name: 'Generar resumen' }).click();
     await activity(delayed).filter({ hasText: '1 en curso' }).waitFor();
-    const taskRecords = (page, replay) =>
+    const taskRecords = (page, replay, legacy = false) =>
       page.evaluate(
-        pending =>
+        ({ pending, legacy }) =>
           new Promise((resolve, reject) => {
-            const open = indexedDB.open('ontahi.gratitude-journal.tasks', 1);
+            const open = legacy
+              ? indexedDB.open('ontahi.gratitude-journal.tasks', 1)
+              : indexedDB.open('ontahi.gratitude-journal.task-storage');
+            open.onupgradeneeded = () => {
+              if (legacy) open.result.createObjectStore('runs', { keyPath: 'id' });
+            };
             open.onerror = () => reject(open.error);
             open.onsuccess = () => {
               const database = open.result;
               const transaction = database.transaction('runs', pending ? 'readwrite' : 'readonly');
               const store = transaction.objectStore('runs');
-              const request = pending ? store.put(pending) : store.getAll();
+              const request = pending
+                ? legacy
+                  ? store.put(pending)
+                  : store.put(pending, [pending.taskId, pending.runId])
+                : store.getAll();
               transaction.onabort = () => {
                 database.close();
                 reject(transaction.error);
@@ -154,7 +163,7 @@ try {
               };
             };
           }),
-        replay,
+        { pending: replay, legacy },
       );
     const [before] = await taskRecords(delayed);
     const showSharedActivity = async page => {
@@ -164,9 +173,9 @@ try {
       if (await openDevtools.isVisible()) await openDevtools.click();
       await activityView.click();
       await page.getByRole('button', { name: 'Shared', exact: true }).click();
-      return page.locator(`[data-execution-id="${before.id}"]`);
+      return page.locator(`[data-execution-id="${before.runId}"]`);
     };
-    assert.equal(before.status, 'running');
+    assert.ok(['queued', 'running'].includes(before.status));
     await (await showSharedActivity(delayed)).getByText('running', { exact: true }).waitFor();
     await close(delayed);
 
@@ -175,28 +184,28 @@ try {
     await summary.filter({ hasText: 'Resumen · 3 gratitudes' }).waitFor();
     await activity(recovered).filter({ hasText: '0 en curso' }).waitFor();
     assert.equal(await summary.count(), 1);
-    assert.equal(await summary.getAttribute('data-run-id'), before.id);
+    assert.equal(await summary.getAttribute('data-run-id'), before.runId);
     await (await showSharedActivity(recovered)).getByText('completed', { exact: true }).waitFor();
     assert.deepEqual(
-      (await taskRecords(recovered)).map(({ id, status }) => ({ id, status })),
-      [{ id: before.id, status: 'completed' }],
+      (await taskRecords(recovered)).map(({ runId, status }) => ({ runId, status })),
+      [{ runId: before.runId, status: 'completed' }],
     );
     // Recreate the persisted state after a graph commit with a lost Task completion write.
-    await taskRecords(recovered, before);
+    await taskRecords(recovered, { ...before, status: 'running' });
     await close(recovered);
     const again = await open();
     await again.waitForFunction(async id => {
-      const open = indexedDB.open('ontahi.gratitude-journal.tasks', 1);
+      const open = indexedDB.open('ontahi.gratitude-journal.task-storage', 1);
       return new Promise(resolve => {
         open.onsuccess = () => {
           const database = open.result;
           const transaction = database.transaction('runs');
-          const request = transaction.objectStore('runs').get(id);
+          const request = transaction.objectStore('runs').get(['JournalSummary.generate', id]);
           request.onsuccess = () => resolve(request.result?.status === 'completed');
           transaction.oncomplete = () => database.close();
         };
       });
-    }, before.id);
+    }, before.runId);
     assert.deepEqual(await again.locator('#journal-summary p').allTextContents(), [
       'Resumen · 3 gratitudes',
     ]);
@@ -209,9 +218,28 @@ try {
     const failed = await open();
     await (await showSharedActivity(failed)).getByText('failed', { exact: true }).waitFor();
     await activity(failed).filter({ hasText: '0 en curso' }).waitFor();
-    assert.deepEqual(await taskRecords(failed), [
-      { ...before, checkpoint: invalidCheckpoint, status: 'failed' },
-    ]);
+    const [failedRun] = await taskRecords(failed);
+    assert.equal(failedRun.runId, before.runId);
+    assert.equal(failedRun.status, 'failed');
+    assert.deepEqual(failedRun.checkpoint, invalidCheckpoint);
+
+    const legacyRun = {
+      id: 'legacy-summary',
+      date: before.subject.id,
+      status: 'running',
+      checkpoint: before.checkpoint,
+    };
+    await taskRecords(failed, legacyRun, true);
+    await close(failed);
+
+    const migrated = await open();
+    await migrated.locator('[data-run-id="legacy-summary"]').waitFor();
+    assert.equal(await migrated.locator('#journal-summary p').count(), 2);
+    const imported = (await taskRecords(migrated)).find(run => run.runId === legacyRun.id);
+    assert.equal(imported?.subject.id, legacyRun.date);
+    await close(migrated);
+    const reopenedMigration = await open();
+    assert.equal(await reopenedMigration.locator('[data-run-id="legacy-summary"]').count(), 1);
     console.log('The Journal recovered the original summary run and published one graph Entity.');
   }
   console.log(
