@@ -1,6 +1,10 @@
 # 179 — Browser-local Operation runtime
 
 Status: current
+Advances: ontahi.goal.execution-independence
+
+The Goal link records a retrospective interpretation. The browser and Node comparison
+is a bounded example of preserving Operation behavior across evaluators.
 
 ## Intent
 

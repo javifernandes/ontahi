@@ -1,6 +1,7 @@
 # 142. Distributed Execution Topologies
 
 Status: backlog
+Advances: ontahi.goal.execution-independence
 
 Canonical ID: `ontahi://plans/142h-distributed-execution-topologies`
 
