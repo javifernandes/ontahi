@@ -195,6 +195,8 @@ export type TaskRuntimeRef = {
   submissionProtocol?: 'journal-v1';
   /** Private provider request. Never include it in Task list projections. */
   submissionJournal?: { runId: string; payload: string };
+  /** A publisher may have committed an effect that still needs reconciliation. */
+  publicationPending?: boolean;
   executionLease?: { token: string; expiresAt: string };
 };
 

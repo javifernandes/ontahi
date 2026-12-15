@@ -1,5 +1,8 @@
-import { createIndexedDbTaskStorage } from '@ontahi/runtime-browser';
-import { Effect } from 'effect';
+import {
+  createBrowserCheckpointExecutor,
+  createIndexedDbTaskStorage,
+} from '@ontahi/runtime-browser';
+import { Chunk, Deferred, Effect, Stream } from 'effect';
 
 // Storage experiment for 142.4. The worker speaks only to the browser test fixture.
 import { summarizeCheckpoint } from './durable-summary-step.ts';
@@ -89,7 +92,208 @@ const execute = async ({ action, runId, token }) => {
 };
 
 const taskStorage = createIndexedDbTaskStorage({ namespace: 'durable-task-storage-proof' });
-const executeStorage = ({ action, runId }) => {
+const proveCancellation = async runId => {
+  const started = await Effect.runPromise(Deferred.make());
+  const finished = await Effect.runPromise(Deferred.make());
+  let interrupted = false;
+  let published = false;
+  const task = {
+    id: 'Journal.cancellable',
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => ({ step: 'wait' }),
+      steps: {
+        wait: {
+          run: () =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.zipRight(Effect.never),
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  interrupted = true;
+                }),
+              ),
+            ),
+        },
+      },
+    },
+  };
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage: taskStorage,
+    readInput: () => undefined,
+    publish: async () => {
+      published = true;
+    },
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(finished, undefined));
+    },
+  });
+  const ref = { taskId: task.id, runId };
+  await Effect.runPromise(
+    taskStorage.create({
+      ...ref,
+      checkpoint: { version: 1, state: { step: 'wait' } },
+    }),
+  );
+  executor.resume(runId);
+  await Effect.runPromise(Deferred.await(started));
+  const cancelled = await executor.cancel(runId);
+  await Effect.runPromise(Deferred.await(finished));
+  return {
+    cancelled,
+    interrupted,
+    published,
+    status: (await Effect.runPromise(taskStorage.loadSource(ref))).status,
+  };
+};
+const leaseTaskId = 'Journal.leased';
+const leaseExecutor = (phase, ready, finished, storage = taskStorage) => {
+  const executor = createBrowserCheckpointExecutor({
+    task: {
+      id: leaseTaskId,
+      run: () => Effect.dieMessage('Expected checkpoint execution'),
+      execution: {
+        initial: () => ({ step: 'run' }),
+        steps: {
+          run: {
+            run: ({ context }) =>
+              context
+                .progress({ phase })
+                .pipe(
+                  Effect.zipRight(Deferred.succeed(ready, undefined)),
+                  Effect.zipRight(
+                    phase === 'original'
+                      ? Effect.never
+                      : Effect.succeed({ kind: 'complete', result: phase }),
+                  ),
+                ),
+          },
+        },
+      },
+    },
+    storage,
+    leaseMs: 500,
+    readInput: () => undefined,
+    publish: async () => {},
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(finished, undefined));
+    },
+  });
+  return executor;
+};
+let contender;
+const executeLease = async ({ action, runId, token: phase }) => {
+  const ref = { taskId: leaseTaskId, runId };
+  if (action === 'storage-lease-probe') {
+    const waiting = await Effect.runPromise(Deferred.make());
+    const ready = await Effect.runPromise(Deferred.make());
+    const finished = await Effect.runPromise(Deferred.make());
+    contender = leaseExecutor('blocked', ready, finished, {
+      ...taskStorage,
+      loadSource: ref =>
+        taskStorage
+          .loadSource(ref)
+          .pipe(
+            Effect.tap(run =>
+              Date.parse(run.runtime?.executionLease?.expiresAt ?? '') > Date.now()
+                ? Deferred.succeed(waiting, undefined)
+                : Effect.void,
+            ),
+          ),
+    });
+    contender.resume(runId);
+    await Effect.runPromise(Deferred.await(waiting).pipe(Effect.timeout('3 seconds')));
+    return contender.isActive(runId);
+  }
+  if (action === 'storage-lease-probe-pending') return contender?.isActive(runId) ?? false;
+  if (action === 'storage-lease-read') return Effect.runPromise(taskStorage.loadSource(ref));
+  if (action === 'storage-lease-observe') {
+    const snapshots = await Effect.runPromise(
+      leaseExecutor()
+        .observe(runId)
+        .pipe(
+          Stream.takeUntil(snapshot => snapshot.status === 'completed'),
+          Stream.runCollect,
+          Effect.timeout('6 seconds'),
+        ),
+    );
+    return Chunk.toReadonlyArray(snapshots).map(snapshot => [
+      snapshot.status,
+      snapshot.progress?.phase ?? null,
+    ]);
+  }
+  if (phase === 'original') {
+    await Effect.runPromise(
+      taskStorage.create({
+        ...ref,
+        checkpoint: { version: 1, state: { step: 'run' } },
+      }),
+    );
+  }
+  const ready = await Effect.runPromise(Deferred.make());
+  const finished = await Effect.runPromise(Deferred.make());
+  leaseExecutor(phase, ready, finished).resume(runId);
+  await Effect.runPromise(
+    Deferred.await(phase === 'original' ? ready : finished).pipe(Effect.timeout('6 seconds')),
+  );
+  return Effect.runPromise(taskStorage.loadSource(ref));
+};
+const proveLegacyUpgrade = async () => {
+  const namespace = 'durable-task-storage-v1';
+  const request = indexedDB.open(namespace, 1);
+  request.onupgradeneeded = () => {
+    const database = request.result;
+    const runs = database.createObjectStore('runs');
+    database.createObjectStore('admissions');
+    const source = {
+      taskId: 'Legacy.task',
+      input: null,
+      trigger: { cause: 'manual' },
+      status: 'waiting',
+      updatedAt: new Date().toISOString(),
+    };
+    runs.add(
+      {
+        ...source,
+        runId: 'invalid',
+        checkpoint: {
+          version: 1,
+          state: { step: 'wait' },
+          timer: { dueAtMs: 8640000000000001 },
+        },
+      },
+      [source.taskId, 'invalid'],
+    );
+    runs.add({ ...source, runId: 'valid', status: 'queued' }, [source.taskId, 'valid']);
+  };
+  (await requestResult(request)).close();
+  const upgraded = createIndexedDbTaskStorage({ namespace });
+  const good = { taskId: 'Legacy.task', runId: 'valid' };
+  const bad = { ...good, runId: 'invalid' };
+  const [baseline, preserved, failedWrite, valid] = await Promise.all([
+    Effect.runPromise(Stream.runHead(upgraded.observeSnapshots(good))),
+    Effect.runPromise(upgraded.loadSource(bad)),
+    Effect.runPromise(
+      Effect.exit(
+        upgraded.update(good, {
+          status: 'waiting',
+          checkpoint: { version: 1, state: { step: 'wait' }, timer: { dueAtMs: 8640000000000001 } },
+        }),
+      ),
+    ),
+    Effect.runPromise(upgraded.loadSource(good)),
+  ]);
+  return {
+    baseline: baseline.value?.status,
+    preserved: preserved.checkpoint.timer.dueAtMs,
+    failedWrite: failedWrite._tag,
+    valid: valid.status,
+    after: (await Effect.runPromise(upgraded.loadSource(good))).status,
+  };
+};
+const executeStorage = ({ action, runId, token }) => {
+  if (action === 'storage-legacy-upgrade') return proveLegacyUpgrade();
+  if (action.startsWith('storage-lease-')) return executeLease({ action, runId, token });
   const ref = { taskId: 'Journal.summarize', runId };
   const lease = (token, expiresAt) => ({ name: 'browser', executionLease: { token, expiresAt } });
   const expired = lease('old', '2000-01-01T00:00:00.000Z');
@@ -157,6 +361,8 @@ const executeStorage = ({ action, runId }) => {
           },
         ),
       );
+    case 'storage-executor-cancel':
+      return proveCancellation(runId);
     case 'storage-read':
       return Effect.runPromise(taskStorage.loadSource(ref));
     default:

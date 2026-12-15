@@ -20,3 +20,4 @@ export {
 } from './transport/shared-worker.js';
 
 export { createIndexedDbTaskStorage } from './storage/indexed-db-tasks.js';
+export { createBrowserCheckpointExecutor } from './tasks/checkpoint-executor.js';

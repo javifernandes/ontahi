@@ -37,3 +37,5 @@ export type {
   TaskRunSource,
   TaskStorage,
 } from './server/tasks/types.js';
+export { projectTaskSnapshot } from './server/tasks/memory-store.js';
+export type { TaskFailure, TaskSnapshot } from './server/tasks/types.js';

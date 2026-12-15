@@ -111,6 +111,7 @@ export const createInMemoryTaskStorage = (): TaskStorage => {
             expected.runtime?.submissionJournal?.runId ||
           current.runtime?.submissionJournal?.payload !==
             expected.runtime?.submissionJournal?.payload ||
+          current.runtime?.publicationPending !== expected.runtime?.publicationPending ||
           current.runtime?.executionLease?.token !== expected.runtime?.executionLease?.token ||
           current.runtime?.executionLease?.expiresAt !==
             expected.runtime?.executionLease?.expiresAt)

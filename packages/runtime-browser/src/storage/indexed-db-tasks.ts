@@ -5,16 +5,25 @@ import {
   duplicateTaskRunFailure,
   missingTaskRunFailure,
   normalizeTaskTrigger,
+  projectTaskSnapshot,
+  type TaskFailure,
+  type TaskSnapshot,
   type TaskRunCreateInput,
   type TaskRunIdentity,
   type TaskRunSource,
   type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 
+import { Chunk, Effect, Option, Stream } from 'effect';
+
 import { result, settled } from './indexed-db-requests.js';
 
 const runs = 'runs';
 const admissions = 'admissions';
+const observations = 'observations';
+type Observation = { sequence: number; snapshot: TaskSnapshot };
+const observationRange = (ref: TaskRunIdentity, after = 0) =>
+  IDBKeyRange.bound([...keyOf(ref), after], [...keyOf(ref), Number.MAX_SAFE_INTEGER], true);
 const keyOf = ({ taskId, runId }: TaskRunIdentity) => [taskId, runId];
 const now = () => new Date().toISOString();
 
@@ -33,10 +42,28 @@ export const createIndexedDbTaskStorage = ({
     work: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> => {
     if (!indexedDB) throw new Error('IndexedDB is unavailable');
-    const request = indexedDB.open(namespace, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(runs);
-      request.result.createObjectStore(admissions);
+    const request = indexedDB.open(namespace, 2);
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const journal = request.result.createObjectStore(observations);
+      if (oldVersion === 0) {
+        request.result.createObjectStore(runs);
+        request.result.createObjectStore(admissions);
+      } else {
+        // Seed an observation baseline for runs created before the journal existed.
+        const cursor = request.transaction!.objectStore(runs).openCursor();
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          let snapshot: TaskSnapshot | undefined;
+          try {
+            snapshot = projectTaskSnapshot(row.value as TaskRunSource);
+          } catch {
+            // Legacy storage could commit rows which fail public snapshot projection.
+          }
+          if (snapshot) journal.add({ sequence: 1, snapshot }, [...keyOf(snapshot), 1]);
+          row.continue();
+        };
+      }
     };
     const database = await result(request);
     try {
@@ -64,6 +91,17 @@ export const createIndexedDbTaskStorage = ({
     if (!source) throw missingTaskRunFailure(ref);
     return source;
   };
+  const record = async (transaction: IDBTransaction, source: TaskRunSource) => {
+    const journal = transaction.objectStore(observations);
+    const previous = await result(journal.openKeyCursor(observationRange(source), 'prev'));
+    const sequence = previous ? Number((previous.primaryKey as IDBValidKey[])[2]) + 1 : 1;
+    await result(
+      journal.add({ sequence, snapshot: projectTaskSnapshot(source) }, [
+        ...keyOf(source),
+        sequence,
+      ]),
+    );
+  };
   const insert = async (
     store: IDBObjectStore,
     input: TaskRunCreateInput,
@@ -80,17 +118,25 @@ export const createIndexedDbTaskStorage = ({
       updatedAt: createdAt,
     };
     await result(store.add(source, key));
+    await record(store.transaction, source);
     return source;
   };
   const write = <T>(work: (store: IDBObjectStore) => Promise<T>) =>
-    transact([runs], 'readwrite', tx => work(tx.objectStore(runs)));
+    transact([runs, observations], 'readwrite', tx => work(tx.objectStore(runs)));
   const persist = async (
     store: IDBObjectStore,
     source: TaskRunSource,
     patch: Partial<TaskRunSource>,
   ) => {
-    const next = applyTaskRunSourcePatch(source, patch, patch.updatedAt ?? now());
+    const publicChange = Object.keys(patch).some(field => field !== 'runtime');
+    const next = applyTaskRunSourcePatch(
+      source,
+      patch,
+      publicChange ? (patch.updatedAt ?? now()) : source.updatedAt,
+    );
     await result(store.put(next, keyOf(source)));
+    // Lease renewal is internal bookkeeping, so it does not add public snapshots.
+    if (publicChange) await record(store.transaction, next);
     return next;
   };
   const update = (
@@ -111,10 +157,10 @@ export const createIndexedDbTaskStorage = ({
         .slice(0, Math.max(0, limit)),
     );
 
-  return createTaskStorageAdapter({
+  const storage = createTaskStorageAdapter({
     create: input => write(store => insert(store, input)),
     admit: (input, admission) =>
-      transact([runs, admissions], 'readwrite', async tx => {
+      transact([runs, admissions, observations], 'readwrite', async tx => {
         const records = tx.objectStore(runs);
         const index = tx.objectStore(admissions);
         const key = [input.taskId, admission.policy, admission.key];
@@ -189,4 +235,31 @@ export const createIndexedDbTaskStorage = ({
         limit,
       ),
   });
+  return {
+    ...storage,
+    observeSnapshots: ref =>
+      Stream.paginateChunkEffect(0, after =>
+        Effect.tryPromise({
+          try: () =>
+            transact([runs, observations], 'readonly', async tx => {
+              await load(tx.objectStore(runs), ref);
+              return result<Observation[]>(
+                tx.objectStore(observations).getAll(observationRange(ref, after), 100),
+              );
+            }),
+          catch: (cause): TaskFailure =>
+            typeof cause === 'object' && cause !== null && 'reason' in cause
+              ? (cause as TaskFailure)
+              : { reason: 'task_run_store_failed', message: 'Failed to read Task observations.' },
+        }).pipe(
+          Effect.flatMap(batch => {
+            const snapshots = Chunk.fromIterable(batch.map(entry => entry.snapshot));
+            const next = Option.some(batch.at(-1)?.sequence ?? after);
+            return batch.length
+              ? Effect.succeed([snapshots, next] as const)
+              : Effect.as(Effect.sleep(50), [snapshots, next] as const);
+          }),
+        ),
+      ),
+  };
 };
