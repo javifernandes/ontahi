@@ -204,3 +204,59 @@ it('cancels pending placement authorization before calling the receiver', async 
   expect(receiver).not.toHaveBeenCalled();
   await runtime.close();
 });
+
+it.each([
+  { ok: true, outcome: 'completed', source: 'default', observedRuntimeId: 'local-worker' },
+  { ok: false, outcome: 'operation-failed', source: 'explicit', observedRuntimeId: undefined },
+  { ok: undefined, outcome: 'response-received', source: 'default', observedRuntimeId: undefined },
+])(
+  'projects the $outcome route and retains mutation evidence',
+  async ({ ok, outcome, source, observedRuntimeId }) => {
+    const operationId = 'Submission.evaluate';
+    const committedMutations = { precision: 'intensional', mutations: [] } as const;
+    const runtime = await topology({
+      targets: {
+        worker: externalTarget({
+          ...(source === 'explicit' ? {} : { descriptor: { kind: 'in-process' } }),
+          request: async request =>
+            createRuntimeProtocolResponse(
+              request,
+              ok === undefined ? { kind: 'queued' } : { result: { ok } },
+              {
+                committedMutations,
+                ...(ok === false ? {} : { mutationCommitId: 'commit-1' }),
+                ...(observedRuntimeId ? { placement: { observedRuntimeId } } : {}),
+              },
+            ),
+        }),
+      },
+      placements: source === 'explicit' ? { [operationId]: 'worker' } : {},
+      defaultTarget: 'worker',
+    }).start({ authorizePlacement: async () => true });
+    const response = await runtime.transport.request(
+      createRuntimeProtocolRequest({
+        id: 'route-evidence',
+        family: 'operation',
+        body: { version: 1, kind: 'invoke', operationId, input: {} },
+        accepts: [
+          RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+          RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+        ],
+      }),
+      { signal: new AbortController().signal },
+    );
+    expect(response).toHaveProperty('metadata.committedMutations', committedMutations);
+    expect(response).toHaveProperty('metadata.placement.decisions', [
+      {
+        requestId: 'route-evidence',
+        operationId,
+        source,
+        targetId: 'worker',
+        ...(source === 'explicit' ? {} : { transport: 'in-process' }),
+        ...(observedRuntimeId ? { observedRuntimeId } : {}),
+        outcome,
+      },
+    ]);
+    await runtime.close();
+  },
+);

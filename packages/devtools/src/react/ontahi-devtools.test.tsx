@@ -71,6 +71,13 @@ describe('OntahiDevtools', () => {
                 transport: 'message-port',
                 outcome: 'operation-failed',
               },
+              {
+                requestId: 'queue',
+                operationId: 'Submission.enqueue',
+                source: 'default',
+                targetId: 'queue',
+                outcome: 'response-received',
+              },
             ],
           },
         },
@@ -101,7 +108,8 @@ describe('OntahiDevtools', () => {
     expect(placement.getByText('Runtime main-1')).toBeTruthy();
     expect(placement.getByText('Submission.evaluate')).toBeTruthy();
     expect(placement.getByText('Explicit → compute')).toBeTruthy();
-    expect(placement.getByText('Runtime unobserved')).toBeTruthy();
+    expect(placement.getAllByText('Runtime unobserved')).toHaveLength(2);
+    expect(placement.getByText('Response received')).toBeTruthy();
     expect(screen.queryByText('private payload')).toBeNull();
     view.unmount();
   });
