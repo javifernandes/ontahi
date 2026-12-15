@@ -25,9 +25,29 @@ migratedFrom: bookops://atlas/model/command
 sourceCommit: 67713696
 ---
 
-A [[ontahi.model.command|Command]] is a storage-neutral program that changes Entity state. It names
-an insert, upsert, update, or delete; the semantic target and payload; cardinality; and any returned
-shape.
+## Definition
+
+A Command describes a change to [[ontahi.model.entity|Entity]] state independently of
+the storage provider. It carries the target and the requested change. An Entity
+Command may describe an insert, upsert, update or delete, with any required
+cardinality and returned shape. A Relationship Command changes association facts
+defined by a [[ontahi.model.relation|Relation]].
+
+```mermaid
+flowchart LR
+  Selection["Selection"] -->|targets a set for| Command["Command"]
+  Ref["Ref"] -->|targets an exact instance for| Command
+  Command -->|changes state of| Entity["Entity"]
+  Operation["Domain Operation"] -->|can coordinate| Command
+  Work["Unit of Work"] -->|provides the execution scope for| Command
+  Command -->|when applied can produce| Outcome["Applied Mutation Outcome"]
+```
+
+Explore [[ontahi.model.selection|Selection]], [[ontahi.model.ref|Ref]],
+[[ontahi.model.domain-operation|Domain Operation]], [[ontahi.model.unit-of-work|Unit of Work]],
+and [[ontahi.model.applied-mutation-outcome|Applied Mutation Outcome]].
+
+## Targets and construction
 
 Selections expose the common fluent form directly:
 
@@ -41,9 +61,24 @@ cardinality, so the Command need not reconstruct those facts through `commands.w
 repeat `updateOne` in ordinary cases. The lower-level builder remains available for multi-step
 operation implementations.
 
-A Command is not automatically a [[ontahi.model.domain-operation|Domain Operation]]. Operations
-add named intention, contracts, policy, invariants, coordination, effects, or lifecycle. A plain
-data change remains a Command even when runtime topology eventually transports it to a server.
+## Domain behavior and execution scope
+
+A [[ontahi.model.domain-operation|Domain Operation]] names domain behavior and may
+coordinate several Commands, enforce invariants, or manage effects and lifecycle.
+Command construction is pure. An explicit `.run()` executes a bound Command.
+In server operation code, the active [[ontahi.model.unit-of-work|Unit of Work]]
+can supply the transaction-scoped runtime, when the operation establishes that
+boundary and the provider supports it.
+
+## Applied changes
+
+The Command describes the requested change. An
+[[ontahi.model.applied-mutation-outcome|Applied Mutation Outcome]] records what the
+runtime applied on supported paths, including exact Entity or Relationship deltas.
+Inside a transaction, application is local to that transaction until commit.
+Registered Reactions for those changes run after the transaction commits.
+
+## Exact remote writes and authority
 
 The first generic remote write uses the narrower portable Entity Mutation Command rather than
 transporting arbitrary Selection Commands. It expresses create or an exact Ref-targeted
@@ -59,6 +94,8 @@ Direct Supabase execution lowers this same focused command
 through one PostgREST mutation, declared Entity/Ref mappings, and exact returning cardinality under
 the project's grants and RLS; this does not imply multi-command rollback.
 
+## Conditional writes
+
 Exact Ref-targeted update/delete may carry an `if` equality condition over stored Entity Fields.
 The runtime combines identity and condition with the mutation atomically: one PostgreSQL statement,
 one filtered Supabase request, or one in-memory mutation boundary. A zero-row result becomes the
@@ -66,6 +103,8 @@ single authority-safe `entity_mutation_condition_not_met` rejection; it does not
 target as missing, changed, replaced, or policy-hidden. Remote policy allowlists condition Fields
 separately from writable and returned Fields. Conditional Commands use a fail-closed protocol
 version so an older receiver cannot discard the condition and execute an unconditional mutation.
+
+## Reflected authoring
 
 An Entity Mutation Command policy also reflects one neutral authoring affordance per allowed
 create, update, or delete action. It combines the exact target and optional Selection permissions

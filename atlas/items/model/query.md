@@ -19,9 +19,30 @@ migratedFrom: bookops://atlas/model/query
 sourceCommit: 67713696
 ---
 
-A [[ontahi.model.query|Query]] is a storage-neutral read program over an Entity set. A
-[[ontahi.model.selection|Selection]] supplies membership; the Query adds projection, relation
-includes, ordering, limits, cardinality, aggregation, or another read mode.
+## Definition
+
+A Query describes a read over a [[ontahi.model.entity|population of Entities]].
+A [[ontahi.model.selection|Selection]] supplies membership. The Query specifies
+which data to return and can ask for a projection, count, ordering or limit.
+Its program uses model concepts that a bound runtime can interpret across storage providers.
+
+```mermaid
+flowchart LR
+  Entity["Entity"] -->|defines the population| Selection["Selection"]
+  Selection -->|supplies membership to| Query["Query"]
+  View["View"] -->|adds a materialization shape to| Query
+  Query -->|requests a read through| Routing["Data Graph execution routing"]
+```
+
+Explore [[ontahi.model.selection|Selection]], [[ontahi.model.view|View]], and
+[[ontahi.data-graph-execution-routing|Data Graph Execution Routing]].
+
+## Membership and read shape
+
+A Selection describes which instances qualify. Read shaping controls the
+materialized result. For example, ordering or taking the first row leaves an
+exact-one membership requirement in force. A [[ontahi.model.view|View]] gives
+a reusable name to a nested materialization shape containing Fields and Relations.
 
 ```ts
 const openItems = TodoItem.selection(item => item.completed.eq(false));
@@ -32,21 +53,30 @@ await openItems
   .run();
 ```
 
-The bound runtime interprets the Query through in-memory, PostgreSQL, Supabase, or another adapter.
-The program does not contain SQL or provider calls. Transporting the same Query through a remote
-Data Graph executor is an active direction; the stable concept does not require wrapping an
-ordinary read in a Domain Operation.
+## Execution and placement
 
-A bound Query may also be observed when its runtime supplies that capability. `stream()` retains
-its existing meaning of yielding the rows from one execution; `observe()` yields repeated complete
-Query results as committed changes alter the current value. In-memory notifications, database
-triggers or change capture, provider-native subscriptions, workflow streams, and explicit polling
-adapters may all drive the same observation without entering the Query program.
+Executing a bound Query asks its runtime to interpret the read. Depending on the
+application's placement, that may use a local adapter or send a Graph Read to a
+remote runtime. The same membership and read shape describe both paths. The
+receiving runtime enforces the policy that applies to the read.
+
+## Running, streaming and observing
+
+| Method      | Result                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `run()`     | The result of one execution.                                                                  |
+| `stream()`  | Rows from one execution.                                                                      |
+| `observe()` | Repeated complete results as the current value changes, where supported by the bound runtime. |
+
+In-memory notifications, database triggers or change capture, provider-native subscriptions,
+workflow streams, and polling adapters can drive observation without entering the Query program.
 
 Query observation describes current state and may coalesce changes before reevaluation. It is not
 an Event declaration, provider changefeed, audit log, or promise that every intermediate mutation
 will be delivered. Remote transports project the observation capability while preserving Query
 identity, authority, cancellation, and source guarantees.
+
+## Remote observation and client cache
 
 The Runtime Protocol WebSocket projection transports the same Graph Read program in `run` mode and
 pushes sequenced complete arrays. On the browser side, a Runtime Graph client reconciles each array

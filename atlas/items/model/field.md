@@ -46,17 +46,19 @@ identifying the instance.
 
 ## Declared forms
 
-| Form            | What the Field expresses                              | How it is obtained                                                                                |
-| --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Stored Field    | A value carried by the Entity                         | The storage adapter reads its configured representation.                                          |
-| Reference Field | A portable Ref to another Entity                      | The Entity carries the Ref. A Query may follow the named Relation to materialize the target.      |
-| Derived Field   | A value defined by an expression and its dependencies | The runtime evaluates it on read. It is read-only and has no physical storage mapping of its own. |
+| Form                                          | What the Field expresses                              | How it is obtained                                                                                |
+| --------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Stored Field                                  | A value carried by the Entity                         | The storage adapter reads its configured representation.                                          |
+| Reference Field                               | A portable Ref to another Entity                      | The Entity carries the Ref. A Query may follow the named Relation to materialize the target.      |
+| [[ontahi.model.derived-field\|Derived Field]] | A value defined by an expression and its dependencies | The runtime evaluates it on read. It is read-only and has no physical storage mapping of its own. |
 
 Reference is a semantic role. A stored Reference Field can also supply a named
 [[ontahi.model.relation|Relation]], as in `list: field.ref(TodoList)`. The Ref identifies
 the target. Materializing the target is a graph read.
 
-A derived Field can participate in Entity records, Views, Queries, schemas and reflection.
+## Derived Fields
+
+A [[ontahi.model.derived-field|Derived Field]] can participate in Entity records, Views, Queries, schemas and reflection.
 Its declared dependencies inform evaluation, and graph-read policy must allow both the
 projected value and the Field or Relation-aggregate evidence it requires.
 
