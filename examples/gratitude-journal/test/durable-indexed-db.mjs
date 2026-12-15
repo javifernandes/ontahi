@@ -132,24 +132,29 @@ try {
   );
   console.log('The browser executor interrupted its active checkpoint and persisted cancellation.');
 
+  assert.deepEqual(await call(page, 'storage-legacy-upgrade'), {
+    baseline: 'queued',
+    preserved: 8640000000000001,
+    failedWrite: 'Failure',
+    valid: 'queued',
+    after: 'queued',
+  });
+
   const leased = 'lease-recovery';
   const firstOwner = await call(page, 'storage-lease-run', 'original', leased, 'lease-original');
   assert.equal(firstOwner.progress.phase, 'original');
   // The contender waits across the original expiry while the owner renews its token.
-  const blocked = call(
-    page,
-    'storage-lease-run',
-    'blocked',
-    leased,
-    'contender-before-close',
-  ).catch(() => undefined);
-  await new Promise(resolve => setTimeout(resolve, 700));
+  const probe = action => call(page, action, undefined, leased, 'contender-before-close');
+  assert.equal(await probe('storage-lease-probe'), true);
+  const originalExpiry = Date.parse(firstOwner.runtime.executionLease.expiresAt);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, originalExpiry - Date.now()) + 50));
+  assert.equal(await probe('storage-lease-probe-pending'), true);
   const renewed = await call(page, 'storage-lease-read', undefined, leased, 'observer');
   assert.equal(renewed.status, 'running');
+  assert.equal(renewed.updatedAt, firstOwner.updatedAt);
   assert.equal(renewed.runtime.executionLease.token, firstOwner.runtime.executionLease.token);
   assert.ok(renewed.runtime.executionLease.expiresAt > firstOwner.runtime.executionLease.expiresAt);
   await context.close();
-  await blocked;
 
   page = await open();
   const observation = call(page, 'storage-lease-observe', undefined, leased, 'observer');

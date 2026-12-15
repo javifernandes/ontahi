@@ -217,12 +217,15 @@ The Journal's production browser proof still covers restart, Activity and replay
 
 The browser executor acquires a renewable IndexedDB lease before running a checkpoint.
 Conditional writes verify the live token. A replacement can take over after expiry, and an
-old attempt cannot publish a new checkpoint or final Task state. Publication itself must remain
-idempotent by run identity when its outcome is ambiguous.
+old attempt cannot publish a new checkpoint or final Task state. Before publication, the live owner writes a publication marker into its runtime reference.
+Replacement owners keep the marker and decline cancellation of a possibly committed effect.
+Publication remains idempotent by run identity for ambiguous outcomes. A transient renewal
+failure schedules one reacquisition of the same run.
 
 IndexedDB records public Task snapshots in the same transaction as each change. Reconnecting
 observers replay those snapshots by per-run sequence and then tail new records. Internal lease
-renewals do not add public snapshots. Existing databases get one baseline snapshot per run.
+renewals do not add public snapshots. Existing databases get a baseline for each projectable run. A legacy row that fails projection
+stays available for recovery without blocking the rest of the database.
 
 The real Chromium proof holds a lease through renewal, closes the original browser, and races
 two replacement SharedWorkers against the same persisted run. An observer reads the ordered
@@ -233,3 +236,7 @@ The Journal Activity view continues to show the current runtime projection.
 
 Continue with 142.4.2 for durable waits. Bound observation retention before using the journal
 for indefinitely running workloads.
+
+Once a browser database upgrades to v2, the previous host build that explicitly opens v1
+will reject that database. Recover in place by rolling forward to a v2-compatible build.
+Keep the database and its checkpoints during rollback or recovery.

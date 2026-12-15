@@ -12,6 +12,7 @@ import { Effect } from 'effect';
 type Attempt = {
   controller: AbortController;
   publishing: boolean;
+  retry?: boolean;
   runtime?: TaskRunSource['runtime'];
 };
 
@@ -43,13 +44,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
   const updateIfStatus = storage.updateIfStatus?.bind(storage);
   if (!updateIfStatus)
     throw new Error('Browser checkpoint execution requires conditional Task writes.');
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 30)
-    throw new RangeError('Browser Task lease must be at least 30 milliseconds.');
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 30 || leaseMs > 2_147_483_647)
+    throw new RangeError('Browser Task lease must be between 30 and 2147483647 milliseconds.');
 
   const observeSnapshots = storage.observeSnapshots?.bind(storage);
   const active = new Map<string, Attempt>();
   const stopped = new Set<string>();
-  const cancelling = new Set<string>();
+  const cancelling = new Map<string, Promise<boolean>>();
   const runEffect = Effect.runPromise;
 
   const acquire = async (
@@ -68,6 +69,7 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
       }
       const runtime = {
         name: 'browser-checkpoint',
+        ...(run.runtime?.publicationPending ? { publicationPending: true } : {}),
         executionLease: { token, expiresAt: new Date(Date.now() + leaseMs).toISOString() },
       };
       if (
@@ -84,13 +86,21 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
         )
       ) {
         attempt.runtime = runtime;
-        return runEffect(storage.loadSource(ref));
+        const claimed = await runEffect(storage.loadSource(ref));
+        if (
+          claimed.status === 'running' &&
+          claimed.checkpoint &&
+          claimed.runtime?.executionLease?.token === token &&
+          expiresAt(claimed.runtime) > Date.now()
+        )
+          return claimed;
+        attempt.runtime = undefined;
       }
     }
     return undefined;
   };
 
-  const resume = (runId: string, delay = 0) => {
+  const resume = (runId: string, delay = 0, retries = 1) => {
     if (active.has(runId) || cancelling.has(runId)) return;
     const ref = { taskId: task.id, runId };
     const attempt: Attempt = { controller: new AbortController(), publishing: false };
@@ -114,15 +124,19 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
             leaseState: 'live',
           }),
         );
-        if (!snapshot) attempt.controller.abort();
+        if (!snapshot) {
+          attempt.retry = true;
+          attempt.controller.abort();
+        }
         return snapshot;
       });
-    const renew = () =>
+    const renew = (publication = false) =>
       serialize(async () => {
         const lease = attempt.runtime?.executionLease;
         if (!lease || signal.aborted) return false;
         const runtime = {
           ...attempt.runtime!,
+          ...(publication ? { publicationPending: true } : {}),
           executionLease: { ...lease, expiresAt: new Date(Date.now() + leaseMs).toISOString() },
         };
         const renewed = await runEffect(
@@ -137,8 +151,12 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           ),
         );
         if (renewed) attempt.runtime = runtime;
-        else attempt.controller.abort();
-        return Boolean(renewed);
+        if (!renewed || expiresAt(runtime) <= Date.now()) {
+          attempt.retry = true;
+          attempt.controller.abort();
+          return false;
+        }
+        return true;
       });
 
     const work = async (run: TaskRunSource) => {
@@ -146,6 +164,7 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
       const heartbeat = setInterval(
         () => {
           void renew().catch(error => {
+            attempt.retry = true;
             attempt.controller.abort();
             onError?.(error);
           });
@@ -158,6 +177,10 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           let checkpoint = persisted;
           if (delay) yield* Effect.sleep(delay);
           while (true) {
+            if (signal.aborted || expiresAt(attempt.runtime) <= Date.now()) {
+              attempt.retry = true;
+              return yield* Effect.interrupt;
+            }
             const { transition } = yield* executeTaskCheckpointStep({
               task,
               input,
@@ -193,8 +216,15 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           }),
           { signal },
         );
-        if (signal.aborted || !(await renew()) || signal.aborted) return;
+        while (cancelling.has(runId)) await cancelling.get(runId)?.catch(() => false);
+        if (signal.aborted) return;
         attempt.publishing = true;
+        if (!(await renew(true)) || signal.aborted) return;
+        if (expiresAt(attempt.runtime) <= Date.now()) {
+          attempt.retry = true;
+          attempt.controller.abort();
+          return;
+        }
         await publish(run, result);
         await writeOwned({
           status: 'completed',
@@ -234,12 +264,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
       .finally(() => {
         active.delete(runId);
         onChange?.();
+        if (attempt.retry && retries > 0) setTimeout(() => resume(runId, 0, retries - 1), 50);
       });
     onChange?.();
   };
 
   return {
-    resume,
+    resume: (runId: string, delay?: number) => resume(runId, delay),
     observe: observeSnapshots
       ? (runId: string) => observeSnapshots({ taskId: task.id, runId })
       : undefined,
@@ -248,14 +279,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
     get running() {
       return active.size;
     },
-    cancel: async (runId: string): Promise<boolean> => {
-      if (cancelling.has(runId)) return false;
-      cancelling.add(runId);
+    cancel: (runId: string): Promise<boolean> => {
+      if (cancelling.has(runId) || active.get(runId)?.publishing) return Promise.resolve(false);
       const ref = { taskId: task.id, runId };
-      try {
+      const decide = async () => {
         for (;;) {
           const run = await runEffect(storage.loadSource(ref));
-          if (!canResume(run)) return false;
+          if (!canResume(run) || run.runtime?.publicationPending) return false;
           const attempt = active.get(runId);
           if (attempt?.publishing) return false;
           if (
@@ -264,7 +294,6 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
               run.runtime?.executionLease?.token !== attempt.runtime.executionLease?.token)
           )
             return false;
-          attempt?.controller.abort();
           if (
             await runEffect(
               updateIfStatus(
@@ -279,13 +308,15 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
               ),
             )
           ) {
+            attempt?.controller.abort();
             onChange?.();
             return true;
           }
         }
-      } finally {
-        cancelling.delete(runId);
-      }
+      };
+      const decision = decide().finally(() => cancelling.delete(runId));
+      cancelling.set(runId, decision);
+      return decision;
     },
   };
 };

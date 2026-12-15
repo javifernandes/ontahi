@@ -54,8 +54,13 @@ export const createIndexedDbTaskStorage = ({
         cursor.onsuccess = () => {
           const row = cursor.result;
           if (!row) return;
-          const snapshot = projectTaskSnapshot(row.value as TaskRunSource);
-          journal.add({ sequence: 1, snapshot }, [...keyOf(snapshot), 1]);
+          let snapshot: TaskSnapshot | undefined;
+          try {
+            snapshot = projectTaskSnapshot(row.value as TaskRunSource);
+          } catch {
+            // Legacy storage could commit rows which fail public snapshot projection.
+          }
+          if (snapshot) journal.add({ sequence: 1, snapshot }, [...keyOf(snapshot), 1]);
           row.continue();
         };
       }
@@ -123,11 +128,15 @@ export const createIndexedDbTaskStorage = ({
     source: TaskRunSource,
     patch: Partial<TaskRunSource>,
   ) => {
-    const next = applyTaskRunSourcePatch(source, patch, patch.updatedAt ?? now());
+    const publicChange = Object.keys(patch).some(field => field !== 'runtime');
+    const next = applyTaskRunSourcePatch(
+      source,
+      patch,
+      publicChange ? (patch.updatedAt ?? now()) : source.updatedAt,
+    );
     await result(store.put(next, keyOf(source)));
     // Lease renewal is internal bookkeeping, so it does not add public snapshots.
-    if (Object.keys(patch).some(field => field !== 'runtime'))
-      await record(store.transaction, next);
+    if (publicChange) await record(store.transaction, next);
     return next;
   };
   const update = (
