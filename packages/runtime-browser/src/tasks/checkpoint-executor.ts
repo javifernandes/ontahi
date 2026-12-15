@@ -13,7 +13,7 @@ import {
   type TaskRunSource,
   type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
-import { Effect } from 'effect';
+import { Effect, Schedule } from 'effect';
 
 type Attempt = {
   controller: AbortController;
@@ -25,10 +25,18 @@ type Attempt = {
 const canResume = (run: TaskRunSource) =>
   run.status === 'queued' ||
   run.status === 'running' ||
-  (run.status === 'failed' && !run.error) ||
+  (run.status === 'failed' && !run.completedAt) ||
   (run.status === 'waiting' &&
     (run.checkpoint?.timer !== undefined || run.checkpoint?.eventWait !== undefined) &&
     !run.checkpoint.interaction);
+
+const terminalPublicationFailures = new Set([
+  'task_effect_outcome_ambiguous',
+  'task_effect_retry_exhausted',
+  'task_effect_retry_window_exhausted',
+  'task_effect_checkpoint_invalid',
+  'task_execution_access_denied',
+]);
 
 const expiresAt = (runtime: TaskRunSource['runtime']) =>
   Date.parse(runtime?.executionLease?.expiresAt ?? '') || 0;
@@ -90,7 +98,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
       if (!canResume(run) || !run.checkpoint || signal.aborted) return undefined;
       if (run.status === 'waiting' && run.checkpoint.eventWait) {
         if (!events) return undefined;
-        if (!(await events.pollEventWait(ref))) await runEffect(Effect.sleep(100), { signal });
+        const claimed = await runEffect(
+          Effect.tryPromise(() => events.pollEventWait(ref)).pipe(
+            Effect.retry({ times: 2, schedule: Schedule.spaced(100) }),
+          ),
+          { signal },
+        );
+        if (!claimed) await runEffect(Effect.sleep(100), { signal });
         continue;
       }
       const timer = run.status === 'waiting' ? run.checkpoint.timer : undefined;
@@ -112,6 +126,7 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
             {
               runtime,
               status: 'running',
+              error: undefined,
               ...(timer
                 ? { checkpoint: { version: 1 as const, state: run.checkpoint.state } }
                 : {}),
@@ -139,7 +154,11 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
   };
 
   const resume = (runId: string, delay = 0, retries = 1) => {
-    if (active.has(runId) || cancelling.has(runId)) return;
+    if (cancelling.has(runId)) {
+      wakeRequested.add(runId);
+      return;
+    }
+    if (active.has(runId)) return;
     const ref = { taskId: task.id, runId };
     const attempt: Attempt = { controller: new AbortController(), publishing: false };
     const { signal } = attempt.controller;
@@ -212,20 +231,25 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
         Math.floor(leaseMs / 3),
       );
       try {
-        const checkAuthority = async () => {
-          if (authorizeRun && !(await authorizeRun(run))) {
-            throw {
-              reason: 'task_execution_access_denied',
-              message: 'Task execution authority was denied.',
-            };
-          }
-        };
-        await checkAuthority();
+        const checkAuthority = Effect.suspend(() => {
+          if (!authorizeRun) return Effect.void;
+          return Effect.promise(async () => authorizeRun(run)).pipe(
+            Effect.flatMap(allowed =>
+              allowed
+                ? Effect.void
+                : Effect.fail({
+                    reason: 'task_execution_access_denied',
+                    message: 'Task execution authority was denied.',
+                  }),
+            ),
+          );
+        });
         const execute = Effect.gen(function* () {
           const input = readInput(run);
           let checkpoint = persisted;
           if (delay) yield* Effect.sleep(delay);
           while (true) {
+            yield* checkAuthority;
             if (signal.aborted || expiresAt(attempt.runtime) <= Date.now()) {
               attempt.retry = true;
               return yield* Effect.interrupt;
@@ -279,21 +303,29 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           if (!lease) return;
           const wait = await (async () => {
             switch (transition.kind) {
-              case 'interaction':
-                return {
-                  interaction: await runEffect(
-                    materializeTaskExecutionInteraction(ref, transition.interaction),
-                  ),
-                };
+              case 'interaction': {
+                const interaction = await runEffect(
+                  Effect.either(materializeTaskExecutionInteraction(ref, transition.interaction)),
+                );
+                if (interaction._tag === 'Left') throw interaction.left;
+                return { interaction: interaction.right };
+              }
               case 'event':
-                if (!events) throw new Error('Retained Task Events require a browser Event store.');
+                if (!events)
+                  throw {
+                    reason: 'task_definition_invalid',
+                    message: 'Retained Task Events require a browser Event store.',
+                  };
                 return {
                   eventWait: materializeTaskEventWait(ref, transition.event, eventDeclarations),
                 };
               case 'timer': {
                 const dueAt = new Date(transition.dueAt);
                 if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt)
-                  throw new Error('A Task timer requires a UTC ISO instant.');
+                  throw {
+                    reason: 'task_definition_invalid',
+                    message: 'A Task timer requires a UTC ISO instant.',
+                  };
                 return { timer: { dueAtMs: dueAt.getTime() } };
               }
             }
@@ -310,12 +342,14 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           parked = Boolean(saved) && transition.kind !== 'interaction';
           return;
         }
-        await checkAuthority();
         const result = transition.result;
         while (cancelling.has(runId)) await cancelling.get(runId)?.catch(() => false);
         if (signal.aborted) return;
         attempt.publishing = true;
         if (!(await renew(true)) || signal.aborted) return;
+        const authorized = await runEffect(Effect.either(checkAuthority), { signal });
+        if (authorized._tag === 'Left') throw authorized.left;
+        if (signal.aborted) return;
         if (expiresAt(attempt.runtime) <= Date.now()) {
           attempt.retry = true;
           attempt.controller.abort();
@@ -341,10 +375,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
             typeof error.message === 'string'
               ? { code: error.reason, message: error.message }
               : undefined;
+          const terminal =
+            failure && (!attempt.publishing || terminalPublicationFailures.has(failure.code));
           if (
             await writeOwned({
               status: 'failed',
-              ...(failure ? { error: failure, completedAt: new Date().toISOString() } : {}),
+              ...(failure ? { error: failure } : {}),
+              ...(terminal ? { completedAt: new Date().toISOString() } : {}),
             })
           )
             stopped.delete(runId);
@@ -473,7 +510,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           }
         }
       };
-      const decision = decide().finally(() => cancelling.delete(runId));
+      let cancelled = false;
+      const decision = decide()
+        .then(result => (cancelled = result))
+        .finally(() => {
+          cancelling.delete(runId);
+          if (wakeRequested.delete(runId) && !cancelled) resume(runId);
+        });
       cancelling.set(runId, decision);
       return decision;
     },

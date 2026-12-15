@@ -56,7 +56,7 @@ export const parseRuntimeActivitySnapshot = (value: unknown): RuntimeActivitySna
   typeof value.runtimeId === 'string' &&
   (value.taskCapabilities === undefined ||
     (Array.isArray(value.taskCapabilities) &&
-      value.taskCapabilities.every(item => typeof item === 'string'))) &&
+      Array.from(value.taskCapabilities).every(item => typeof item === 'string'))) &&
   Array.isArray(value.executions) &&
   value.executions.every(isExecution)
     ? {

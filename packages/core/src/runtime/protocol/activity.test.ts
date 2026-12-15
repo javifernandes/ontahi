@@ -1,6 +1,10 @@
-import { expect, it } from 'vitest';
+import { expect, expectTypeOf, it } from 'vitest';
 
-import { parseRuntimeActivitySnapshot, runtimeActivityProtocolFamily } from './activity.js';
+import {
+  parseRuntimeActivitySnapshot,
+  runtimeActivityProtocolFamily,
+  type RuntimeActivitySnapshot,
+} from './activity.js';
 
 it('accepts only the v1 inspect request shape', () => {
   expect(runtimeActivityProtocolFamily.parseRequest({ version: 1, kind: 'inspect' })).toMatchObject(
@@ -54,4 +58,15 @@ it('retains advertised Task capabilities and rejects malformed capability lists'
   expect(
     parseRuntimeActivitySnapshot({ ...snapshot, taskCapabilities: ['durable-timers', 1] }),
   ).toBeUndefined();
+});
+
+it('retains the string-list contract and rejects sparse capability lists', () => {
+  expectTypeOf<RuntimeActivitySnapshot['taskCapabilities']>().toEqualTypeOf<
+    readonly string[] | undefined
+  >();
+  const snapshot = { kind: 'activity-snapshot', runtimeId: 'worker', executions: [] };
+  expect(parseRuntimeActivitySnapshot({ ...snapshot, taskCapabilities: Array(1) })).toBeUndefined();
+  expect(
+    parseRuntimeActivitySnapshot({ ...snapshot, taskCapabilities: [] })?.taskCapabilities,
+  ).toEqual([]);
 });

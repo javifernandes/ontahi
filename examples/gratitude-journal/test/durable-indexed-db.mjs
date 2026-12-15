@@ -23,15 +23,24 @@ const bundle = await build({
 const workerSource = bundle[0].output.find(chunk => chunk.type === 'chunk').code;
 const provider = new Map();
 const providerRequests = new Map();
+const providerLookups = new Map();
+const retryInvocations = new Map();
 const json = (response, body) => {
   response.setHeader('Content-Type', 'application/json');
   response.end(JSON.stringify(body));
 };
 const server = createServer((request, response) => {
+  if (request.url?.startsWith('/retry-invocations/') && request.method === 'POST') {
+    const id = decodeURIComponent(request.url.slice('/retry-invocations/'.length));
+    retryInvocations.set(id, (retryInvocations.get(id) ?? 0) + 1);
+    response.writeHead(204).end();
+    return;
+  }
   if (request.url?.startsWith('/effect/')) {
     const ref = decodeURIComponent(request.url.slice('/effect/'.length));
     const record = provider.get(ref);
     if (request.method === 'GET') {
+      providerLookups.set(ref, (providerLookups.get(ref) ?? 0) + 1);
       if (!record) json(response, { kind: 'confirmed-absent' });
       else if (ref.startsWith('ambiguous-')) json(response, { kind: 'unknown' });
       else json(response, { kind: 'found', result: record });
@@ -358,9 +367,6 @@ try {
   assert.equal(retryWait.checkpoint.state.retry.attempt, 2);
   assert.equal(retryWait.checkpoint.state.retry.policy.maxAttempts, 2);
   assert.ok(retryWait.checkpoint.timer.dueAtMs > Date.now());
-  await context.close();
-
-  page = await open();
   const earlyEvent = await call(
     page,
     'storage-event-retain',
@@ -369,6 +375,9 @@ try {
     'deadline-ingress',
   );
   assert.ok(earlyEvent.occurredAt < earlyWait.source.checkpoint.eventWait.timeoutAt);
+  await context.close();
+
+  page = await open();
   const wakeAt = Math.max(
     Date.parse(lateWait.source.checkpoint.eventWait.timeoutAt),
     Date.parse(earlyWait.source.checkpoint.eventWait.timeoutAt),
@@ -405,11 +414,13 @@ try {
   assert.equal(exhausted.status, 'failed');
   assert.equal(exhausted.error.code, 'task_effect_retry_exhausted');
   assert.equal(exhausted.checkpoint.state.retry.attempt, 2);
+  assert.equal(retryInvocations.get(exhaustedId), 2);
   assert.equal(
     (await call(page, 'storage-retry-resume', undefined, exhaustedId, 'retry-exhausted-check'))
       .status,
     'failed',
   );
+  assert.equal(retryInvocations.get(exhaustedId), 2);
   console.log('Event deadlines and retry budgets survived browser shutdown.');
 
   const effectIds = ['recoverable-effect', 'ambiguous-effect'];
@@ -443,11 +454,14 @@ try {
     [1, 1],
   );
   assert.equal(providerRequests.has(authorityId), false);
+  const lookups = providerLookups.get(effectIds[1]);
+  assert.equal(lookups, 2);
   assert.equal(
     (await call(page, 'storage-effect-resume', undefined, effectIds[1], 'ambiguous-check')).status,
     'failed',
   );
   assert.equal(providerRequests.get(effectIds[1]), 1);
+  assert.equal(providerLookups.get(effectIds[1]), lookups);
   console.log(
     'External effects reconciled after lost replies, and revoked runs made no provider write.',
   );

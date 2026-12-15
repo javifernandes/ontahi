@@ -391,12 +391,24 @@ const executeWait = async ({ action, runId, token }) => {
       },
     },
   };
+  let transientPollFailure = runId === 'deadline-late' && !parking;
+  const pollEventWait = async ref => {
+    if (parking && deadlineWait) return false;
+    if (transientPollFailure) {
+      transientPollFailure = false;
+      throw new Error('Transient Event poll failure');
+    }
+    return taskStorage.pollEventWait(ref);
+  };
   const executor = createBrowserCheckpointExecutor({
     task,
     storage: taskStorage,
     ...(eventWait
       ? {
-          events: { declarations: [SummaryReady], pollEventWait: taskStorage.pollEventWait },
+          events: {
+            declarations: [SummaryReady],
+            pollEventWait,
+          },
         }
       : {}),
     authorizeInteraction: (_run, { actor }) => actor.kind === 'system',
@@ -452,22 +464,28 @@ const executeRetry = async ({ action, runId }) => {
         attempt: {
           run: ({ state }) => {
             const { retry } = state;
-            const provider = Effect.suspend(() => {
-              if (Date.now() >= retry.prepared.retryUntil)
-                return Effect.fail({
-                  reason: 'task_effect_outcome_ambiguous',
-                  message: 'Provider window expired',
-                });
-              if (retry.attempt === 1 || runId === 'retry-exhausts')
-                return Effect.fail({
-                  reason: 'provider_busy',
-                  message: 'Retryable provider response',
-                });
-              return Effect.succeed({
-                attempt: retry.attempt,
-                providerKey: retry.prepared.providerKey,
-              });
-            });
+            const provider = Effect.promise(signal =>
+              fetch(`/retry-invocations/${encodeURIComponent(runId)}`, { method: 'POST', signal }),
+            ).pipe(
+              Effect.zipRight(
+                Effect.suspend(() => {
+                  if (Date.now() >= retry.prepared.retryUntil)
+                    return Effect.fail({
+                      reason: 'task_effect_outcome_ambiguous',
+                      message: 'Provider window expired',
+                    });
+                  if (retry.attempt === 1 || runId === 'retry-exhausts')
+                    return Effect.fail({
+                      reason: 'provider_busy',
+                      message: 'Retryable provider response',
+                    });
+                  return Effect.succeed({
+                    attempt: retry.attempt,
+                    providerKey: retry.prepared.providerKey,
+                  });
+                }),
+              ),
+            );
             return runTaskRetryAttempt(retry, provider).pipe(
               Effect.map(outcome =>
                 outcome.kind === 'success'

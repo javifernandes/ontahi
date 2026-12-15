@@ -141,7 +141,7 @@ export const createIndexedDbTaskStorage = ({
   ) => {
     const publicChange = Object.keys(patch).some(field => field !== 'runtime');
     const next = applyTaskRunSourcePatch(
-      source,
+      'error' in patch ? { ...source, error: patch.error } : source,
       patch,
       publicChange ? (patch.updatedAt ?? now()) : source.updatedAt,
     );
