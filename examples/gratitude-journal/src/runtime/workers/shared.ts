@@ -2,6 +2,9 @@
 
 import {
   createRuntimeProtocolDispatcher,
+  inProcess,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+  topology,
   isRuntimeProtocolError,
   parseOperationProtocolRequest,
   runtimeProtocolError,
@@ -111,12 +114,42 @@ const publish = () =>
     revision,
   } satisfies JournalActivity);
 
+// The single-user Journal opts into this local diagnostics demo per port.
+const placementTopology =
+  indexedDb &&
+  topology({
+    defaultTarget: 'journal-worker',
+    placements: {},
+    targets: {
+      'journal-worker': inProcess({
+        receiver: async (request, options) => {
+          const response = await (await indexedDb).dispatch(request, options);
+          if (
+            isRuntimeProtocolError(response) ||
+            !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
+            (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
+          )
+            return response;
+          return {
+            ...response,
+            metadata: {
+              ...response.metadata,
+              placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
+            },
+          };
+        },
+      }),
+    },
+  }).start({ authorizePlacement: () => true });
+
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
+  let placementEnabled = false;
   relay?.attach(port);
   port.addEventListener('message', ({ data }) => {
-    if (data?.kind === 'journal-demo' && Number.isSafeInteger(data.delayMs))
-      delayMs = Math.max(0, Math.min(15_000, data.delayMs));
+    if (data?.kind !== 'journal-demo') return;
+    if (Number.isSafeInteger(data.delayMs)) delayMs = Math.max(0, Math.min(15_000, data.delayMs));
+    placementEnabled = data.requestExecutionPlacement === true;
   });
   serveMessagePort(port, async request => {
     if (request.family === 'runtime.activity') return inspect(request, undefined);
@@ -157,7 +190,12 @@ scope.onconnect = ({ ports: [port] }) => {
     try {
       if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
       live.set(execution.id, { ...execution, status: 'running' });
-      const response = await requestHost(request);
+      const response =
+        placementEnabled &&
+        placementTopology &&
+        request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY)
+          ? await (await placementTopology).transport.request(request)
+          : await requestHost(request);
       const result = isRuntimeProtocolError(response)
         ? undefined
         : (response.body as { result?: { ok?: boolean; value?: { id?: string } } } | undefined)

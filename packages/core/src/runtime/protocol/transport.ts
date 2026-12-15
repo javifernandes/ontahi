@@ -181,15 +181,17 @@ export const createRuntimeProtocolExecutionExchange =
     if (isRuntimeProtocolError(parsed.response)) {
       throw new Error(parsed.response.error.message);
     }
-    const result = {
-      body: parsed.response.body,
-      ...(parsed.response.metadata === undefined ? {} : { metadata: parsed.response.metadata }),
+    const metadata = parsed.response.metadata;
+    if (!metadata?.committedMutations) return { body: parsed.response.body };
+    const executionMetadata: RuntimeProtocolExecutionMetadata = {
+      committedMutations: metadata.committedMutations,
+      ...(metadata.mutationCommitId === undefined
+        ? {}
+        : { mutationCommitId: metadata.mutationCommitId }),
     };
-    if (parsed.response.metadata) {
-      await publishRuntimeProtocolExecution(transport, {
-        request: input,
-        metadata: parsed.response.metadata,
-      });
-    }
-    return result;
+    await publishRuntimeProtocolExecution(transport, {
+      request: input,
+      metadata: executionMetadata,
+    });
+    return { body: parsed.response.body, metadata: executionMetadata };
   };

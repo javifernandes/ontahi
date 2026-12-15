@@ -20,6 +20,7 @@ import {
   createRuntimeProtocolRequest,
   parseRuntimeProtocolResponse,
   RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   withRuntimeProtocolMetadata,
   type RuntimeProtocolDispatchContext,
   type RuntimeProtocolDispatcher,
@@ -60,6 +61,45 @@ const request = <const TFamily extends string, TBody>(id: string, family: TFamil
   createRuntimeProtocolRequest({ id, family, body });
 
 describe('Runtime Protocol dispatcher', () => {
+  it.each(['allow', 'deny', 'error'] as const)(
+    'handles receiver placement policy %s without changing the invocation result',
+    async policy => {
+      const body = { kind: 'invocation-result', result: { ok: true, value: 42 } };
+      const context = { authority: { subject: 'user-1' } };
+      const placement = { observedRuntimeId: 'worker-private' };
+      const projected = { observedRuntimeId: 'worker-public' };
+      const policyError = new Error('Policy unavailable');
+      const reportError = vi.fn();
+      const projectPlacement = vi.fn(async () => {
+        if (policy === 'error') throw policyError;
+        return policy === 'allow' ? projected : undefined;
+      });
+      const dispatch = createRuntimeProtocolDispatcher({
+        handlers: { operation: async () => withRuntimeProtocolMetadata(body, { placement }) },
+        projectPlacement,
+        reportError,
+      });
+      const invocation = request('placement-evidence', 'operation', {
+        ...operationBody,
+        kind: 'invoke',
+      });
+
+      const ordinary = await dispatch(invocation, context);
+      expect(ordinary).toHaveProperty('body', body);
+      expect(ordinary).not.toHaveProperty('metadata');
+      expect(projectPlacement).not.toHaveBeenCalled();
+
+      const optIn = { ...invocation, accepts: [RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY] };
+      const negotiated = await dispatch(optIn, context);
+      expect(projectPlacement).toHaveBeenCalledWith(placement, optIn, context);
+      expect(negotiated).toHaveProperty('body', body);
+      if (policy === 'allow') expect(negotiated).toHaveProperty('metadata.placement', projected);
+      else expect(negotiated).not.toHaveProperty('metadata');
+      if (policy === 'error') expect(reportError).toHaveBeenCalledWith(policyError, optIn);
+      else expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+
   it('routes Operation and Data Graph families with receiver context and correlated bodies', async () => {
     const context = { authority: { subject: 'user-1' } };
     const operationResult = {

@@ -11,7 +11,15 @@ import test from 'node:test';
 import { threadId } from 'node:worker_threads';
 
 import { createEntityRef } from '@ontahi/core';
-import { externalTarget, inProcess, topology } from '@ontahi/core/runtime/protocol';
+import {
+  createRuntimeProtocolRequest,
+  parseRuntimeProtocolResponse,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+  externalTarget,
+  inProcess,
+  isRuntimeProtocolError,
+  topology,
+} from '@ontahi/core/runtime/protocol';
 import { nodeWorker } from '@ontahi/runtime-browser/node';
 
 import {
@@ -90,6 +98,8 @@ const composeEvaluation = async ({
   admitEvaluation = true,
   requireSharedUnitOfWork = false,
   dropReply = false,
+  enablePlacement = false,
+  allowPlacement = false,
 }) => {
   // The main runtime reads the same database after the worker commits via its own connection.
   const reader = openSubmissionGraph(filename);
@@ -104,13 +114,19 @@ const composeEvaluation = async ({
   const localOwners = [];
   const routes = [];
   const executions = [];
+  const outcomes = new Map();
   const parent = new AsyncLocalStorage();
   processReceiver?.child.on('message', execution => executions.push(execution));
   const local = createEvaluationReceiver({
     graph: reader.graph,
     admitEvaluation,
-    invokeEvaluation: async submission =>
-      (await runtime.invoke(evaluationId, { submission })).result,
+    runtimeId: `thread:${threadId}`,
+    invokeEvaluation: async submission => {
+      const current = parent.getStore();
+      const response = await invoke(evaluationId, { submission }, current?.requested);
+      current?.decisions.push(...(response.metadata?.placement?.decisions ?? []));
+      return response.body.result;
+    },
     onInvoke: execution => {
       executions.push({ ...execution, threadId });
       if (execution.operationId === evaluationId) localOwners.push(threadId);
@@ -121,8 +137,14 @@ const composeEvaluation = async ({
     placements: placement,
     targets: {
       main: inProcess({
-        receiver: (request, options) =>
-          parent.run(request.id, () => local(request, { requestId: request.id }, options)),
+        receiver: (request, options) => {
+          const context = {
+            requestId: request.id,
+            requested: request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY),
+            decisions: [],
+          };
+          return parent.run(context, () => local(request, context, options));
+        },
       }),
       ...(placement[evaluationId] === 'worker'
         ? {
@@ -148,6 +170,7 @@ const composeEvaluation = async ({
   });
   const runtime = await deployment
     .start({
+      authorizePlacement: enablePlacement ? () => allowPlacement : undefined,
       checkTarget: (_operationId, targetId) =>
         targetId !== 'main' && parent.getStore() && requireSharedUnitOfWork
           ? 'Remote evaluation cannot share the caller Unit of Work'
@@ -156,7 +179,7 @@ const composeEvaluation = async ({
         routes.push({
           requestId,
           operationId: decision.operationId,
-          parentId: parent.getStore(),
+          parentId: parent.getStore()?.requestId,
           target: decision.targetId,
           ...(decision.kind === 'selected'
             ? { transport: decision.transport.descriptor?.kind }
@@ -169,6 +192,63 @@ const composeEvaluation = async ({
       reader.close();
       throw error;
     });
+  // Host-local diagnostic projection. It contains no request or response payloads.
+  const invoke = async (operationId, input, requestPlacement = false) => {
+    const request = createRuntimeProtocolRequest({
+      id: randomUUID(),
+      family: 'operation',
+      body: { version: 1, kind: 'invoke', operationId, input },
+      ...(requestPlacement ? { accepts: [RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY] } : {}),
+    });
+    let response;
+    try {
+      response = await runtime.transport.request(request);
+    } catch (error) {
+      outcomes.set(request.id, { kind: 'reply-unavailable' });
+      throw error;
+    }
+    const parsed = parseRuntimeProtocolResponse(response, request);
+    if (!parsed.success) throw new Error(parsed.error.error.message);
+    if (isRuntimeProtocolError(parsed.response)) {
+      outcomes.set(request.id, { kind: 'protocol-rejected', code: parsed.response.error.code });
+      throw new Error(parsed.response.error.message);
+    }
+    outcomes.set(request.id, {
+      kind: parsed.response.body.result?.ok ? 'completed' : 'operation-failed',
+    });
+    return parsed.response;
+  };
+  const inspectPlacement = () =>
+    routes.map(route => {
+      const execution = executions.find(entry => entry.requestId === route.requestId);
+      return {
+        requestId: route.requestId,
+        operationId: route.operationId,
+        ...(route.parentId ? { parentId: route.parentId } : {}),
+        declared: Object.hasOwn(placement, route.operationId)
+          ? { kind: 'explicit', target: placement[route.operationId] }
+          : { kind: 'default', target: 'main' },
+        resolved: route.rejection
+          ? {
+              kind: 'rejected',
+              target: route.target,
+              reason: route.rejection,
+              ...(route.rejection === 'incompatible_target' && requireSharedUnitOfWork
+                ? { requirement: 'shared-unit-of-work' }
+                : {}),
+            }
+          : { kind: 'selected', target: route.target, transport: route.transport },
+        ...(execution
+          ? {
+              observed:
+                execution.pid !== undefined
+                  ? { kind: 'process', pid: execution.pid }
+                  : { kind: 'thread', threadId: execution.threadId },
+            }
+          : {}),
+        ...(outcomes.has(route.requestId) ? { outcome: outcomes.get(route.requestId) } : {}),
+      };
+    });
   const ref = id => createEntityRef(Submission, { id });
   return {
     worker,
@@ -176,8 +256,10 @@ const composeEvaluation = async ({
     localOwners,
     routes,
     executions,
-    evaluate: id => runtime.invoke(evaluationId, { submission: ref(id) }),
-    submit: id => runtime.invoke(submissionId, { submission: ref(id) }),
+    inspectPlacement,
+    evaluate: async id => (await invoke(evaluationId, { submission: ref(id) })).body,
+    submit: async id => (await invoke(submissionId, { submission: ref(id) })).body,
+    submitEnvelope: (id, requested) => invoke(submissionId, { submission: ref(id) }, requested),
     read: reader.read,
     async close() {
       await runtime.close();
@@ -278,7 +360,83 @@ for (const [target, expectedTransport] of [
             : { threadId: app.worker?.threadId ?? threadId }),
         },
       ]);
+      const [submitEvidence, evaluationEvidence] = app.inspectPlacement();
+      assert.deepEqual(submitEvidence.declared, { kind: 'default', target: 'main' });
+      assert.deepEqual(evaluationEvidence, {
+        requestId: evaluate.requestId,
+        operationId: evaluationId,
+        parentId: submit.requestId,
+        declared: { kind: 'explicit', target },
+        resolved: { kind: 'selected', target, transport: expectedTransport },
+        observed: app.processReceiver
+          ? { kind: 'process', pid: app.processReceiver.child.pid }
+          : { kind: 'thread', threadId: app.worker?.threadId ?? threadId },
+        outcome: { kind: 'completed' },
+      });
       assert.equal((await app.read())[0].grade, 'correct');
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const [target, transport] of [
+  ['main', 'in-process'],
+  ['worker', 'message-port'],
+  ['process', 'http'],
+]) {
+  test(`returns authorized placement evidence for a nested evaluation on ${target}`, async t => {
+    const app = await composeEvaluation({
+      filename: await createFixture(t),
+      placement: { [evaluationId]: target },
+      enablePlacement: true,
+      allowPlacement: true,
+    });
+    try {
+      const response = await app.submitEnvelope('one', true);
+      assert.deepEqual(response.body.result.value, { grade: 'correct' });
+      assert.deepEqual(response.metadata.placement.decisions, [
+        {
+          requestId: response.id,
+          operationId: submissionId,
+          targetId: 'main',
+          source: 'default',
+          transport: 'in-process',
+          observedRuntimeId: `thread:${threadId}`,
+          outcome: 'completed',
+        },
+        {
+          requestId: app.routes[1].requestId,
+          operationId: evaluationId,
+          targetId: target,
+          source: 'explicit',
+          transport,
+          observedRuntimeId: app.processReceiver
+            ? `process:${app.processReceiver.child.pid}`
+            : `thread:${app.worker?.threadId ?? threadId}`,
+          outcome: 'completed',
+        },
+      ]);
+      const ordinary = await app.submitEnvelope('two', false);
+      assert.deepEqual(ordinary.body.result.value, { grade: 'incorrect' });
+      assert.equal(ordinary.metadata, undefined);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const enablePlacement of [false, true]) {
+  test(`omits placement if the host is ${enablePlacement ? 'enabled but denies access' : 'disabled'}`, async t => {
+    const app = await composeEvaluation({
+      filename: await createFixture(t),
+      placement: { [evaluationId]: 'main' },
+      enablePlacement,
+    });
+    try {
+      const response = await app.submitEnvelope('one', true);
+      assert.equal(response.body.result.ok, true);
+      assert.equal(response.metadata, undefined);
     } finally {
       await app.close();
     }
@@ -306,6 +464,23 @@ for (const [config, message] of [
       );
       if (config.requireSharedUnitOfWork)
         assert.equal(app.routes[1].rejection, 'incompatible_target');
+      const [, evaluationEvidence] = app.inspectPlacement();
+      assert.equal(evaluationEvidence.observed, undefined);
+      if (config.requireSharedUnitOfWork) {
+        assert.deepEqual(evaluationEvidence.resolved, {
+          kind: 'rejected',
+          target: 'worker',
+          reason: 'incompatible_target',
+          requirement: 'shared-unit-of-work',
+        });
+        assert.deepEqual(evaluationEvidence.outcome, {
+          kind: 'protocol-rejected',
+          code: 'dispatch_unavailable',
+        });
+      } else {
+        assert.equal(evaluationEvidence.resolved.kind, 'selected');
+        assert.deepEqual(evaluationEvidence.outcome, { kind: 'operation-failed' });
+      }
       assert.equal((await app.read())[0].grade, 'ungraded');
     } finally {
       await app.close();
@@ -370,6 +545,10 @@ test('HTTP reply lost after commit leaves an ambiguous outcome and stopping the 
     assert.equal(execution.requestId, app.routes[1].requestId);
     assert.equal(app.executions.filter(item => item.operationId === evaluationId).length, 1);
     assert.equal((await app.read())[0].grade, 'correct');
+
+    const [, evaluationEvidence] = app.inspectPlacement();
+    assert.deepEqual(evaluationEvidence.observed, { kind: 'process', pid: execution.pid });
+    assert.deepEqual(evaluationEvidence.outcome, { kind: 'reply-unavailable' });
 
     await app.processReceiver.stop();
     const stopped = await app.submit('two');

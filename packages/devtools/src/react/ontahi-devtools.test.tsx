@@ -10,6 +10,7 @@ import {
   createRuntimeTransportRouter,
   createRuntimeProtocolRequest,
   createRuntimeProtocolResponse,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   type RuntimeProtocolRequestEnvelope,
 } from '@ontahi/core/runtime/protocol';
 import { OntahiGraphProvider } from '@ontahi/react/graph';
@@ -44,6 +45,75 @@ afterAll(() => {
 });
 
 describe('OntahiDevtools', () => {
+  it('shows authorized placement in Activity without capturing Operation payloads', async () => {
+    const diagnostics = createOntahiDiagnostics({ requestExecutionPlacement: true });
+    const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) =>
+      createRuntimeProtocolResponse(
+        envelope,
+        { kind: 'invocation-result', result: { ok: true, value: 'private payload' } },
+        {
+          placement: {
+            decisions: [
+              {
+                requestId: envelope.id,
+                operationId: 'Submission.submit',
+                source: 'default',
+                targetId: 'main',
+                transport: 'in-process',
+                observedRuntimeId: 'main-1',
+                outcome: 'completed',
+              },
+              {
+                requestId: 'evaluation',
+                operationId: 'Submission.evaluate',
+                source: 'explicit',
+                targetId: 'compute',
+                transport: 'message-port',
+                outcome: 'operation-failed',
+              },
+              {
+                requestId: 'queue',
+                operationId: 'Submission.enqueue',
+                source: 'default',
+                targetId: 'queue',
+                outcome: 'response-received',
+              },
+            ],
+          },
+        },
+      ),
+    );
+    const runtimeTransport = instrumentRuntimeTransport({
+      diagnostics,
+      id: 'classroom',
+      kind: 'in-process',
+      transport: { request },
+    });
+    await runtimeTransport.request(
+      createRuntimeProtocolRequest({
+        id: 'submission',
+        family: 'operation',
+        body: { version: 1, kind: 'invoke', operationId: 'Submission.submit', input: {} },
+      }),
+    );
+    expect(request.mock.calls[0]?.[0].accepts).toContain(
+      RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+    );
+    const settled = diagnostics.inspect().events.find(event => event.kind === 'exchange.settled');
+    expect(settled?.response?.body).toBeUndefined();
+
+    const view = render(<OntahiDevtools diagnostics={diagnostics} initiallyOpen />);
+    const placement = within(screen.getByRole('region', { name: 'Execution placement' }));
+    expect(placement.getByText('Submission.submit')).toBeTruthy();
+    expect(placement.getByText('Runtime main-1')).toBeTruthy();
+    expect(placement.getByText('Submission.evaluate')).toBeTruthy();
+    expect(placement.getByText('Explicit → compute')).toBeTruthy();
+    expect(placement.getAllByText('Runtime unobserved')).toHaveLength(2);
+    expect(placement.getByText('Response received')).toBeTruthy();
+    expect(screen.queryByText('private payload')).toBeNull();
+    view.unmount();
+  });
+
   it('discovers transport, cache, identity, and Entities from its Graph Provider', () => {
     const diagnostics = createOntahiDiagnostics();
     const runtimeTransport = instrumentRuntimeTransport({
@@ -664,6 +734,7 @@ describe('OntahiDevtools', () => {
       let observationCount = 0;
       const diagnostics = createOntahiDiagnostics({
         capturePayloads: true,
+        requestExecutionPlacement: true,
         redact: value => value,
         createId: () => `observation-${++observationCount}`,
         projectDurableText: snapshot => ({
@@ -747,18 +818,22 @@ describe('OntahiDevtools', () => {
         kind: 'websocket',
         transport: {
           request: vi.fn().mockResolvedValue(
-            createRuntimeProtocolResponse(runtimeRequest, {
-              kind: 'invocation-result',
-              result: {
-                ok: true,
-                kind: 'success',
-                value: {
-                  taskId: 'TodoList.completeAll',
-                  runId: 'run-1',
-                  status: 'queued',
+            createRuntimeProtocolResponse(
+              runtimeRequest,
+              {
+                kind: 'invocation-result',
+                result: {
+                  ok: true,
+                  kind: 'success',
+                  value: {
+                    taskId: 'TodoList.completeAll',
+                    runId: 'run-1',
+                    status: 'queued',
+                  },
                 },
               },
-            }),
+              { placement: { observedRuntimeId: 'observed-worker' } },
+            ),
           ),
           durableOperation: {
             observe: async function* <TResult>(run: TaskRunIdentity) {
@@ -792,6 +867,9 @@ describe('OntahiDevtools', () => {
       expect(
         screen.getByRole('button', { name: 'TodoList.completeAll() websocket completed' }),
       ).toBeTruthy();
+      expect(screen.getByRole('region', { name: 'Execution placement' }).textContent).toContain(
+        'Runtime observed-worker',
+      );
       expect(screen.getAllByText('2 updates').length).toBeGreaterThan(0);
       expect(screen.getByText('Run run-1').closest('header')).toBeTruthy();
       expect(screen.getByRole('group', { name: 'Input · 195 tokens' })).toBeTruthy();

@@ -13,6 +13,7 @@ import {
 import { AuthoringDialectContext } from './authoring-dialect.js';
 import { CausalEffects } from './causal-effects.js';
 import { styles } from './devtools-styles.js';
+import { ExecutionPlacement } from './execution-placement.js';
 import type { GraphObservationActivity } from './graph-observation-model.js';
 import { JsonView } from './json-view.js';
 import { RuntimeTrace } from './runtime-trace.js';
@@ -103,6 +104,8 @@ export const ExchangeDetail = ({
   const modelUsage = modelResourceUsageSummary(activity);
   const requestEnvelope = activity.started?.request;
   const responseEnvelope = activity.settled?.response;
+  const placement = responseEnvelope?.metadata?.placement;
+  const decisions = placement?.decisions ?? [];
   const responseBody = responseEnvelope?.body ?? responseEnvelope?.error ?? activity.settled?.error;
   return (
     <section style={styles.detail} aria-label='Selected diagnostic detail'>
@@ -120,9 +123,17 @@ export const ExchangeDetail = ({
         </span>
       </header>
       <div style={styles.exchangeDetailBody}>
-        {mutationCommitId || derivedRefreshes.length > 0 ? (
+        {decisions.length > 0 ||
+        placement?.observedRuntimeId ||
+        mutationCommitId ||
+        derivedRefreshes.length > 0 ? (
           <div style={styles.exchangeEffects}>
-            <CausalEffects mutationCommitId={mutationCommitId} refreshes={derivedRefreshes} />
+            {decisions.length > 0 || placement?.observedRuntimeId ? (
+              <ExecutionPlacement placement={placement} />
+            ) : null}
+            {mutationCommitId || derivedRefreshes.length > 0 ? (
+              <CausalEffects mutationCommitId={mutationCommitId} refreshes={derivedRefreshes} />
+            ) : null}
           </div>
         ) : null}
         <div style={styles.payloadGrid}>

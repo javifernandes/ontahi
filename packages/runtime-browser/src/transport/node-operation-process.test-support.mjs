@@ -10,6 +10,7 @@ process.once('message', ({ filename, credential, dropReply }) => {
   const storage = openSubmissionGraph(filename);
   const receiver = createEvaluationReceiver({
     graph: storage.graph,
+    runtimeId: `process:${process.pid}`,
     onInvoke: execution => process.send({ ...execution, pid: process.pid }),
   });
   const denied = createEvaluationReceiver({ graph: storage.graph, admitEvaluation: false });

@@ -3,7 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { field, graphSchema, mutateEntity, query } from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
 import { defineOperation, failOperation } from '@ontahi/core/runtime/operation-host';
-import { createRuntimeProtocolDispatcher } from '@ontahi/core/runtime/protocol';
+import {
+  createRuntimeProtocolDispatcher,
+  withRuntimeProtocolMetadata,
+} from '@ontahi/core/runtime/protocol';
 import {
   createDataGraphArchitectureAdapter,
   defineDomainOperationsForEntity,
@@ -54,6 +57,7 @@ export const createEvaluationReceiver = ({
   onInvoke = () => {},
   admitEvaluation = true,
   invokeEvaluation,
+  runtimeId,
 }) => {
   const architecture = createDataGraphArchitectureAdapter({ createRuntime: () => graph });
   const operations = defineDomainOperationsForEntity(
@@ -88,6 +92,7 @@ export const createEvaluationReceiver = ({
     { exposure: 'server-only', layer: 'node-message-port-proof' },
   );
   return createRuntimeProtocolDispatcher({
+    projectPlacement: placement => placement,
     handlers: {
       operation: async (request, context) => {
         const operation =
@@ -107,10 +112,18 @@ export const createEvaluationReceiver = ({
             result: { ok: false, message: 'Evaluation denied by receiver' },
           };
         await onInvoke({ operationId: request.operationId, requestId: context?.requestId });
-        return {
+        const body = {
           kind: 'invocation-result',
           result: await invokeServerDomainOperation(operation, request.input ?? {}),
         };
+        return runtimeId
+          ? withRuntimeProtocolMetadata(body, {
+              placement: {
+                observedRuntimeId: runtimeId,
+                ...(context?.decisions?.length ? { decisions: context.decisions } : {}),
+              },
+            })
+          : body;
       },
     },
   });

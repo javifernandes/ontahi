@@ -38,7 +38,12 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
         name: opfs ? sqliteSharedWorkerName : 'gratitude-journal',
       })
     : undefined;
-  worker?.port.postMessage({ kind: 'journal-demo', delayMs: Number(params.get('delay')) });
+  const requestExecutionPlacement = shared && !opfs && params.get('placement') === '1';
+  worker?.port.postMessage({
+    kind: 'journal-demo',
+    delayMs: Number(params.get('delay')),
+    requestExecutionPlacement,
+  });
   const sqlite = params.get('storage') === 'sqlite-memory' && !worker;
   const graphRuntime = sqlite
     ? await import('../storage/sqlite.js').then(module => module.openSqliteJournalGraph())
@@ -72,6 +77,7 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
   return {
     transport,
     durableSummaries: shared && !opfs,
+    requestExecutionPlacement,
     runtimeActivityTransport: worker ? client?.transport : undefined,
     onSharedActivity:
       activity &&

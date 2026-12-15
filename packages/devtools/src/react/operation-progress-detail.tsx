@@ -26,6 +26,7 @@ import { AuthoringDialectContext } from './authoring-dialect.js';
 import { CausalEffects } from './causal-effects.js';
 import { styles } from './devtools-styles.js';
 import { EventDeliveryDetail } from './event-delivery-detail.js';
+import { ExecutionPlacement } from './execution-placement.js';
 import type { GraphObservationActivity } from './graph-observation-model.js';
 import { OperationInteraction } from './operation-interaction.js';
 import { RuntimeTrace } from './runtime-trace.js';
@@ -145,6 +146,7 @@ export const OperationProgressDetail = ({
         </span>
       </header>
       <div style={styles.runBody}>
+        <ExecutionPlacement placement={exchange?.settled?.response?.metadata?.placement} />
         {resourceEvidence ? (
           <div style={styles.operationResourceEvidence}>
             <ResourceEvidenceVisual evidence={resourceEvidence} />
