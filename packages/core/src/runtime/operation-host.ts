@@ -39,3 +39,25 @@ export type {
 } from './server/tasks/types.js';
 export { projectTaskSnapshot } from './server/tasks/memory-store.js';
 export type { TaskFailure, TaskSnapshot } from './server/tasks/types.js';
+
+export {
+  materializeTaskExecutionInteraction,
+  validateTaskInteractionResponse,
+} from './server/tasks/execution-interactions.js';
+export type {
+  TaskInteractionResponse,
+  TaskInteractionResponseContext,
+} from './server/tasks/types.js';
+
+export {
+  eventWaitMatchesOccurrence,
+  materializeTaskEventWait,
+} from './server/tasks/event-waits.js';
+export { defineEvent } from './server/events/declaration.js';
+export type { AnyEventDeclaration, EventEmission, EventOccurrence } from './server/events/types.js';
+export { runTaskRetryAttempt } from './server/tasks/retry-attempt.js';
+
+export {
+  reconcileTaskEffect,
+  type TaskEffectLookup,
+} from './server/tasks/reconcile-task-effect.js';

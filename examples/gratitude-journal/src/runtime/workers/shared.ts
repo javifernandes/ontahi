@@ -58,6 +58,7 @@ const inspect = createRuntimeProtocolDispatcher({
       ({
         kind: 'activity-snapshot',
         runtimeId,
+        ...(durable ? { taskCapabilities: durable.capabilities } : {}),
         executions: [
           ...((await durable?.list()) ?? []).map(run => ({
             id: run.id,

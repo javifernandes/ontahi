@@ -210,3 +210,18 @@ pnpm --filter @ontahi/runtime-langgraph rebuild better-sqlite3
 pnpm --filter @ontahi/runtime-langgraph... build
 pnpm --filter @ontahi/runtime-langgraph test
 ```
+
+## Browser checkpoint executor
+
+The Chromium SharedWorker proof covers atomic admission, ordered Task observation,
+expired-lease takeover and fencing, active cancellation, Interaction response, retained Event
+resumption, one-shot timer, Event versus deadline, persisted retry backoff and external-reference
+reconciliation. The browser tests use the cases described in this document as an acceptance
+baseline and exercise browser lifecycle through real IndexedDB and replacement SharedWorkers.
+The Journal additionally verifies one graph effect after reopening.
+
+The external-effect case uses a separate HTTP provider fixture. It confirms recovery after a
+lost reply and a terminal ambiguous outcome when lookup cannot establish what happened.
+The browser proves recovery on host activation with retained local storage. Provider-specific
+retention, generic Event subscription delivery and eviction recovery have separate requirements.
+See [142.4](../plans/done/142k-browser-local-durable-operation-recovery.md).

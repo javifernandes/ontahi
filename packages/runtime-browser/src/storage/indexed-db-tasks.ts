@@ -3,6 +3,9 @@ import {
   applyTaskRunSourcePatch,
   createTaskStorageAdapter,
   duplicateTaskRunFailure,
+  eventWaitMatchesOccurrence,
+  type EventEmission,
+  type EventOccurrence,
   missingTaskRunFailure,
   normalizeTaskTrigger,
   projectTaskSnapshot,
@@ -21,6 +24,7 @@ import { result, settled } from './indexed-db-requests.js';
 const runs = 'runs';
 const admissions = 'admissions';
 const observations = 'observations';
+const events = 'events';
 type Observation = { sequence: number; snapshot: TaskSnapshot };
 const observationRange = (ref: TaskRunIdentity, after = 0) =>
   IDBKeyRange.bound([...keyOf(ref), after], [...keyOf(ref), Number.MAX_SAFE_INTEGER], true);
@@ -33,7 +37,10 @@ export const createIndexedDbTaskStorage = ({
 }: {
   readonly namespace: string;
   readonly indexedDB?: IDBFactory;
-}): TaskStorage => {
+}): TaskStorage & {
+  retainEvent(emission: EventEmission, occurrenceId?: string): Promise<EventOccurrence>;
+  pollEventWait(ref: TaskRunIdentity): Promise<boolean>;
+} => {
   if (!namespace.trim()) throw new Error('An IndexedDB Task Storage namespace is required');
 
   const transact = async <T>(
@@ -42,8 +49,12 @@ export const createIndexedDbTaskStorage = ({
     work: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> => {
     if (!indexedDB) throw new Error('IndexedDB is unavailable');
-    const request = indexedDB.open(namespace, 2);
+    const request = indexedDB.open(namespace, 3);
     request.onupgradeneeded = ({ oldVersion }) => {
+      const log = request.result.createObjectStore(events, { autoIncrement: true });
+      log.createIndex('occurrenceId', 'occurrenceId', { unique: true });
+      log.createIndex('event', ['eventId', 'eventVersion']);
+      if (oldVersion >= 2) return;
       const journal = request.result.createObjectStore(observations);
       if (oldVersion === 0) {
         request.result.createObjectStore(runs);
@@ -237,6 +248,88 @@ export const createIndexedDbTaskStorage = ({
   });
   return {
     ...storage,
+    retainEvent: (emission, occurrenceId = crypto.randomUUID()) =>
+      transact([events], 'readwrite', async tx => {
+        if (
+          !occurrenceId.trim() ||
+          !emission.eventId.trim() ||
+          !Number.isSafeInteger(emission.eventVersion) ||
+          emission.eventVersion < 1
+        )
+          throw new TypeError('Retained Events require an identity and a positive version.');
+        const log = tx.objectStore(events);
+        const prior = await result<EventOccurrence | undefined>(
+          log.index('occurrenceId').get(occurrenceId),
+        );
+        const occurrence: EventOccurrence = {
+          ...emission,
+          kind: 'event-occurrence',
+          occurrenceId,
+          occurredAt: prior?.occurredAt ?? now(),
+        };
+        if (prior) {
+          if (stringifyCanonicalJson(prior) !== stringifyCanonicalJson(occurrence))
+            throw new Error('The retained Event identity already has a different occurrence.');
+          return prior;
+        }
+        await result(log.add(occurrence));
+        return occurrence;
+      }),
+    pollEventWait: ref =>
+      transact([runs, observations, events], 'readwrite', async tx => {
+        const store = tx.objectStore(runs);
+        const source = await load(store, ref);
+        const checkpoint = source.checkpoint;
+        const wait = checkpoint?.eventWait;
+        if (
+          source.status !== 'waiting' ||
+          !checkpoint ||
+          !wait ||
+          Date.parse(source.runtime?.executionLease?.expiresAt ?? '') > Date.now()
+        )
+          return false;
+
+        const deadline = wait.timeoutAt === undefined ? Infinity : Date.parse(wait.timeoutAt);
+        const timedOut = () => Date.now() >= deadline;
+        if (timedOut() && wait.onTimeout !== 'continue') {
+          await persist(store, source, {
+            status: 'failed',
+            checkpoint: undefined,
+            completedAt: now(),
+            error: {
+              code: 'task_event_wait_timed_out',
+              message: `Timed out waiting for Event ${wait.eventId}@${wait.eventVersion}.`,
+            },
+          });
+          return true;
+        }
+
+        const index = tx.objectStore(events).index('event');
+        const occurrence = await new Promise<EventOccurrence | undefined>((resolve, reject) => {
+          const request = index.openCursor(IDBKeyRange.only([wait.eventId, wait.eventVersion]));
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) resolve(undefined);
+            else if (
+              Date.parse((cursor.value as EventOccurrence).occurredAt) < deadline &&
+              eventWaitMatchesOccurrence(wait, cursor.value as EventOccurrence)
+            )
+              resolve(cursor.value);
+            else cursor.continue();
+          };
+        });
+        if (!occurrence && !(wait.onTimeout === 'continue' && timedOut())) return false;
+        await persist(store, source, {
+          status: 'running',
+          checkpoint: {
+            version: 1,
+            state: checkpoint.state,
+            ...(occurrence ? { eventOccurrence: occurrence } : {}),
+          },
+        });
+        return true;
+      }),
     observeSnapshots: ref =>
       Stream.paginateChunkEffect(0, after =>
         Effect.tryPromise({

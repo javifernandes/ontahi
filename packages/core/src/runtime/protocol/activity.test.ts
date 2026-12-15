@@ -42,3 +42,16 @@ it('validates execution durations, status and JSON payloads from the transport',
     ).toBeUndefined();
   }
 });
+
+it('retains advertised Task capabilities and rejects malformed capability lists', () => {
+  const snapshot = {
+    kind: 'activity-snapshot',
+    runtimeId: 'worker',
+    taskCapabilities: ['durable-timers', 'ordered-task-observation'],
+    executions: [],
+  };
+  expect(parseRuntimeActivitySnapshot(snapshot)).toEqual(snapshot);
+  expect(
+    parseRuntimeActivitySnapshot({ ...snapshot, taskCapabilities: ['durable-timers', 1] }),
+  ).toBeUndefined();
+});

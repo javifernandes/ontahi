@@ -1,5 +1,11 @@
 import {
   executeTaskCheckpointStep,
+  materializeTaskExecutionInteraction,
+  materializeTaskEventWait,
+  type AnyEventDeclaration,
+  validateTaskInteractionResponse,
+  type TaskInteractionResponse,
+  type TaskInteractionResponseContext,
   traceRuntimeEffect,
   withOperationExecutionContext,
   type TaskDefinition,
@@ -17,7 +23,12 @@ type Attempt = {
 };
 
 const canResume = (run: TaskRunSource) =>
-  run.status === 'queued' || run.status === 'running' || run.status === 'failed';
+  run.status === 'queued' ||
+  run.status === 'running' ||
+  (run.status === 'failed' && !run.error) ||
+  (run.status === 'waiting' &&
+    (run.checkpoint?.timer !== undefined || run.checkpoint?.eventWait !== undefined) &&
+    !run.checkpoint.interaction);
 
 const expiresAt = (runtime: TaskRunSource['runtime']) =>
   Date.parse(runtime?.executionLease?.expiresAt ?? '') || 0;
@@ -28,6 +39,9 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
   storage,
   readInput,
   publish,
+  authorizeInteraction,
+  authorizeRun,
+  events,
   onChange,
   onError,
   leaseMs = 3000,
@@ -37,6 +51,16 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
   readInput(run: TaskRunSource): TInput;
   /** Idempotent by run identity, including replay after an ambiguous publication. */
   publish(run: TaskRunSource, result: TResult): Promise<void>;
+  authorizeInteraction?(
+    run: TaskRunSource,
+    context: TaskInteractionResponseContext,
+  ): boolean | Promise<boolean>;
+  events?: {
+    declarations: readonly AnyEventDeclaration[];
+    pollEventWait(ref: TaskRunIdentity): Promise<boolean>;
+  };
+  /** Revalidate host authority from trusted state before a recovered step or publisher runs. */
+  authorizeRun?(run: TaskRunSource): boolean | Promise<boolean>;
   onChange?(): void;
   onError?(error: unknown): void;
   leaseMs?: number;
@@ -47,9 +71,11 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 30 || leaseMs > 2_147_483_647)
     throw new RangeError('Browser Task lease must be between 30 and 2147483647 milliseconds.');
 
+  const eventDeclarations = new Map(events?.declarations.map(event => [event.id, event]));
   const observeSnapshots = storage.observeSnapshots?.bind(storage);
   const active = new Map<string, Attempt>();
   const stopped = new Set<string>();
+  const wakeRequested = new Set<string>();
   const cancelling = new Map<string, Promise<boolean>>();
   const runEffect = Effect.runPromise;
 
@@ -62,7 +88,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
     while (!signal.aborted) {
       const run = await runEffect(storage.loadSource(ref));
       if (!canResume(run) || !run.checkpoint || signal.aborted) return undefined;
-      const remaining = expiresAt(run.runtime) - Date.now();
+      if (run.status === 'waiting' && run.checkpoint.eventWait) {
+        if (!events) return undefined;
+        if (!(await events.pollEventWait(ref))) await runEffect(Effect.sleep(100), { signal });
+        continue;
+      }
+      const timer = run.status === 'waiting' ? run.checkpoint.timer : undefined;
+      const remaining = Math.max(expiresAt(run.runtime), timer?.dueAtMs ?? 0) - Date.now();
       if (remaining > 0) {
         await runEffect(Effect.sleep(Math.min(remaining, leaseMs)), { signal });
         continue;
@@ -77,7 +109,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
           updateIfStatus(
             ref,
             run.status,
-            { runtime, status: 'running' },
+            {
+              runtime,
+              status: 'running',
+              ...(timer
+                ? { checkpoint: { version: 1 as const, state: run.checkpoint.state } }
+                : {}),
+            },
             {
               runtime: run.runtime,
               leaseState: 'available',
@@ -107,6 +145,8 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
     const { signal } = attempt.controller;
     active.set(runId, attempt);
     stopped.delete(runId);
+    let parked = false;
+    let parking = false;
 
     // Serialize our renewals and writes so each CAS uses the latest expiry for this token.
     let pending: Promise<unknown> = Promise.resolve();
@@ -133,7 +173,7 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
     const renew = (publication = false) =>
       serialize(async () => {
         const lease = attempt.runtime?.executionLease;
-        if (!lease || signal.aborted) return false;
+        if (!lease || signal.aborted || parking) return false;
         const runtime = {
           ...attempt.runtime!,
           ...(publication ? { publicationPending: true } : {}),
@@ -172,6 +212,15 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
         Math.floor(leaseMs / 3),
       );
       try {
+        const checkAuthority = async () => {
+          if (authorizeRun && !(await authorizeRun(run))) {
+            throw {
+              reason: 'task_execution_access_denied',
+              message: 'Task execution authority was denied.',
+            };
+          }
+        };
+        await checkAuthority();
         const execute = Effect.gen(function* () {
           const input = readInput(run);
           let checkpoint = persisted;
@@ -198,24 +247,71 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
                   ),
               },
             });
-            if (transition.kind === 'complete') return transition.result;
-            if (transition.kind !== 'continue')
-              return yield* Effect.dieMessage(
-                `Unsupported browser Task transition: ${transition.kind}`,
-              );
+            if (
+              transition.kind === 'complete' ||
+              transition.kind === 'timer' ||
+              transition.kind === 'interaction' ||
+              transition.kind === 'event'
+            )
+              return transition;
             checkpoint = { version: 1, state: transition.state };
             if (!(yield* Effect.promise(() => writeOwned({ checkpoint }))))
               return yield* Effect.interrupt;
           }
         });
-        const result = await runEffect(
-          withOperationExecutionContext(execute, {
+        const execution = await runEffect(
+          withOperationExecutionContext(Effect.either(execute), {
             scope: runId,
             telemetrySpanName: task.id,
             resources: new Map(),
           }),
           { signal },
         );
+        if (execution._tag === 'Left') throw execution.left;
+        const transition = execution.right;
+        if (
+          transition.kind === 'timer' ||
+          transition.kind === 'interaction' ||
+          transition.kind === 'event'
+        ) {
+          const checkpoint = { version: 1 as const, state: transition.state };
+          const lease = attempt.runtime?.executionLease;
+          if (!lease) return;
+          const wait = await (async () => {
+            switch (transition.kind) {
+              case 'interaction':
+                return {
+                  interaction: await runEffect(
+                    materializeTaskExecutionInteraction(ref, transition.interaction),
+                  ),
+                };
+              case 'event':
+                if (!events) throw new Error('Retained Task Events require a browser Event store.');
+                return {
+                  eventWait: materializeTaskEventWait(ref, transition.event, eventDeclarations),
+                };
+              case 'timer': {
+                const dueAt = new Date(transition.dueAt);
+                if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt)
+                  throw new Error('A Task timer requires a UTC ISO instant.');
+                return { timer: { dueAtMs: dueAt.getTime() } };
+              }
+            }
+          })();
+          parking = true;
+          const saved = await writeOwned({
+            status: 'waiting',
+            checkpoint: { ...checkpoint, ...wait },
+            runtime: {
+              ...attempt.runtime!,
+              executionLease: { ...lease, expiresAt: new Date(0).toISOString() },
+            },
+          });
+          parked = Boolean(saved) && transition.kind !== 'interaction';
+          return;
+        }
+        await checkAuthority();
+        const result = transition.result;
         while (cancelling.has(runId)) await cancelling.get(runId)?.catch(() => false);
         if (signal.aborted) return;
         attempt.publishing = true;
@@ -236,7 +332,22 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
         if (signal.aborted) throw error;
         stopped.add(runId);
         try {
-          if (await writeOwned({ status: 'failed' })) stopped.delete(runId);
+          const failure =
+            typeof error === 'object' &&
+            error !== null &&
+            'reason' in error &&
+            typeof error.reason === 'string' &&
+            'message' in error &&
+            typeof error.message === 'string'
+              ? { code: error.reason, message: error.message }
+              : undefined;
+          if (
+            await writeOwned({
+              status: 'failed',
+              ...(failure ? { error: failure, completedAt: new Date().toISOString() } : {}),
+            })
+          )
+            stopped.delete(runId);
         } catch (storageError) {
           onError?.(storageError);
         }
@@ -264,12 +375,24 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
       .finally(() => {
         active.delete(runId);
         onChange?.();
-        if (attempt.retry && retries > 0) setTimeout(() => resume(runId, 0, retries - 1), 50);
+        const wake = wakeRequested.delete(runId);
+        if ((parked || wake) && !signal.aborted) resume(runId);
+        else if (attempt.retry && retries > 0) setTimeout(() => resume(runId, 0, retries - 1), 50);
       });
     onChange?.();
   };
 
   return {
+    capabilities: Object.freeze([
+      'checkpoints',
+      'renewable-leases',
+      'durable-timers',
+      'cancel-before-publication',
+      ...(observeSnapshots ? ['ordered-task-observation'] : []),
+      ...(events ? ['retained-events', 'event-deadlines'] : []),
+      ...(authorizeInteraction ? ['interaction-responses'] : []),
+      ...(authorizeRun ? ['host-authority-revalidation'] : []),
+    ]),
     resume: (runId: string, delay?: number) => resume(runId, delay),
     observe: observeSnapshots
       ? (runId: string) => observeSnapshots({ taskId: task.id, runId })
@@ -279,13 +402,49 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
     get running() {
       return active.size;
     },
+    respondToInteraction: async (
+      runId: string,
+      response: TaskInteractionResponse,
+      context: TaskInteractionResponseContext,
+    ): Promise<boolean> => {
+      const ref = { taskId: task.id, runId };
+      const run = await runEffect(storage.loadSource(ref));
+      const checkpoint = run.checkpoint;
+      if (run.status !== 'waiting' || !checkpoint?.interaction) return false;
+      if (!(await authorizeInteraction?.(run, context))) return false;
+      if (
+        'decision' in response &&
+        response.decision !== 'approve' &&
+        response.decision !== 'reject'
+      )
+        return false;
+      await runEffect(validateTaskInteractionResponse(ref, checkpoint.interaction, response));
+      const snapshot = await runEffect(
+        updateIfStatus(
+          ref,
+          'waiting',
+          {
+            status: 'running',
+            checkpoint: { version: 1, state: checkpoint.state, response },
+          },
+          { runtime: run.runtime, leaseState: 'available' },
+        ),
+      );
+      if (!snapshot) return false;
+      if (active.has(runId)) wakeRequested.add(runId);
+      else resume(runId);
+      onChange?.();
+      return true;
+    },
     cancel: (runId: string): Promise<boolean> => {
       if (cancelling.has(runId) || active.get(runId)?.publishing) return Promise.resolve(false);
       const ref = { taskId: task.id, runId };
       const decide = async () => {
         for (;;) {
           const run = await runEffect(storage.loadSource(ref));
-          if (!canResume(run) || run.runtime?.publicationPending) return false;
+          const pendingInteraction = run.status === 'waiting' && run.checkpoint?.interaction;
+          if ((!canResume(run) && !pendingInteraction) || run.runtime?.publicationPending)
+            return false;
           const attempt = active.get(runId);
           if (attempt?.publishing) return false;
           if (

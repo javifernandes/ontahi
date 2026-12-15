@@ -21,7 +21,33 @@ const bundle = await build({
   },
 });
 const workerSource = bundle[0].output.find(chunk => chunk.type === 'chunk').code;
+const provider = new Map();
+const providerRequests = new Map();
+const json = (response, body) => {
+  response.setHeader('Content-Type', 'application/json');
+  response.end(JSON.stringify(body));
+};
 const server = createServer((request, response) => {
+  if (request.url?.startsWith('/effect/')) {
+    const ref = decodeURIComponent(request.url.slice('/effect/'.length));
+    const record = provider.get(ref);
+    if (request.method === 'GET') {
+      if (!record) json(response, { kind: 'confirmed-absent' });
+      else if (ref.startsWith('ambiguous-')) json(response, { kind: 'unknown' });
+      else json(response, { kind: 'found', result: record });
+      return;
+    }
+    if (request.method === 'POST') {
+      providerRequests.set(ref, (providerRequests.get(ref) ?? 0) + 1);
+      if (record) {
+        json(response, record);
+        return;
+      }
+      provider.set(ref, { externalReference: ref, receipt: `receipt:${ref}` });
+      // Commit in the provider and hold the response until Chromium shuts down.
+      return;
+    }
+  }
   if (request.url === '/worker.js') {
     response.setHeader('Content-Type', 'text/javascript');
     response.end(workerSource);
@@ -186,6 +212,244 @@ try {
   );
   console.log(
     'A replacement executor claimed the same run and observers replayed its ordered history.',
+  );
+
+  const timerRun = 'one-shot-timer';
+  const dueAtMs = Date.now() + 4000;
+  const dueAt = new Date(dueAtMs).toISOString();
+  const parked = await call(page, 'storage-timer-start', dueAt, timerRun, 'timer-original');
+  assert.equal(parked.source.status, 'waiting');
+  assert.equal(parked.source.checkpoint.timer.dueAtMs, dueAtMs);
+  assert.equal(parked.publications, 0);
+  assert.ok(Date.now() < dueAtMs);
+  await context.close();
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, dueAtMs - Date.now())));
+
+  page = await open();
+  assert.equal((await call(page, 'storage-timer-read', undefined, timerRun)).status, 'waiting');
+  const timerOwners = await Promise.all([
+    call(page, 'storage-timer-resume', undefined, timerRun, 'timer-replacement-a'),
+    call(page, 'storage-timer-resume', undefined, timerRun, 'timer-replacement-b'),
+  ]);
+  assert.equal(
+    timerOwners.reduce((sum, owner) => sum + owner.publications, 0),
+    1,
+  );
+  for (const owner of timerOwners) {
+    assert.equal(owner.source.runId, timerRun);
+    assert.equal(owner.source.status, 'completed');
+    assert.equal(owner.source.result, 'timer fired');
+    assert.equal(owner.source.checkpoint, undefined);
+  }
+  assert.deepEqual(await call(page, 'storage-timer-history', undefined, timerRun), [
+    'queued',
+    'running',
+    'waiting',
+    'running',
+    'completed',
+  ]);
+  console.log('One replacement resumed the original timer once after its deadline.');
+
+  const approval = 'durable-approval';
+  const pending = await call(
+    page,
+    'storage-interaction-start',
+    undefined,
+    approval,
+    'approval-original',
+  );
+  assert.equal(pending.source.status, 'waiting');
+  assert.equal(pending.source.checkpoint.interaction.id, 'approve-summary');
+  assert.equal(pending.publications, 0);
+  await context.close();
+
+  page = await open();
+  const denied = await call(
+    page,
+    'storage-interaction-respond',
+    'denied',
+    approval,
+    'approval-denied',
+  );
+  assert.equal(denied.accepted, false);
+  assert.equal(denied.source.status, 'waiting');
+  const responses = await Promise.all([
+    call(page, 'storage-interaction-respond', undefined, approval, 'approval-replacement-a'),
+    call(page, 'storage-interaction-respond', undefined, approval, 'approval-replacement-b'),
+  ]);
+  assert.equal(responses.filter(response => response.accepted).length, 1);
+  assert.equal(
+    responses.reduce((sum, response) => sum + response.publications, 0),
+    1,
+  );
+  const completed = responses.find(response => response.accepted).source;
+  assert.equal(completed.runId, approval);
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.result, 'approved');
+  assert.deepEqual(await call(page, 'storage-interaction-history', undefined, approval), [
+    'queued',
+    'running',
+    'waiting',
+    'running',
+    'running',
+    'completed',
+  ]);
+  console.log('An authorized approval resumed the same run once after reopening.');
+
+  const eventRun = 'retained-event';
+  const waitingForEvent = await call(
+    page,
+    'storage-event-start',
+    undefined,
+    eventRun,
+    'event-original',
+  );
+  assert.equal(waitingForEvent.source.status, 'waiting');
+  assert.deepEqual(waitingForEvent.source.checkpoint.eventWait.correlation, { runId: eventRun });
+  assert.equal(waitingForEvent.publications, 0);
+  await context.close();
+
+  page = await open();
+  await call(page, 'storage-event-retain', 'unrelated', eventRun, 'event-ingress');
+  const accepted = await call(page, 'storage-event-retain', 'matching', eventRun, 'event-ingress');
+  assert.deepEqual(
+    await call(page, 'storage-event-retain', 'matching', eventRun, 'event-ingress'),
+    accepted,
+  );
+  assert.equal((await call(page, 'storage-event-read', undefined, eventRun)).status, 'waiting');
+  await context.close();
+
+  page = await open();
+  const eventOwners = await Promise.all([
+    call(page, 'storage-event-resume', undefined, eventRun, 'event-replacement-a'),
+    call(page, 'storage-event-resume', undefined, eventRun, 'event-replacement-b'),
+  ]);
+  assert.equal(
+    eventOwners.reduce((sum, owner) => sum + owner.publications, 0),
+    1,
+  );
+  for (const owner of eventOwners) {
+    assert.equal(owner.source.runId, eventRun);
+    assert.equal(owner.source.status, 'completed');
+    assert.equal(owner.source.result, 'retained summary');
+  }
+  assert.deepEqual(await call(page, 'storage-event-history', undefined, eventRun), [
+    'queued',
+    'running',
+    'waiting',
+    'running',
+    'running',
+    'completed',
+  ]);
+  console.log('A matching retained Event resumed the original run once across host replacements.');
+
+  const early = 'deadline-early';
+  const late = 'deadline-late';
+  const retryId = 'retry-succeeds';
+  const exhaustedId = 'retry-exhausts';
+  const [earlyWait, lateWait, retryWait, exhaustWait] = await Promise.all([
+    call(page, 'storage-event-deadline-start', undefined, early, 'deadline-original-a'),
+    call(page, 'storage-event-deadline-start', undefined, late, 'deadline-original-b'),
+    call(page, 'storage-retry-start', undefined, retryId, 'retry-original-a'),
+    call(page, 'storage-retry-start', undefined, exhaustedId, 'retry-original-b'),
+  ]);
+  assert.equal(retryWait.status, 'waiting');
+  assert.equal(exhaustWait.status, 'waiting');
+  assert.equal(retryWait.checkpoint.state.retry.attempt, 2);
+  assert.equal(retryWait.checkpoint.state.retry.policy.maxAttempts, 2);
+  assert.ok(retryWait.checkpoint.timer.dueAtMs > Date.now());
+  await context.close();
+
+  page = await open();
+  const earlyEvent = await call(
+    page,
+    'storage-event-retain',
+    'early-event',
+    early,
+    'deadline-ingress',
+  );
+  assert.ok(earlyEvent.occurredAt < earlyWait.source.checkpoint.eventWait.timeoutAt);
+  const wakeAt = Math.max(
+    Date.parse(lateWait.source.checkpoint.eventWait.timeoutAt),
+    Date.parse(earlyWait.source.checkpoint.eventWait.timeoutAt),
+    retryWait.checkpoint.timer.dueAtMs,
+    exhaustWait.checkpoint.timer.dueAtMs,
+  );
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, wakeAt - Date.now()) + 30));
+  const lateEvent = await call(
+    page,
+    'storage-event-retain',
+    'late-event',
+    late,
+    'deadline-ingress',
+  );
+  assert.ok(lateEvent.occurredAt >= lateWait.source.checkpoint.eventWait.timeoutAt);
+  await context.close();
+
+  page = await open();
+  const [won, timed, retried, exhausted] = await Promise.all([
+    call(page, 'storage-event-deadline-resume', undefined, early, 'deadline-replacement-a'),
+    call(page, 'storage-event-deadline-resume', undefined, late, 'deadline-replacement-b'),
+    call(page, 'storage-retry-resume', undefined, retryId, 'retry-replacement-a'),
+    call(page, 'storage-retry-resume', undefined, exhaustedId, 'retry-replacement-b'),
+  ]);
+  assert.equal(won.source.result, 'retained summary');
+  assert.equal(timed.source.result, 'deadline elapsed');
+  assert.equal(won.publications, 1);
+  assert.equal(timed.publications, 1);
+  assert.deepEqual(retried.result, {
+    attempt: 2,
+    providerKey: retryWait.checkpoint.state.retry.prepared.providerKey,
+  });
+  assert.equal(retried.runId, retryId);
+  assert.equal(exhausted.status, 'failed');
+  assert.equal(exhausted.error.code, 'task_effect_retry_exhausted');
+  assert.equal(exhausted.checkpoint.state.retry.attempt, 2);
+  assert.equal(
+    (await call(page, 'storage-retry-resume', undefined, exhaustedId, 'retry-exhausted-check'))
+      .status,
+    'failed',
+  );
+  console.log('Event deadlines and retry budgets survived browser shutdown.');
+
+  const effectIds = ['recoverable-effect', 'ambiguous-effect'];
+  await Promise.all(effectIds.map(id => call(page, 'storage-effect-start', undefined, id, id)));
+  const waitForCommit = async () => {
+    const deadline = Date.now() + 5000;
+    while (!effectIds.every(id => provider.has(id))) {
+      if (Date.now() >= deadline) throw new Error('Provider did not receive both writes');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
+  await waitForCommit();
+  const authorityId = 'revoked-effect';
+  await call(page, 'storage-effect-seed', undefined, authorityId, authorityId);
+  await context.close();
+
+  page = await open();
+  const [recoveredEffect, ambiguousEffect, deniedEffect] = await Promise.all([
+    ...effectIds.map(id => call(page, 'storage-effect-resume', undefined, id, id)),
+    call(page, 'storage-effect-resume', 'denied', authorityId, authorityId),
+  ]);
+  assert.equal(recoveredEffect.runId, effectIds[0]);
+  assert.equal(recoveredEffect.status, 'completed');
+  assert.equal(ambiguousEffect.status, 'failed');
+  assert.equal(ambiguousEffect.error.code, 'task_effect_outcome_ambiguous');
+  assert.equal(ambiguousEffect.checkpoint.state.externalReference, effectIds[1]);
+  assert.equal(deniedEffect.status, 'failed');
+  assert.equal(deniedEffect.error.code, 'task_execution_access_denied');
+  assert.deepEqual(
+    effectIds.map(id => providerRequests.get(id)),
+    [1, 1],
+  );
+  assert.equal(providerRequests.has(authorityId), false);
+  assert.equal(
+    (await call(page, 'storage-effect-resume', undefined, effectIds[1], 'ambiguous-check')).status,
+    'failed',
+  );
+  assert.equal(providerRequests.get(effectIds[1]), 1);
+  console.log(
+    'External effects reconciled after lost replies, and revoked runs made no provider write.',
   );
 
   console.log(

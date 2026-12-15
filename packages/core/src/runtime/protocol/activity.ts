@@ -17,6 +17,7 @@ export type RuntimeActivityExecution = {
 export type RuntimeActivitySnapshot = {
   readonly kind: 'activity-snapshot';
   readonly runtimeId: string;
+  readonly taskCapabilities?: readonly string[];
   readonly executions: readonly RuntimeActivityExecution[];
 };
 
@@ -53,7 +54,17 @@ export const parseRuntimeActivitySnapshot = (value: unknown): RuntimeActivitySna
   isRecord(value) &&
   value.kind === 'activity-snapshot' &&
   typeof value.runtimeId === 'string' &&
+  (value.taskCapabilities === undefined ||
+    (Array.isArray(value.taskCapabilities) &&
+      value.taskCapabilities.every(item => typeof item === 'string'))) &&
   Array.isArray(value.executions) &&
   value.executions.every(isExecution)
-    ? { kind: value.kind, runtimeId: value.runtimeId, executions: value.executions }
+    ? {
+        kind: value.kind,
+        runtimeId: value.runtimeId,
+        ...(value.taskCapabilities === undefined
+          ? {}
+          : { taskCapabilities: value.taskCapabilities }),
+        executions: value.executions,
+      }
     : undefined;

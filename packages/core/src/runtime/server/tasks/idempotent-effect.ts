@@ -5,7 +5,6 @@ import { Effect } from 'effect';
 import type { DurableExternalEffectMetadata } from '../../../model/operation/definition.js';
 import {
   assertValidDomainOperationExecution,
-  operationRetryDelayMs,
   type OperationRetryPolicy,
 } from '../../../model/operation/execution-policy.js';
 import {
@@ -15,6 +14,7 @@ import {
   type JsonValue,
 } from '../../../value/json.js';
 
+import { runTaskRetryAttempt } from './retry-attempt.js';
 import type { TaskFailure, TaskRunIdentity } from './types.js';
 
 type PreparedIdempotentTaskEffect<TInput extends JsonValue> = {
@@ -30,10 +30,6 @@ type IdempotentTaskEffectRetry<TInput extends JsonValue> = {
   attempt: number;
   policy: OperationRetryPolicy;
 };
-
-type IdempotentTaskEffectAttempt<TInput extends JsonValue, TResult> =
-  | { kind: 'success'; result: TResult }
-  | { kind: 'retry'; dueAt: string; retry: IdempotentTaskEffectRetry<TInput> };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -138,48 +134,7 @@ export const defineIdempotentTaskEffect = <TInput extends JsonValue, TResult>(de
       };
     },
     /** Runs one logical attempt. Persist a retry result together with its timer transition. */
-    runAttempt: (
-      retry: IdempotentTaskEffectRetry<TInput>,
-    ): Effect.Effect<IdempotentTaskEffectAttempt<TInput, TResult>, TaskFailure> =>
-      Effect.suspend(() => {
-        const { prepared, attempt, policy } = retry;
-        if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > policy.maxAttempts) {
-          return Effect.fail({
-            reason: 'task_effect_checkpoint_invalid',
-            message: 'Checkpoint contains an invalid effect attempt.',
-          });
-        }
-        return run(prepared).pipe(
-          Effect.map(result => ({ kind: 'success' as const, result })),
-          Effect.catchAll(failure => {
-            if (
-              failure.reason === 'task_effect_outcome_ambiguous' ||
-              failure.reason === 'task_effect_checkpoint_invalid' ||
-              !policy.when.includes(failure.reason)
-            )
-              return Effect.fail(failure);
-            if (attempt === policy.maxAttempts) {
-              return Effect.fail({
-                reason: 'task_effect_retry_exhausted',
-                message: `Effect exhausted ${attempt} attempts (${failure.reason}): ${failure.message}`,
-              });
-            }
-            const dueAt = new Date(
-              Date.now() + Math.ceil(operationRetryDelayMs(policy.backoff, attempt)),
-            );
-            if (!Number.isFinite(dueAt.getTime()) || dueAt.getTime() >= prepared.retryUntil) {
-              return Effect.fail({
-                reason: 'task_effect_retry_window_exhausted',
-                message: 'The next retry would fall outside the provider idempotency window.',
-              });
-            }
-            return Effect.succeed({
-              kind: 'retry' as const,
-              dueAt: dueAt.toISOString(),
-              retry: { ...retry, attempt: attempt + 1 },
-            });
-          }),
-        );
-      }),
+    runAttempt: (retry: IdempotentTaskEffectRetry<TInput>) =>
+      runTaskRetryAttempt(retry, run(retry.prepared)),
   };
 };

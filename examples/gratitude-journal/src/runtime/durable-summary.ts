@@ -141,6 +141,7 @@ export const createDurableSummaryHost = (
   });
 
   return {
+    capabilities: executor.capabilities,
     list: async () =>
       (await list()).map(run => ({
         id: run.runId,
@@ -150,7 +151,7 @@ export const createDurableSummaryHost = (
             ? ('completed' as const)
             : run.status === 'failed' || executor.isStopped(run.runId)
               ? ('failed' as const)
-              : executor.isActive(run.runId)
+              : run.status !== 'waiting' && executor.isActive(run.runId)
                 ? ('running' as const)
                 : ('waiting' as const),
       })),
@@ -161,7 +162,12 @@ export const createDurableSummaryHost = (
       (recovery ??= (async () => {
         await importLegacyRuns();
         for (const run of await list()) {
-          if (run.status === 'queued' || run.status === 'running' || run.status === 'failed')
+          if (
+            run.status === 'queued' ||
+            run.status === 'running' ||
+            run.status === 'failed' ||
+            run.status === 'waiting'
+          )
             executor.resume(run.runId);
         }
       })().catch(error => {

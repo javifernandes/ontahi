@@ -1,3 +1,9 @@
+import { graphSchema } from '@ontahi/core';
+import {
+  defineEvent,
+  reconcileTaskEffect,
+  runTaskRetryAttempt,
+} from '@ontahi/core/runtime/operation-host';
 import {
   createBrowserCheckpointExecutor,
   createIndexedDbTaskStorage,
@@ -291,7 +297,310 @@ const proveLegacyUpgrade = async () => {
     after: (await Effect.runPromise(upgraded.loadSource(good))).status,
   };
 };
+const SummaryReady = defineEvent({
+  id: 'Journal.summaryReady',
+  version: 1,
+  description: 'A Journal summary is ready to publish.',
+  payload: graphSchema.object({ summary: graphSchema.string() }),
+});
+
+const executeWait = async ({ action, runId, token }) => {
+  const interaction = action.startsWith('storage-interaction-');
+  const eventWait = action.startsWith('storage-event-');
+  const deadlineWait = action.startsWith('storage-event-deadline-');
+  const ref = {
+    taskId: eventWait ? 'Journal.event' : interaction ? 'Journal.interaction' : 'Journal.timer',
+    runId,
+  };
+  if (action === 'storage-event-retain') {
+    return taskStorage.retainEvent(
+      {
+        ...SummaryReady.emit({
+          summary: token === 'unrelated' ? 'wrong summary' : 'retained summary',
+        }),
+        correlation: { runId: token === 'unrelated' ? 'another-run' : runId },
+      },
+      `${runId}:${token}`,
+    );
+  }
+  if (action.endsWith('-read')) return Effect.runPromise(taskStorage.loadSource(ref));
+  if (action.endsWith('-history')) {
+    const history = await Effect.runPromise(
+      taskStorage.observeSnapshots(ref).pipe(
+        Stream.takeUntil(snapshot => snapshot.status === 'completed'),
+        Stream.runCollect,
+        Effect.timeout('8 seconds'),
+      ),
+    );
+    return Chunk.toReadonlyArray(history).map(snapshot => snapshot.status);
+  }
+
+  const parking = action.endsWith('-start');
+  const done = await Effect.runPromise(Deferred.make());
+  let publications = 0;
+  const task = {
+    id: ref.taskId,
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => ({ step: 'park' }),
+      steps: {
+        park: {
+          run: ({ input }) => {
+            const state = { step: 'finish' };
+            if (eventWait)
+              return Effect.succeed({
+                kind: 'event',
+                event: {
+                  declaration: SummaryReady,
+                  correlation: { runId },
+                  ...(deadlineWait ? { timeoutMs: 4000, onTimeout: 'continue' } : {}),
+                },
+                state,
+              });
+            if (interaction)
+              return Effect.succeed({
+                kind: 'interaction',
+                interaction: {
+                  id: 'approve-summary',
+                  prompt: 'Publish the summary?',
+                  proposal: { id: 'summary', summary: 'Publish the summary', requests: [{}] },
+                },
+                state,
+              });
+            return Effect.succeed({ kind: 'timer', dueAt: input.dueAt, state });
+          },
+        },
+        finish: {
+          run: ({ input, response, event }) =>
+            Effect.sync(() => {
+              if (eventWait) {
+                if (!event && runId.startsWith('deadline-'))
+                  return { kind: 'complete', result: 'deadline elapsed' };
+                if (event?.payload.summary !== 'retained summary')
+                  throw new Error('Matching Event missing');
+                return { kind: 'complete', result: event.payload.summary };
+              }
+              if (interaction) {
+                if (response?.decision !== 'approve') throw new Error('Approval response missing');
+                return { kind: 'complete', result: 'approved' };
+              }
+              if (Date.now() < Date.parse(input.dueAt)) throw new Error('Timer fired early');
+              return { kind: 'complete', result: 'timer fired' };
+            }),
+        },
+      },
+    },
+  };
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage: taskStorage,
+    ...(eventWait
+      ? {
+          events: { declarations: [SummaryReady], pollEventWait: taskStorage.pollEventWait },
+        }
+      : {}),
+    authorizeInteraction: (_run, { actor }) => actor.kind === 'system',
+    readInput: run => run.input,
+    publish: async () => {
+      publications += 1;
+    },
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(done, undefined));
+    },
+  });
+  if (parking)
+    await Effect.runPromise(
+      taskStorage.create({
+        ...ref,
+        input: interaction ? {} : { dueAt: token },
+        checkpoint: { version: 1, state: task.execution.initial() },
+      }),
+    );
+  const waiting = parking
+    ? Effect.runPromise(
+        taskStorage.observeSnapshots(ref).pipe(
+          Stream.filter(snapshot => snapshot.status === 'waiting'),
+          Stream.runHead,
+          Effect.timeout('8 seconds'),
+        ),
+      )
+    : undefined;
+  let accepted;
+  if (interaction && !parking) {
+    accepted = await executor.respondToInteraction(
+      runId,
+      { interactionId: 'approve-summary', decision: 'approve' },
+      { actor: { kind: token === 'denied' ? 'anonymous' : 'system' } },
+    );
+  } else executor.resume(runId);
+  if (waiting) await waiting;
+  else if (accepted !== false)
+    await Effect.runPromise(Deferred.await(done).pipe(Effect.timeout('8 seconds')));
+  return { source: await Effect.runPromise(taskStorage.loadSource(ref)), publications, accepted };
+};
+
+const executeRetry = async ({ action, runId }) => {
+  const ref = { taskId: 'Journal.retry', runId };
+  const start = action === 'storage-retry-start';
+  const done = await Effect.runPromise(Deferred.make());
+  const task = {
+    id: ref.taskId,
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => ({ step: 'attempt' }),
+      steps: {
+        attempt: {
+          run: ({ state }) => {
+            const { retry } = state;
+            const provider = Effect.suspend(() => {
+              if (Date.now() >= retry.prepared.retryUntil)
+                return Effect.fail({
+                  reason: 'task_effect_outcome_ambiguous',
+                  message: 'Provider window expired',
+                });
+              if (retry.attempt === 1 || runId === 'retry-exhausts')
+                return Effect.fail({
+                  reason: 'provider_busy',
+                  message: 'Retryable provider response',
+                });
+              return Effect.succeed({
+                attempt: retry.attempt,
+                providerKey: retry.prepared.providerKey,
+              });
+            });
+            return runTaskRetryAttempt(retry, provider).pipe(
+              Effect.map(outcome =>
+                outcome.kind === 'success'
+                  ? { kind: 'complete', result: outcome.result }
+                  : {
+                      kind: 'timer',
+                      dueAt: outcome.dueAt,
+                      state: { step: 'attempt', retry: outcome.retry },
+                    },
+              ),
+            );
+          },
+        },
+      },
+    },
+  };
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage: taskStorage,
+    readInput: () => undefined,
+    publish: async () => {},
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(done, undefined));
+    },
+  });
+  if (start)
+    await Effect.runPromise(
+      taskStorage.create({
+        ...ref,
+        checkpoint: {
+          version: 1,
+          state: {
+            step: 'attempt',
+            retry: {
+              prepared: { providerKey: `provider:${runId}`, retryUntil: Date.now() + 60000 },
+              attempt: 1,
+              policy: {
+                maxAttempts: 2,
+                when: ['provider_busy'],
+                backoff: { kind: 'fixed', delayMs: 4000 },
+              },
+            },
+          },
+        },
+      }),
+    );
+  const waiting = start
+    ? Effect.runPromise(
+        taskStorage.observeSnapshots(ref).pipe(
+          Stream.filter(snapshot => snapshot.status === 'waiting'),
+          Stream.runHead,
+          Effect.timeout('8 seconds'),
+        ),
+      )
+    : undefined;
+  executor.resume(runId);
+  if (waiting) await waiting;
+  else await Effect.runPromise(Deferred.await(done).pipe(Effect.timeout('8 seconds')));
+  return Effect.runPromise(taskStorage.loadSource(ref));
+};
+
+const executeExternal = async ({ action, runId, token }) => {
+  const ref = { taskId: 'Journal.external', runId };
+  const checkpoint = { version: 1, state: { step: 'publish', externalReference: runId } };
+  if (action === 'storage-effect-start' || action === 'storage-effect-seed')
+    await Effect.runPromise(taskStorage.create({ ...ref, checkpoint }));
+  if (action === 'storage-effect-seed') return;
+
+  const done = await Effect.runPromise(Deferred.make());
+  const task = {
+    id: ref.taskId,
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => checkpoint.state,
+      steps: {
+        publish: {
+          run: ({ state }) =>
+            Effect.succeed({
+              kind: 'complete',
+              result: state.externalReference,
+            }),
+        },
+      },
+    },
+  };
+  const provider = (reference, method) =>
+    Effect.tryPromise({
+      try: async signal => {
+        const response = await fetch(`/effect/${encodeURIComponent(reference)}`, {
+          method,
+          signal,
+        });
+        if (!response.ok) throw new Error(`Provider returned ${response.status}`);
+        return response.json();
+      },
+      catch: () => ({ reason: 'provider_unavailable', message: 'Provider request failed.' }),
+    });
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage: taskStorage,
+    leaseMs: 600,
+    authorizeRun: () => token !== 'denied',
+    readInput: () => undefined,
+    publish: async (_run, reference) => {
+      const result = await Effect.runPromise(
+        Effect.either(
+          reconcileTaskEffect(
+            () => provider(reference, 'GET'),
+            () => provider(reference, 'POST'),
+          ),
+        ),
+      );
+      if (result._tag === 'Left') throw result.left;
+    },
+    onChange: () => {
+      if (executor.running === 0) Effect.runSync(Deferred.succeed(done, undefined));
+    },
+  });
+  executor.resume(runId);
+  if (action === 'storage-effect-start') return;
+  await Effect.runPromise(Deferred.await(done).pipe(Effect.timeout('8 seconds')));
+  return Effect.runPromise(taskStorage.loadSource(ref));
+};
+
 const executeStorage = ({ action, runId, token }) => {
+  if (
+    action.startsWith('storage-timer-') ||
+    action.startsWith('storage-interaction-') ||
+    action.startsWith('storage-event-')
+  )
+    return executeWait({ action, runId, token });
+  if (action.startsWith('storage-effect-')) return executeExternal({ action, runId, token });
+  if (action.startsWith('storage-retry-')) return executeRetry({ action, runId });
   if (action === 'storage-legacy-upgrade') return proveLegacyUpgrade();
   if (action.startsWith('storage-lease-')) return executeLease({ action, runId, token });
   const ref = { taskId: 'Journal.summarize', runId };
