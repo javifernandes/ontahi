@@ -78,3 +78,21 @@ it('shows access denied without showing topology', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
   expect(await screen.findByText('Topology access denied.')).toBeTruthy();
 });
+
+it('falls back to Activity when the topology transport is removed', async () => {
+  const diagnostics = createOntahiDiagnostics();
+  const transport: RuntimeTransport = {
+    request: async request =>
+      createRuntimeProtocolResponse(request, { kind: 'topology-snapshot', targets: [] }),
+  };
+  const panel = render(
+    <OntahiDevtools diagnostics={diagnostics} initiallyOpen runtimeTopologyTransport={transport} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
+  expect(await screen.findByText('No visible targets.')).toBeTruthy();
+
+  panel.rerender(<OntahiDevtools diagnostics={diagnostics} initiallyOpen />);
+  expect(screen.getByRole('button', { name: /^Activity/, pressed: true })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Runtime traffic' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Runtime topology' })).toBeNull();
+});

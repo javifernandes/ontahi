@@ -73,9 +73,10 @@ export const DevtoolsPanel = ({
     diagnostics.inspect,
     diagnostics.inspect,
   );
-  const [view, setView] = useState<'activity' | 'console' | 'cache' | 'settings' | 'topology'>(
-    'activity',
-  );
+  const [selectedView, setView] = useState<
+    'activity' | 'console' | 'cache' | 'settings' | 'topology'
+  >('activity');
+  const view = selectedView === 'topology' && !runtimeTopologyTransport ? 'activity' : selectedView;
   const [activitySource, setActivitySource] = useState<'local' | 'shared'>('local');
   const [sharedClearRevision, setSharedClearRevision] = useState(0);
   const [hiddenSharedIds, setHiddenSharedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -130,10 +131,8 @@ export const DevtoolsPanel = ({
 
   const renderContent = () => {
     if (view === 'console' && consoleOptions) return null;
-    if (view === 'topology')
-      return runtimeTopologyTransport ? (
-        <RuntimeTopology transport={runtimeTopologyTransport} />
-      ) : null;
+    if (view === 'topology' && runtimeTopologyTransport)
+      return <RuntimeTopology transport={runtimeTopologyTransport} />;
     if (view === 'cache')
       return (
         <CachePanel

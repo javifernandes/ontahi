@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, expectTypeOf, it, vi } from 'vitest';
 
 import {
   createRuntimeProtocolDispatcher,
@@ -6,7 +6,21 @@ import {
   createRuntimeProtocolResponse,
   createRuntimeTopologyClient,
   createRuntimeTopologyHandler,
+  type RuntimeTopologyInspection,
+  type RuntimeTopologySnapshot,
 } from './index.js';
+
+it('preserves the public topology discriminants', () => {
+  expectTypeOf<RuntimeTopologyInspection['kind']>().toEqualTypeOf<
+    'topology-snapshot' | 'topology-denied'
+  >();
+  expectTypeOf<ReturnType<typeof createRuntimeTopologyClient>['inspect']>().returns.toEqualTypeOf<
+    Promise<RuntimeTopologyInspection>
+  >();
+  expectTypeOf<
+    RuntimeTopologySnapshot['targets'][number]['operations'][number]['source']
+  >().toEqualTypeOf<'explicit' | 'default'>();
+});
 
 it('authorizes topology inspection before reading and projects only protocol fields', async () => {
   const inspect = vi.fn(() => ({

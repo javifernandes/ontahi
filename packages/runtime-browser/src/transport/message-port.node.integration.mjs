@@ -466,6 +466,7 @@ test('CLI reads the authorized Classroom topology over Runtime Protocol', async 
     },
   });
   const http = express();
+  http.disable('x-powered-by');
   http.post(
     '/runtime',
     express.json(),
