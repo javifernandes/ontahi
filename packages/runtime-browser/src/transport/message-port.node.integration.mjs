@@ -22,6 +22,7 @@ import {
 } from '@ontahi/core/runtime/protocol';
 import { nodeWorker } from '@ontahi/runtime-browser/node';
 
+import { createTopologyQueries } from './classroom-topology.test-support.mjs';
 import {
   createEvaluationReceiver,
   evaluationId,
@@ -132,7 +133,15 @@ const composeEvaluation = async ({
       if (execution.operationId === evaluationId) localOwners.push(threadId);
     },
   });
-  const deployment = topology({
+  const mainRuntimeId = `thread:${threadId}`;
+  const instances = new Map([[mainRuntimeId, { id: mainRuntimeId, targetId: 'main' }]]);
+  const observeInstance = (targetId, id, owner) => {
+    instances.set(id, { id, targetId });
+    owner.once('exit', () => instances.delete(id));
+  };
+  if (processReceiver)
+    observeInstance('process', `process:${processReceiver.child.pid}`, processReceiver.child);
+  const config = {
     defaultTarget: 'main',
     placements: placement,
     targets: {
@@ -153,6 +162,7 @@ const composeEvaluation = async ({
               data: { filename, hold, admitEvaluation },
               onStart: owner => {
                 worker = owner;
+                observeInstance('worker', `thread:${owner.threadId}`, owner);
                 owner.on('message', execution => executions.push(execution));
               },
             }),
@@ -167,8 +177,15 @@ const composeEvaluation = async ({
           }
         : {}),
     },
+  };
+  const topologyQueries = createTopologyQueries({
+    operationIds: [submissionId, evaluationId],
+    targetIds: Object.keys(config.targets),
+    placements: config.placements,
+    defaultTarget: config.defaultTarget,
+    instances,
   });
-  const runtime = await deployment
+  const runtime = await topology(config)
     .start({
       authorizePlacement: enablePlacement ? () => allowPlacement : undefined,
       checkTarget: (_operationId, targetId) =>
@@ -257,12 +274,14 @@ const composeEvaluation = async ({
     routes,
     executions,
     inspectPlacement,
+    topologyQueries,
     evaluate: async id => (await invoke(evaluationId, { submission: ref(id) })).body,
     submit: async id => (await invoke(submissionId, { submission: ref(id) })).body,
     submitEnvelope: (id, requested) => invoke(submissionId, { submission: ref(id) }, requested),
     read: reader.read,
     async close() {
       await runtime.close();
+      instances.delete(mainRuntimeId);
       await processReceiver?.stop();
       reader.close();
     },
@@ -339,6 +358,26 @@ for (const [target, expectedTransport] of [
       placement: { [evaluationId]: target },
     });
     try {
+      const [placement] = await app.topologyQueries.forOperation(evaluationId);
+      assert.equal(placement.source, 'explicit');
+      assert.equal(placement.target.id, target);
+      assert.deepEqual(placement.target.instances, [
+        {
+          id: app.processReceiver
+            ? `process:${app.processReceiver.child.pid}`
+            : `thread:${app.worker?.threadId ?? threadId}`,
+          targetId: target,
+        },
+      ]);
+      const [submitPlacement] = await app.topologyQueries.forOperation(submissionId);
+      assert.equal(submitPlacement.source, 'default');
+      assert.equal(submitPlacement.target.id, 'main');
+      const [destination] = await app.topologyQueries.forTarget(target);
+      assert.deepEqual(
+        destination.operations.map(operation => operation.id),
+        target === 'main' ? [evaluationId, submissionId] : [evaluationId],
+      );
+
       const owner = app.worker ?? app.processReceiver?.child;
       const workerEntry = owner ? waitForWorkerEntry(owner) : Promise.resolve();
       const [result] = await Promise.all([app.submit('one'), workerEntry]);
@@ -379,6 +418,26 @@ for (const [target, expectedTransport] of [
     }
   });
 }
+
+test('keeps the worker assignment queryable after the worker exits', async t => {
+  const app = await composeEvaluation({
+    filename: await createFixture(t),
+    placement: { [evaluationId]: 'worker' },
+  });
+  try {
+    const [before] = await app.topologyQueries.forTarget('worker');
+    assert.equal(before.instances.length, 1);
+    await app.worker.terminate();
+    const [after] = await app.topologyQueries.forTarget('worker');
+    assert.deepEqual(after, { ...before, instances: [] });
+    const [placement] = await app.topologyQueries.forOperation(evaluationId);
+    assert.equal(placement.target.id, 'worker');
+    assert.deepEqual(placement.target.instances, []);
+    assert.equal(app.executions.length, 0);
+  } finally {
+    await app.close();
+  }
+});
 
 for (const [target, transport] of [
   ['main', 'in-process'],

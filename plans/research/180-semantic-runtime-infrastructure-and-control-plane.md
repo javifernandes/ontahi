@@ -131,6 +131,29 @@ and Projections can represent infrastructure naturally. Compare persistent ident
 runtime projections, time-series observations, and historical events. Avoid introducing a second
 unrelated object model merely because the subject is infrastructure.
 
+#### Classroom topology queries
+
+The [Classroom fixture](../../packages/runtime-browser/src/transport/classroom-topology.test-support.mjs)
+uses Ontahí Entities, Relations and Queries to read a host-local, in-memory projection of the
+composition and its mounted runtimes. The target ID belongs to the composition. The instance
+ID belongs to the lifetime of the mounted thread or process. Each query snapshots the
+host's known instances.
+
+```mermaid
+flowchart LR
+    P["OperationPlacement"] -->|"target"| T["ExecutionTarget"]
+    T -->|"operations"| P
+    T -->|"instances"| I["RuntimeInstance"]
+```
+
+The same queries run before an invocation with in-process, Node worker and HTTP targets.
+Starting at `Submission.evaluate` shows the configured target and its current instances.
+Starting at the target shows its dependent Operations, including assignments through the
+default route. After a worker exits, the host removes its instance and both queries still
+show the assignment. Invocation evidence remains available separately through request
+correlation. The next reflection checkpoint can define how an authorized consumer reads
+these relations and how a host represents health when it cannot observe termination directly.
+
 ### Phase 3: read-only reflection
 
 Define the smallest provider-neutral contract needed by Devtools, Explorer, CLI, and agents. It
@@ -178,7 +201,7 @@ resources to external systems.
 - [ ] Declared, resolved, discovered, and observed topology have non-overlapping meanings.
 - [ ] Existing semantic primitives are evaluated before a new infrastructure object model.
 - [ ] One authority-filtered, secret-free reflection contract serves two independent consumers.
-- [ ] Domain-to-runtime and runtime-to-domain dependency queries are both demonstrable.
+- [x] Domain-to-runtime and runtime-to-domain dependency queries are both demonstrable.
 - [ ] Simulation detects at least missing capability, authority incompatibility, unsupported
       transaction guarantee, and affected active invocation before mutation.
 - [ ] The first mutable proof changes only a local Node worker topology and distinguishes routing,
