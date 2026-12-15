@@ -10,6 +10,7 @@ const fixture = async (
   publish: () => Promise<void>,
   configure?: (storage: ReturnType<typeof createInMemoryTaskStorage>) => void,
   leaseMs?: number,
+  authorizeRun?: () => boolean,
 ) => {
   const storage = createInMemoryTaskStorage();
   configure?.(storage);
@@ -43,6 +44,7 @@ const fixture = async (
     publish,
     readInput: () => undefined,
     leaseMs,
+    authorizeRun,
   });
   executor.resume(run.runId);
   await Effect.runPromise(Deferred.await(started));
@@ -159,3 +161,166 @@ it('reacquires the same run after a transient heartbeat write failure', async ()
   expect(spins).toBe(2);
   expect((await Effect.runPromise(storage.getSnapshot(run))).status).toBe('completed');
 });
+
+it('rechecks host authority after the step and before publication', async () => {
+  let authorized = true;
+  const publish = vi.fn(async () => {});
+  const { executor, storage, run } = await fixture(
+    Effect.sync(() => {
+      authorized = false;
+    }),
+    publish,
+    undefined,
+    undefined,
+    () => authorized,
+  );
+  await vi.waitFor(() => expect(executor.running).toBe(0));
+  expect(publish).not.toHaveBeenCalled();
+  expect(await Effect.runPromise(storage.getSnapshot(run))).toMatchObject({
+    status: 'failed',
+    error: { code: 'task_execution_access_denied' },
+  });
+});
+
+it('replays a publisher after a typed provider failure and keeps terminal outcome separate', async () => {
+  const publish = vi
+    .fn<() => Promise<void>>()
+    .mockRejectedValueOnce({
+      reason: 'provider_unavailable',
+      message: 'Temporary failure',
+    })
+    .mockResolvedValueOnce(undefined);
+  const { executor, storage, run } = await fixture(Effect.void, publish, undefined, 180);
+  await vi.waitFor(() => expect(executor.running).toBe(0));
+  expect(await Effect.runPromise(storage.getSnapshot(run))).toMatchObject({
+    status: 'failed',
+    error: { code: 'provider_unavailable' },
+    completedAt: undefined,
+  });
+  executor.resume(run.runId);
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(executor.running).toBe(0));
+  expect(await Effect.runPromise(storage.getSnapshot(run))).toMatchObject({
+    status: 'completed',
+    error: undefined,
+  });
+});
+
+it('wakes an accepted Interaction when its concurrent cancellation fails to commit', async () => {
+  const storage = createInMemoryTaskStorage();
+  const cancelling = await Effect.runPromise(Deferred.make<void>());
+  const rejectCancellation = await Effect.runPromise(Deferred.make<void>());
+  const update = storage.updateIfStatus!;
+  storage.updateIfStatus = (ref, status, patch, expected) =>
+    patch.status === 'cancelled'
+      ? Deferred.succeed(cancelling, undefined).pipe(
+          Effect.zipRight(Deferred.await(rejectCancellation)),
+          Effect.zipRight(
+            Effect.fail({ reason: 'task_run_store_failed', message: 'Cancellation aborted' }),
+          ),
+        )
+      : update(ref, status, patch, expected);
+
+  const task: TaskDefinition<undefined, string> = {
+    id: 'Fixture.approve',
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: {
+      initial: () => ({ step: 'finish' }),
+      steps: {
+        finish: {
+          run: ({ response }) =>
+            Effect.succeed({ kind: 'complete', result: response?.interactionId ?? 'missing' }),
+        },
+      },
+    },
+  };
+  const ref = { taskId: task.id, runId: 'approval' };
+  await Effect.runPromise(storage.create(ref));
+  await Effect.runPromise(
+    storage.update(ref, {
+      status: 'waiting',
+      checkpoint: {
+        version: 1,
+        state: { step: 'finish' },
+        interaction: {
+          id: 'approve',
+          kind: 'choice',
+          prompt: 'Continue?',
+          createdAt: new Date().toISOString(),
+          options: [{ id: 'yes', label: 'Continue' }],
+        },
+      },
+    }),
+  );
+  const publish = vi.fn(async () => {});
+  const executor = createBrowserCheckpointExecutor({
+    task,
+    storage,
+    publish,
+    readInput: () => undefined,
+    authorizeInteraction: () => true,
+  });
+  const cancellation = executor.cancel(ref.runId);
+  const rejected = expect(cancellation).rejects.toBeDefined();
+  await Effect.runPromise(Deferred.await(cancelling));
+  expect(
+    await executor.respondToInteraction(
+      ref.runId,
+      { interactionId: 'approve', optionId: 'yes' },
+      {
+        actor: { kind: 'system' },
+      },
+    ),
+  ).toBe(true);
+  expect(publish).not.toHaveBeenCalled();
+  await Effect.runPromise(Deferred.succeed(rejectCancellation, undefined));
+  await rejected;
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(executor.running).toBe(0));
+  expect(await Effect.runPromise(storage.getSnapshot(ref))).toMatchObject({
+    status: 'completed',
+    result: 'approve',
+  });
+});
+
+it.each([
+  [{ kind: 'timer', dueAt: 'invalid', state: { step: 'wait' } }, 'task_definition_invalid'],
+  [
+    {
+      kind: 'interaction',
+      interaction: { prompt: '', input: { type: 'string' } },
+      state: { step: 'wait' },
+    },
+    'invalid_task_interaction',
+  ],
+] as const)(
+  'persists a terminal diagnostic for an invalid wait transition',
+  async (transition, code) => {
+    const storage = createInMemoryTaskStorage();
+    const task: TaskDefinition<undefined, void> = {
+      id: 'Fixture.invalidWait',
+      run: () => Effect.dieMessage('Expected checkpoint execution'),
+      execution: {
+        initial: () => ({ step: 'wait' }),
+        steps: { wait: { run: () => Effect.succeed(transition) } },
+      },
+    };
+    const ref = { taskId: task.id, runId: 'invalid' };
+    await Effect.runPromise(
+      storage.create({ ...ref, checkpoint: { version: 1, state: { step: 'wait' } } }),
+    );
+    const executor = createBrowserCheckpointExecutor({
+      task,
+      storage,
+      readInput: () => undefined,
+      publish: async () => {},
+    });
+    executor.resume(ref.runId);
+    await vi.waitFor(() => expect(executor.running).toBe(0));
+    expect(await Effect.runPromise(storage.getSnapshot(ref))).toMatchObject({
+      status: 'failed',
+      error: { code },
+      completedAt: expect.any(String),
+    });
+  },
+);

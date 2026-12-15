@@ -10,13 +10,8 @@ import {
   type JsonValue,
 } from '../../../value/json.js';
 
+import { reconcileTaskEffect, type TaskEffectLookup } from './reconcile-task-effect.js';
 import type { TaskFailure, TaskRunIdentity } from './types.js';
-
-export type TaskEffectLookup<TResult> =
-  | { kind: 'found'; result: TResult }
-  // The provider contract must exclude a still-pending write for this reference.
-  | { kind: 'confirmed-absent' }
-  | { kind: 'unknown' };
 
 type PreparedReconcilableEffect<TInput extends JsonValue> = {
   effectId?: string;
@@ -26,11 +21,6 @@ type PreparedReconcilableEffect<TInput extends JsonValue> = {
 };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-
-const ambiguous = (message: string): TaskFailure => ({
-  reason: 'task_effect_outcome_ambiguous',
-  message,
-});
 
 /** Persist the prepared checkpoint before running a lookup or sending a write. */
 const reconcilable = <TInput extends JsonValue, TResult>({
@@ -84,36 +74,13 @@ const reconcilable = <TInput extends JsonValue, TResult>({
         }
         const input = () => JSON.parse(serialized) as TInput;
         const reference = prepared.externalReference;
-        const find = () =>
-          lookup(input(), reference).pipe(
-            Effect.mapError(failure =>
-              ambiguous(`External reference lookup failed (${failure.reason}): ${failure.message}`),
-            ),
-          );
-        const reconcile = (whenAbsent: () => Effect.Effect<TResult, TaskFailure>) =>
-          Effect.flatMap(find(), match => {
-            if (match.kind === 'found') return Effect.succeed(match.result);
-            if (match.kind === 'confirmed-absent') return whenAbsent();
-            return Effect.fail(ambiguous('External reference lookup was inconclusive.'));
-          });
-
-        return yield* reconcile(() =>
-          execute(input(), reference).pipe(
-            Effect.catchAll(() =>
-              reconcile(() =>
-                execute(input(), reference).pipe(
-                  Effect.catchAll(() =>
-                    reconcile(() =>
-                      Effect.fail(ambiguous('External retry outcome could not be confirmed.')),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+        return yield* reconcileTaskEffect(
+          () => lookup(input(), reference),
+          () => execute(input(), reference),
         );
       }),
   };
 };
 
 export const effect = { reconcilable };
+export type { TaskEffectLookup } from './reconcile-task-effect.js';

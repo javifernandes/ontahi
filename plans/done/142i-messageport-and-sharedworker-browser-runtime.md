@@ -196,7 +196,7 @@ covers the IndexedDB SharedWorker, two independent tabs, and writes after caller
 [MessagePort tests](../../packages/runtime-browser/src/transport/message-port.test.ts) exercise
 transport behavior. The same adapter supports the Node proof in
 [142.2](142j-node-worker-operation-placement.md). Recovery after the worker exits belongs to
-[142.4](../current/142k-browser-local-durable-operation-recovery.md).
+[142.4](142k-browser-local-durable-operation-recovery.md).
 
 ## Follow-up questions
 
