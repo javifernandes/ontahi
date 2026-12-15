@@ -87,7 +87,7 @@ constrains whether clearing a target is valid. Eligibility and other constraints
 changes the runtime can apply.
 
 ```ts
-student.course.assign(course);
+student.currentCourse.assign(course);
 course.students.add(student);
 ```
 
@@ -95,8 +95,8 @@ These two Classroom expressions establish the same connection from opposite endp
 
 | Endpoint                  | Command                                        | Meaning                                                                                             |
 | ------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| To one                    | `student.course.assign(course)`                | Set or replace the target. An optional `ifCurrent` checks which target can be replaced.             |
-| Clearable to one          | `student.course.clear()`                       | Remove the current connection.                                                                      |
+| To one                    | `student.currentCourse.assign(course)`         | Set or replace the target. An optional `ifCurrent` checks which target can be replaced.             |
+| Clearable to one          | `student.currentCourse.clear()`                | Remove the current connection.                                                                      |
 | To many                   | `course.students.add(student)`                 | Establish membership. For an inverse of a to-one edge, this sets the forward endpoint.              |
 | To many                   | `course.students.remove(student)`              | Remove the named member's connection. It must preserve a concurrent reassignment to another course. |
 | Supported ordered to many | `move`, `append`, `prepend`, `before`, `after` | Reposition an existing member using the sequence boundary or a stable Ref anchor.                   |

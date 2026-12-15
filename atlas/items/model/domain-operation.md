@@ -89,9 +89,10 @@ The invocation still carries the complete input. The receiver, the declaring Ent
 and the Principal attempting the action are distinct. A Selection receiver denotes
 one invocation and does not by itself imply an invocation per member.
 
-Input validation checks the shape of the request. An existence requirement such as
-`graphSchema.existingRef(Entity)` can also require the runner to resolve the referenced
-participant under the applicable policy before the body. The operations guide and
+Input validation checks the shape of the request. For immediate Operations,
+`graphSchema.existingRef(Entity)` requires the runner to resolve the referenced
+participant under the applicable policy before the body. The definition rejects
+`graphSchema.existingRef(...)` on durable Operations. The operations guide and
 [receiver research](../../../plans/research/166-semantic-operation-receivers-and-bound-invocation.md)
 describe the supported authoring forms and open questions.
 
@@ -146,9 +147,9 @@ scope. A transaction may use a child scope with provider resources. A durable ru
 continue across several such scopes.
 
 An immediate Operation can require atomic execution across several graph actions.
-The runtime must provide the transaction boundary. Durable execution schedules work
-under a later lifecycle, with its own progress and result. A single atomic boundary
-does not span scheduling and deferred execution.
+The runtime must provide the transaction boundary. A durable Operation definition
+throws if it specifies `execution.atomicity: 'required'`. Scheduling and deferred
+execution have separate lifecycles. The deferred run reports its own progress and result.
 
 One invocation may have multiple attempts under
 [[ontahi.model.operation-execution-resilience|Operation Execution Resilience]].

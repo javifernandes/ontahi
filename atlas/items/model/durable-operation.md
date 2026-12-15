@@ -42,10 +42,11 @@ different states.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> queued : start accepted
+  [*] --> queued : accepted start creates a new run
   queued --> running : execution begins
   running --> waiting : checkpoint a wait
   waiting --> running : matching response or event claimed
+  waiting --> failed : Event wait times out
   running --> completed : final outcome
   running --> failed : terminal failure
   queued --> cancelled : cancel
@@ -53,8 +54,10 @@ stateDiagram-v2
   waiting --> cancelled : cancel
 ```
 
-This map shows the observable lifecycle of an accepted run. A rejected start may
-return a failure without creating a run. Progress is data on the run snapshot.
+This map shows the observable lifecycle of a run created by an accepted start.
+Admission can also return a reference to an existing run. For example,
+`skip-if-completed` can return the completed run for the same admission key. A
+rejected start returns a failure. Progress is data on the run snapshot.
 The runtime may checkpoint and later resume a wait, such as a typed Interaction
 or a supported Event wait. An adapter must support the declared transition.
 
@@ -68,7 +71,7 @@ sequenceDiagram
   participant Executor as Durable executor
 
   Client->>Runtime: operation.invoke with inputs
-  Runtime->>Tasks: Start a run
+  Runtime->>Tasks: Admit the start
   Tasks-->>Runtime: TaskRunRef
   Runtime-->>Client: Accepted with TaskRunRef
   par Execute the run
