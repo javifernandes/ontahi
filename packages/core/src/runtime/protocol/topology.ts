@@ -3,6 +3,7 @@ import { hasOwn, isRecord } from '../../value/object.js';
 
 import {
   isRuntimeProtocolError,
+  isRuntimeProtocolPlacementDecision,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   runtimeProtocolError,
   type RuntimeProtocolPlacementDecision,
@@ -19,6 +20,23 @@ import {
   type RuntimeTransport,
   type RuntimeTransportRequestOptions,
 } from './transport.js';
+
+const authorizePlacementWithSignal = async (
+  authorize: () => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<boolean> => {
+  if (!signal) return authorize();
+  let abort: (() => void) | undefined;
+  const canceled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    return await Promise.race([canceled, authorize()]);
+  } finally {
+    if (abort) signal.removeEventListener('abort', abort);
+  }
+};
 
 const operationRegistry = createRuntimeProtocolRegistry([operationRuntimeProtocolFamily]);
 
@@ -63,6 +81,7 @@ export const topology = ({
       checkTarget,
       onRoute,
       authorizePlacement,
+      reportError,
     }: {
       readonly checkTarget?: (operationId: string, targetId: string) => string | undefined;
       /** Opt in from trusted host composition and authorize disclosure for this invocation. */
@@ -70,6 +89,7 @@ export const topology = ({
         request: RuntimeProtocolRequestEnvelope,
         options?: RuntimeTransportRequestOptions,
       ) => boolean | Promise<boolean>;
+      readonly reportError?: (error: unknown, request: RuntimeProtocolRequestEnvelope) => void;
       readonly onRoute?: (requestId: string, decision: OperationPlacementDecision) => void;
     } = {}) => {
       const mounted: [string, TopologyTargetMount][] = [];
@@ -121,11 +141,18 @@ export const topology = ({
           const requested = request.accepts?.includes(
             RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
           );
+          const signal = options?.signal;
+          signal?.throwIfAborted();
           const allowed =
             requested && authorizePlacement
-              ? await Promise.resolve()
-                  .then(() => authorizePlacement(request, options))
-                  .catch(() => false)
+              ? await authorizePlacementWithSignal(async () => {
+                  try {
+                    return await authorizePlacement(request, options);
+                  } catch (error) {
+                    if (!signal?.aborted) reportError?.(error, request);
+                    return false;
+                  }
+                }, signal)
               : false;
           const receiverRequest =
             requested && !allowed
@@ -136,6 +163,7 @@ export const topology = ({
                   ),
                 }
               : request;
+          signal?.throwIfAborted();
           const response = await route.transport.request(receiverRequest, options);
           if (isRuntimeProtocolError(response)) return response;
           const { metadata, ...envelope } = response;
@@ -170,7 +198,10 @@ export const topology = ({
                   ? 'operation-failed'
                   : 'response-received',
           };
-          const decisions = [decision, ...(placement?.decisions ?? []).slice(0, 31)];
+          const decisions = [decision, ...(placement?.decisions ?? [])]
+            .filter(isRuntimeProtocolPlacementDecision)
+            .slice(0, 32);
+          if (!decisions.length) return execution ? { ...envelope, metadata: execution } : envelope;
           return {
             ...envelope,
             metadata: execution

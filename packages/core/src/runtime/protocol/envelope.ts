@@ -145,7 +145,9 @@ const decisionKeys = new Set([
   'observedRuntimeId',
   'outcome',
 ]);
-const isPlacementDecision = (value: unknown): value is RuntimeProtocolPlacementDecision =>
+export const isRuntimeProtocolPlacementDecision = (
+  value: unknown,
+): value is RuntimeProtocolPlacementDecision =>
   isRecord(value) &&
   hasOnlyKeys(value, decisionKeys) &&
   isRequestId(value.requestId) &&
@@ -165,7 +167,7 @@ const isPlacementMetadata = (value: unknown): value is RuntimeProtocolPlacementM
   (value.decisions === undefined ||
     (Array.isArray(value.decisions) &&
       value.decisions.length <= 32 &&
-      Array.from(value.decisions).every(isPlacementDecision))) &&
+      Array.from(value.decisions).every(isRuntimeProtocolPlacementDecision))) &&
   (value.observedRuntimeId !== undefined || value.decisions !== undefined);
 
 const isExecutionMetadata = (value: unknown): value is RuntimeProtocolResponseMetadata =>

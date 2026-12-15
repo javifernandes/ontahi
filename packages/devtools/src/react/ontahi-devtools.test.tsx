@@ -726,6 +726,7 @@ describe('OntahiDevtools', () => {
       let observationCount = 0;
       const diagnostics = createOntahiDiagnostics({
         capturePayloads: true,
+        requestExecutionPlacement: true,
         redact: value => value,
         createId: () => `observation-${++observationCount}`,
         projectDurableText: snapshot => ({
@@ -809,18 +810,22 @@ describe('OntahiDevtools', () => {
         kind: 'websocket',
         transport: {
           request: vi.fn().mockResolvedValue(
-            createRuntimeProtocolResponse(runtimeRequest, {
-              kind: 'invocation-result',
-              result: {
-                ok: true,
-                kind: 'success',
-                value: {
-                  taskId: 'TodoList.completeAll',
-                  runId: 'run-1',
-                  status: 'queued',
+            createRuntimeProtocolResponse(
+              runtimeRequest,
+              {
+                kind: 'invocation-result',
+                result: {
+                  ok: true,
+                  kind: 'success',
+                  value: {
+                    taskId: 'TodoList.completeAll',
+                    runId: 'run-1',
+                    status: 'queued',
+                  },
                 },
               },
-            }),
+              { placement: { observedRuntimeId: 'observed-worker' } },
+            ),
           ),
           durableOperation: {
             observe: async function* <TResult>(run: TaskRunIdentity) {
@@ -854,6 +859,9 @@ describe('OntahiDevtools', () => {
       expect(
         screen.getByRole('button', { name: 'TodoList.completeAll() websocket completed' }),
       ).toBeTruthy();
+      expect(screen.getByRole('region', { name: 'Execution placement' }).textContent).toContain(
+        'Runtime observed-worker',
+      );
       expect(screen.getAllByText('2 updates').length).toBeGreaterThan(0);
       expect(screen.getByText('Run run-1').closest('header')).toBeTruthy();
       expect(screen.getByRole('group', { name: 'Input · 195 tokens' })).toBeTruthy();

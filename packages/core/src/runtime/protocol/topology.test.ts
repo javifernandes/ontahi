@@ -130,11 +130,13 @@ it('removes unauthorized placement evidence while preserving negotiated mutation
       },
     ),
   );
+  const reportError = vi.fn();
   const runtime = await topology({
     targets: { main: inProcess({ receiver }) },
     placements: {},
     defaultTarget: 'main',
   }).start({
+    reportError,
     authorizePlacement: () => {
       throw new Error('Policy unavailable');
     },
@@ -149,10 +151,56 @@ it('removes unauthorized placement evidence while preserving negotiated mutation
     ],
   });
   const response = await runtime.transport.request(request);
+  expect(reportError).toHaveBeenCalledWith(new Error('Policy unavailable'), request);
   expect(receiver.mock.calls[0]?.[0].accepts).toEqual([
     RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
   ]);
   expect(response).toHaveProperty('metadata.committedMutations');
   expect(response).not.toHaveProperty('metadata.placement');
+  await runtime.close();
+});
+
+it('preserves successful invocations with oversized placement identifiers', async () => {
+  const runtime = await topology({
+    targets: { main: inProcess({ receiver: echo }) },
+    placements: {},
+    defaultTarget: 'main',
+  }).start({ authorizePlacement: () => true });
+  const response = await runtime.transport.request(
+    createRuntimeProtocolRequest({
+      id: 'placement-test',
+      family: 'operation',
+      body: { version: 1, kind: 'invoke', operationId: 'a'.repeat(257), input: {} },
+      accepts: [RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY],
+    }),
+  );
+  expect(response).toHaveProperty('body');
+  expect(response).not.toHaveProperty('metadata.placement');
+  await runtime.close();
+});
+
+it('cancels pending placement authorization before calling the receiver', async () => {
+  const receiver = vi.fn(echo);
+  const authorizePlacement = vi.fn(() => new Promise<boolean>(() => {}));
+  const runtime = await topology({
+    targets: { main: inProcess({ receiver }) },
+    placements: {},
+    defaultTarget: 'main',
+  }).start({ authorizePlacement });
+  const controller = new AbortController();
+  const pending = runtime.transport.request(
+    createRuntimeProtocolRequest({
+      id: 'placement-test',
+      family: 'operation',
+      body: { version: 1, kind: 'invoke', operationId: 'Submission.evaluate', input: {} },
+      accepts: [RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY],
+    }),
+    { signal: controller.signal },
+  );
+  expect(authorizePlacement).toHaveBeenCalledOnce();
+  const reason = new Error('Canceled by caller');
+  controller.abort(reason);
+  await expect(pending).rejects.toBe(reason);
+  expect(receiver).not.toHaveBeenCalled();
   await runtime.close();
 });
