@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { fork } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { threadId } from 'node:worker_threads';
@@ -13,6 +15,8 @@ import { threadId } from 'node:worker_threads';
 import { createEntityRef } from '@ontahi/core';
 import {
   createRuntimeProtocolRequest,
+  createRuntimeProtocolDispatcher,
+  createRuntimeTopologyHandler,
   parseRuntimeProtocolResponse,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   externalTarget,
@@ -20,7 +24,9 @@ import {
   isRuntimeProtocolError,
   topology,
 } from '@ontahi/core/runtime/protocol';
+import { createExpressRuntimeProtocolHandler } from '@ontahi/runtime-express/runtime-protocol';
 import { nodeWorker } from '@ontahi/runtime-browser/node';
+import express from 'express';
 
 import { createTopologyQueries } from './classroom-topology.test-support.mjs';
 import {
@@ -437,6 +443,65 @@ test('keeps the worker assignment queryable after the worker exits', async t => 
   } finally {
     await app.close();
   }
+});
+
+test('CLI reads the authorized Classroom topology over Runtime Protocol', async t => {
+  const classroom = await composeEvaluation({
+    filename: await createFixture(t),
+    placement: { [evaluationId]: 'worker' },
+  });
+  t.after(() => classroom.close());
+  const token = randomUUID();
+  const dispatcher = createRuntimeProtocolDispatcher({
+    handlers: {
+      'runtime.topology': createRuntimeTopologyHandler({
+        authorize: context => context.allowed,
+        inspect: async () => ({
+          kind: 'topology-snapshot',
+          targets: (
+            await Promise.all(['main', 'worker'].map(id => classroom.topologyQueries.forTarget(id)))
+          ).flat(),
+        }),
+      }),
+    },
+  });
+  const http = express();
+  http.post(
+    '/runtime',
+    express.json(),
+    createExpressRuntimeProtocolHandler({
+      context: request => ({ allowed: request.get('authorization') === `Bearer ${token}` }),
+      dispatcher,
+    }),
+  );
+  const server = http.listen(0, '127.0.0.1');
+  t.after(
+    () =>
+      new Promise((resolve, reject) => server.close(error => (error ? reject(error) : resolve()))),
+  );
+  await once(server, 'listening');
+  const run = credential =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('../../../../examples/classroom/bin/runtime-topology.mjs', import.meta.url),
+        ),
+        `http://127.0.0.1:${server.address().port}/runtime`,
+      ],
+      { env: { ...process.env, ONTAHI_TOPOLOGY_TOKEN: credential } },
+    );
+  const { stdout } = await run(token);
+  const { targets } = JSON.parse(stdout);
+  assert.deepEqual(targets[1], {
+    id: 'worker',
+    instances: [{ id: `thread:${classroom.worker.threadId}` }],
+    operations: [{ id: evaluationId, source: 'explicit' }],
+  });
+  await assert.rejects(
+    run('denied'),
+    error => error.code === 1 && error.stderr.includes('Topology access denied'),
+  );
 });
 
 for (const [target, transport] of [

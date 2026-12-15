@@ -2,6 +2,7 @@
 
 import {
   createRuntimeProtocolDispatcher,
+  createRuntimeTopologyHandler,
   inProcess,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   topology,
@@ -86,6 +87,24 @@ const inspect = createRuntimeProtocolDispatcher({
   },
 });
 
+const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean }>({
+  handlers: {
+    'runtime.topology': createRuntimeTopologyHandler({
+      authorize: context => context.enabled,
+      inspect: () => ({
+        kind: 'topology-snapshot',
+        targets: [
+          {
+            id: 'journal-worker',
+            instances: [{ id: `shared-worker:${runtimeId}` }],
+            operations: Array.from(journalOperationIds, id => ({ id, source: 'default' })),
+          },
+        ],
+      }),
+    }),
+  },
+});
+
 const startSummary = createRuntimeProtocolDispatcher<{ delayMs: number }>({
   handlers: {
     operation: async (request, { delayMs }) => {
@@ -152,6 +171,8 @@ scope.onconnect = ({ ports: [port] }) => {
     placementEnabled = data.requestExecutionPlacement === true;
   });
   serveMessagePort(port, async request => {
+    if (request.family === 'runtime.topology')
+      return inspectTopology(request, { enabled: Boolean(indexedDb) && placementEnabled });
     if (request.family === 'runtime.activity') return inspect(request, undefined);
     const requestHost = relay?.dispatch ?? (await indexedDb)!.dispatch;
     if (request.family !== 'operation') return requestHost(request);

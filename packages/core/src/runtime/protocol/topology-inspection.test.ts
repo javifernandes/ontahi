@@ -1,0 +1,70 @@
+import { expect, it, vi } from 'vitest';
+
+import {
+  createRuntimeProtocolDispatcher,
+  createRuntimeProtocolRequest,
+  createRuntimeProtocolResponse,
+  createRuntimeTopologyClient,
+  createRuntimeTopologyHandler,
+} from './index.js';
+
+it('authorizes topology inspection before reading and projects only protocol fields', async () => {
+  const inspect = vi.fn(() => ({
+    kind: 'topology-snapshot' as const,
+    targets: [
+      {
+        id: 'compute',
+        credential: 'private',
+        operations: [{ id: 'Submission.evaluate', source: 'explicit' as const }],
+        instances: [{ id: 'worker-1', endpoint: 'private' }],
+      },
+    ],
+  }));
+  const dispatch = createRuntimeProtocolDispatcher<{ allowed: boolean }>({
+    handlers: {
+      'runtime.topology': createRuntimeTopologyHandler({
+        authorize: context => context.allowed,
+        inspect,
+      }),
+    },
+  });
+  const denied = createRuntimeTopologyClient({
+    request: request => dispatch(request, { allowed: false }),
+  });
+  const allowed = createRuntimeTopologyClient({
+    request: request => dispatch(request, { allowed: true }),
+  });
+  await expect(denied.inspect()).resolves.toEqual({ kind: 'topology-denied' });
+  expect(inspect).not.toHaveBeenCalled();
+  await expect(allowed.inspect()).resolves.toEqual({
+    kind: 'topology-snapshot',
+    targets: [
+      {
+        id: 'compute',
+        operations: [{ id: 'Submission.evaluate', source: 'explicit' }],
+        instances: [{ id: 'worker-1' }],
+      },
+    ],
+  });
+  const malformed = createRuntimeProtocolRequest({
+    id: 'bad-request',
+    family: 'runtime.topology',
+    body: { version: 1, kind: 'inspect', allowed: true },
+  });
+  await expect(dispatch(malformed, { allowed: false })).resolves.toHaveProperty(
+    'error.code',
+    'invalid_family_request',
+  );
+  expect(inspect).toHaveBeenCalledOnce();
+});
+
+it('rejects invalid snapshot replies at the client', async () => {
+  const client = createRuntimeTopologyClient({
+    request: async request =>
+      createRuntimeProtocolResponse(request, {
+        kind: 'topology-snapshot',
+        targets: [{ id: 'compute' }],
+      }),
+  });
+  await expect(client.inspect()).rejects.toThrow('Invalid runtime topology response');
+});

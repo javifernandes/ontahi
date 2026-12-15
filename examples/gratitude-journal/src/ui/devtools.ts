@@ -9,11 +9,13 @@ import { createRoot } from 'react-dom/client';
 export const mountDevtools = ({
   transport,
   runtimeActivityTransport,
+  runtimeTopologyTransport,
   entities,
   refresh,
 }: {
   transport: NonNullable<OntahiDevtoolsProps['runtimeTransport']>;
   runtimeActivityTransport?: OntahiDevtoolsProps['runtimeActivityTransport'];
+  runtimeTopologyTransport?: OntahiDevtoolsProps['runtimeTopologyTransport'];
   entities: OntahiDevtoolsConsoleOptions['entities'];
   refresh: () => Promise<unknown>;
 }) => {
@@ -22,6 +24,7 @@ export const mountDevtools = ({
       openPreferenceKey: 'ontahi.gratitude-journal.devtools',
       runtimeTransport: transport,
       runtimeActivityTransport,
+      runtimeTopologyTransport,
       console: {
         entities,
         initialDocument: 'Gratitude.many()',

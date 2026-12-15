@@ -27,6 +27,7 @@ export type OntahiDevtoolsProps = {
   readonly applicationSettings?: ReactNode;
   readonly runtimeTransport?: RuntimeTransport<any>;
   readonly runtimeActivityTransport?: RuntimeTransport;
+  readonly runtimeTopologyTransport?: RuntimeTransport;
 };
 
 export const OntahiDevtools = ({
@@ -38,6 +39,7 @@ export const OntahiDevtools = ({
   applicationSettings,
   runtimeTransport,
   runtimeActivityTransport,
+  runtimeTopologyTransport,
 }: OntahiDevtoolsProps) => {
   const clientContext = useOntahiClientContext();
   const resolvedRuntimeTransport = runtimeTransport ?? clientContext?.runtimeTransport;
@@ -91,6 +93,7 @@ export const OntahiDevtools = ({
       diagnostics={resolvedDiagnostics}
       runtimeTransport={resolvedRuntimeTransport}
       runtimeActivityTransport={runtimeActivityTransport}
+      runtimeTopologyTransport={runtimeTopologyTransport}
       height={height}
       resize={setHeight}
       close={() => updateOpen(false)}

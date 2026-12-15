@@ -80,3 +80,7 @@ entry, open Devtools and select its `Gratitude.write` exchange in **Activity →
 **Execution placement** shows the configured target, selected transport, worker identity and
 outcome when they are available. The demo opts into placement per connection. Hosted
 applications still need to authorize disclosure in their Runtime Protocol host.
+
+The same URL enables the **Topology** view in Devtools. Select `journal-worker`
+under **Targets** to see its current **Instances** and Operation **Placements**.
+**Refresh** requests a fresh snapshot from the worker.

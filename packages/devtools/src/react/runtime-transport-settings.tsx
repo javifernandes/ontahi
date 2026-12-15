@@ -41,6 +41,10 @@ const capabilityCopy: Record<
     label: 'Runtime activity',
     description: 'Read-only snapshots of shared runtime executions.',
   },
+  'runtime.topology': {
+    label: 'Runtime topology',
+    description: 'Read-only placement and connected runtime inspection.',
+  },
   'model.command': {
     label: 'Model commands',
     description: 'Natural-language interpretation and canonical actions.',
