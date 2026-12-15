@@ -2,6 +2,9 @@
 
 Status: current
 Advances: ontahi.goal.execution-independence
+Shapes: [Execution Host](../../atlas/items/application-architecture-surface/execution-host.md),
+[Operation Invocation](../../atlas/items/model/operation-invocation.md),
+[Unit of Work](../../atlas/items/model/unit-of-work.md)
 
 The browser and Node comparison is a bounded example of preserving Operation behavior across
 evaluators. Its connection to [Execution Independence](../../atlas/items/goals/execution-independence.md)

@@ -18,11 +18,55 @@ migratedFrom: bookops://atlas/model/field
 sourceCommit: 67713696
 ---
 
-A [[ontahi.model.field|Field]] names one semantic value in an
-[[ontahi.model.entity|Entity]]. Its schema carries portable value meaning—type, optionality,
-constraints, and reflection—before any storage provider chooses a column or document shape.
+## Definition
 
-The same Field can be reused by an Operation input:
+A Field names a value in an [[ontahi.model.entity|Entity]]. Its schema describes the
+value's type, optionality and constraints. That contract remains available for validation,
+reflection and reuse while storage adapters choose their own physical representation.
+
+```mermaid
+flowchart LR
+  Entity["Entity"] -->|declares| Field["Field"]
+  Field -->|describes| Schema["Value schema<br/>Type, optionality, constraints"]
+  Field -->|can carry| Ref["Ref"]
+  Field -->|can derive a value from| Expression["Model Expression"]
+  Field -->|schema can be reused in| Input["Operation input"]
+```
+
+Explore [[ontahi.model.value|Value]], [[ontahi.model.ref|Ref]],
+[[ontahi.model.model-expression|Model Expression]], and
+[[ontahi.operation-contracts.operation-inputs|Operation Inputs]].
+
+## Value contract
+
+The schema defines which values a Field admits. A Field can also contribute to
+[[ontahi.model.identity-and-locator|identity]] when the Entity declares it for that role
+or follows the conventional `id: field.id()` form. Other Fields describe state without
+identifying the instance.
+
+## Declared forms
+
+| Form                                          | What the Field expresses                              | How it is obtained                                                                                |
+| --------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Stored Field                                  | A value carried by the Entity                         | The storage adapter reads its configured representation.                                          |
+| Reference Field                               | A portable Ref to another Entity                      | The Entity carries the Ref. A Query may follow the named Relation to materialize the target.      |
+| [[ontahi.model.derived-field\|Derived Field]] | A value defined by an expression and its dependencies | The runtime evaluates it on read. It is read-only and has no physical storage mapping of its own. |
+
+Reference is a semantic role. A stored Reference Field can also supply a named
+[[ontahi.model.relation|Relation]], as in `list: field.ref(TodoList)`. The Ref identifies
+the target. Materializing the target is a graph read.
+
+## Derived Fields
+
+A [[ontahi.model.derived-field|Derived Field]] can participate in Entity records, Views, Queries, schemas and reflection.
+Its declared dependencies inform evaluation, and graph-read policy must allow both the
+projected value and the Field or Relation-aggregate evidence it requires.
+
+## Reuse in Operation inputs
+
+An operation can reuse the Field contract when its input means the same thing as the
+Entity property. For example, the `name` accepted by a rename operation can reuse the
+same type and validation as the Entity's name.
 
 ```ts
 rename: operation({
@@ -33,17 +77,6 @@ rename: operation({
 });
 ```
 
-That reuse preserves the semantic fact that the `name` accepted by `rename` is the Entity's name,
-not an unrelated string that happens to validate similarly. Validation, generated clients,
-Explorer, and future input tooling can follow the same link.
-
-A Reference Field such as `list: field.ref(TodoList)` carries a
-[[ontahi.model.ref|Ref]] and also supplies a named [[ontahi.model.relation|Relation]]. Storage owns
-how that reference is lowered physically.
-
-A derived Field keeps the same scalar Field contract while adding a portable
-[[ontahi.model.model-expression|Model Expression]] and exact dependency metadata. It is part of
-Entity records, Views, Queries, schemas, and reflection, but it is read-only: mutation payloads and
-physical storage mappings contain only stored Fields. The selected authorized runtime owns virtual
-evaluation. Graph-read policy must allow both the projected derived Field and its complete Field or
-Relation-aggregate evidence.
+The [[ontahi.model.domain-operation|Domain Operation]] owns the behavior and authority
+to rename. The Field supplies the value contract that validation, generated clients and
+reflective tools can reuse.

@@ -30,9 +30,68 @@ migratedFrom: bookops://atlas/model/durable-operation
 sourceCommit: 67713696
 ---
 
-A [[ontahi.model.durable-operation|Durable Operation]] is a domain operation whose execution may span time, retries, external services, task state, or workflow orchestration.
+## Definition
 
-It should keep the same domain contract discipline as a synchronous [[ontahi.model.domain-operation|Domain Operation]], while making progress, retry, failure, and replay visible.
+A Durable Operation specializes [[ontahi.model.domain-operation|Domain Operation]]
+with a start contract and an observable run lifecycle. The definition describes the
+domain action and its lifecycle. Each accepted invocation identifies a particular
+Task Run through a `TaskRunRef`. Different runs of the same Operation can be in
+different states.
+
+## Task Run states
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued : accepted start creates a new run
+  queued --> running : execution begins
+  running --> waiting : checkpoint a wait
+  waiting --> running : matching response or event claimed
+  waiting --> failed : Event wait times out
+  running --> completed : final outcome
+  running --> failed : terminal failure
+  queued --> cancelled : cancel
+  running --> cancelled : cancel
+  waiting --> cancelled : cancel
+```
+
+This map shows the observable lifecycle of a run created by an accepted start.
+Admission can also return a reference to an existing run. For example,
+`skip-if-completed` can return the completed run for the same admission key. A
+rejected start returns a failure. Progress is data on the run snapshot.
+The runtime may checkpoint and later resume a wait, such as a typed Interaction
+or a supported Event wait. An adapter must support the declared transition.
+
+## Start, execute, and observe
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant Runtime as Application runtime
+  participant Tasks as Task runtime and storage
+  participant Executor as Durable executor
+
+  Client->>Runtime: operation.invoke with inputs
+  Runtime->>Tasks: Admit the start
+  Tasks-->>Runtime: TaskRunRef
+  Runtime-->>Client: Accepted with TaskRunRef
+  par Execute the run
+    Tasks->>Executor: Execute or resume the run
+    Executor->>Tasks: Record typed progress or a wait
+    Executor->>Tasks: Record terminal result or failure
+  and Observe the same run
+    Client->>Runtime: Inspect or subscribe with TaskRunRef
+    Runtime->>Tasks: Read or observe run snapshots
+    Tasks-->>Runtime: Snapshots as state changes
+    Runtime-->>Client: Status, progress, wait, or terminal outcome
+  end
+```
+
+The participants are logical roles. An application may host them in one process or
+deploy them separately. The `TaskRunRef` correlates the acceptance, execution and
+observation of the same run. Accepting the start gives the client a reference. The
+terminal snapshot carries the result or failure once available.
+
+## Lifecycle contract and observation
 
 Its reflected lifecycle contract distinguishes start input, immediate `TaskRunRef`, progress snapshots, typed step inputs and outputs, and eventual final output. A runtime `TaskDefinition` is a projection of this contract, not a second semantic source of truth. Runtime adapters validate every declared lifecycle schema before progress or results cross persistence, workflow, or step boundaries.
 

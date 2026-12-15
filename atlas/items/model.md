@@ -22,9 +22,35 @@ migratedFrom: bookops://atlas/model
 sourceCommit: 67713696
 ---
 
-Ontahi Model names the framework language independently from BookOps. Its core separates semantic
-things, identity, membership, data programs, application behavior, and execution topology instead
-of collapsing them into transport endpoints or provider APIs.
+## Definition
+
+Ontahi Model describes the framework vocabulary for expressing a system. The
+Atlas Item groups concepts about identity, state, membership, behavior and
+application composition. A concrete [[ontahi.model.application|Application]]
+uses that vocabulary to assemble a domain graph and bind the capabilities that
+execute it.
+
+```mermaid
+flowchart LR
+  Model["Ontahi Model vocabulary"] -->|describes| Subjects["Entities, Relations and Operations"]
+  Subjects -->|compose into| Application["Application graph"]
+  Module["Semantic Module · shaping"] -->|would contribute to| Application
+  Concern["Runtime concern · shaping"] -->|can apply across| Subjects
+```
+
+## Collections, Modules and concerns
+
+This Item acts as a collection for navigating related concepts. Its child links
+organize the reading path. Cross-links express relationships that can span
+several branches of the collection.
+
+A [[ontahi.model.semantic-module|Semantic Module]] is a proposed named contribution
+to a concrete Application graph. It can own declarations, depend on contributions
+from other Modules and expose named extensions. A
+[[ontahi.model.semantic-subjects-and-runtime-concerns|runtime concern]] such as
+auditability can apply to Entities and Operations across multiple Modules.
+A future Atlas view could make those relationships visible from either the
+Module or the concern. Plan 160 leaves the composition contract open.
 
 ## Item typing
 

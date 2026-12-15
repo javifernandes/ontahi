@@ -27,7 +27,30 @@ migratedFrom: bookops://atlas/model/selection
 sourceCommit: 67713696
 ---
 
-A [[ontahi.model.selection|Selection]] describes a set of [[ontahi.model.entity|Entities]]. It is the common membership language used to say which entities a read observes, an operation targets, a policy permits, or a reflective surface presents.
+## Definition
+
+A Selection describes which instances belong to the population of one
+[[ontahi.model.entity|Entity]]. Reads, mutations, operation contracts and policies
+can all use the same membership expression. Its portable representation is a
+serializable Selection AST. Evaluating that expression can resolve different
+members as the underlying data changes.
+
+```mermaid
+flowchart LR
+  Entity["Entity"] -->|defines the population| Selection["Selection"]
+  Ref["Ref"] -->|identifies an explicit member| Selection
+  Field["Field"] -->|supplies predicates for| Selection
+  Relation["Relation"] -->|maps membership to another Entity| Selection
+  Selection -->|supplies membership for| Query["Query"]
+  Selection -->|targets changes in| Command["Command"]
+  Selection -->|can be an input or receiver of| Operation["Domain Operation"]
+```
+
+Explore [[ontahi.model.ref|Ref]], [[ontahi.model.field|Field]],
+[[ontahi.model.relation|Relation]], [[ontahi.model.query|Query]],
+[[ontahi.model.command|Command]], and [[ontahi.model.domain-operation|Domain Operation]].
+
+## Membership and composition
 
 A selection can be defined:
 
@@ -63,7 +86,7 @@ const selectedBooks = Selection.references(Book, [
 
 `references` records how members were identified; it is not a second execution algebra. Planning lowers each locator to its corresponding field predicates, combines composite locators with `and`, and combines refs with `or`. Keeping refs in the canonical AST preserves enough intention for Explorer, saved selections, and other reflective consumers to reconstruct the chosen entities.
 
-The public membership value is `Selection<TEntity>`. Its base algebra is `all`, `none`, `references`, scalar field predicates (`eq`, `in`, `isNull`, `lt`, `lte`, `gt`, and `gte`), and recursive `and`, `or`, and `not`. It remains a portable value, but exposes fluent projection shortcuts: read shaping such as `orderBy`, `select`, `include`, and `limit` promotes it to a `GraphSelection`, while `update`, `updateReturning`, `delete`, and `deleteReturning` produce Commands. When the Entity is bound to a runtime, the Selection and every promoted read or Command preserve that execution binding; `toJSON()` still emits only the portable Selection AST. These methods preserve the original membership expression without binding its meaning to a storage provider. Relation predicates are a compatible extension tracked separately rather than part of the established base.
+The public membership value is `Selection<TEntity>`. Its base algebra is `all`, `none`, `references`, scalar field predicates (`eq`, `in`, `isNull`, `lt`, `lte`, `gt`, and `gte`), and recursive `and`, `or`, and `not`.
 
 The Boolean algebra keeps the primitive predicate vocabulary small. Inequality is `not(eq)`, exclusion is `not(in)`, non-null is `not(isNull)`, and a bounded interval composes `gte` with `lte`. Text, array, JSON, and full-text operators require type- and provider-specific semantics and are not implied by the scalar core.
 
@@ -77,29 +100,20 @@ const abandonedDrafts = Book.selection(book => book.status.eq('draft'))
 generated browser projection. Both produce the same transport-safe `Selection<TEntity>`; the
 top-level `selection(entity, ...)` factory remains the lower-level schema-oriented form.
 
-## Pure factories
+## Reads and commands
 
-Factory discovery exposes a strict input schema and an output Selection entity (without a
-cardinality promise), together with version, template and optional shorthand. Graph discovery,
-generated browser definitions and Explorer contract inspection share this data. Factories confer
-no execution authority. Console reads accept reflected factory intersections plus an optional `where`
-in both dialects, with schema-driven completion. Repeated TS-like `.by(...)` and declarative `and by`
-lower to the same existing Selection AND; they do not introduce a new Core SDK method. Each authored invocation survives
-dialect conversion and table modifier edits; execution still receives the expanded ordinary AST.
-Factory union/grouping and Explorer invocation forms remain separate work.
+A [[ontahi.model.query|Query]] adds read shape to a Selection. A
+[[ontahi.model.command|Command]] describes a state change over the same membership.
+The bound runtime decides whether execution goes directly through a storage adapter
+or across a [[ontahi.data-graph-execution-routing|Data Graph Execution Routing]] boundary.
 
-Pure named factories construct deferred Selection data from reflected explicit inputs. The first
-Core proof adds `withSelectionFactories`/`by` in parallel with locators: scalar predicate templates
-expand to predicates, while canonical identity templates retain explicit `references` intent.
-Neither starts a fetch nor assigns consumer cardinality. The factory declaration and original
-invocation are authoring metadata, not new execution AST nodes or authorization grants. Composition
-derives another Selection; it does not mutate the caller's membership or preserve misleading
-whole-expression factory provenance. Versions identify application-owned declarations, not frozen
-membership. Locator migration and remote mutation widening remain separate.
+Read shaping shortcuts such as `orderBy`, `select`, `include`, and `limit` promote the Selection to a `GraphSelection`, while `update`, `updateReturning`, `delete`, and `deleteReturning` produce Commands. When the Entity is bound to a runtime, the Selection and every promoted read or Command preserve that execution binding; `toJSON()` still emits only the portable Selection AST. These methods preserve the original membership expression without binding its meaning to a storage provider.
 
-## Exact-one membership
+## Cardinality at consumption
 
-Consumer `one` constrains authorized membership, not shaped row count. Zero or multiple matching
+The consumer sets the cardinality requirement. `one` requires exactly one authorized
+member. `many` allows zero or more and is the default. Read shaping can reduce the
+returned row count without changing that requirement. Zero or multiple matching
 members fail before projection and positive read limits; counts honor the same contract. A policy's
 row cap cannot establish uniqueness. `one` with `limit(0)` is rejected as contradictory. Nullable
 first-result and existence intent do not assert uniqueness, and factories do not confer it.
@@ -108,7 +122,7 @@ In-memory checks membership before slicing. PostgreSQL/MySQL probe two rows in o
 Supabase requires exact count metadata alongside data to handle server-side row caps. These checks
 do not promise stability across later reads or introduce a preliminary read for mutations.
 
-## Operation Contracts
+## Domain operation inputs
 
 Operation authors declare entity targets through the entity itself:
 
@@ -144,8 +158,6 @@ predicate-defined membership.
 Cardinality and materialization are different meanings. `Book.many()` describes a set that may be
 resolved later. `Book.array()` describes an output containing already-materialized Book snapshots.
 
-Selection cardinality is a requirement of the consumer rather than an intrinsic property of the set expression. `one` means that evaluation must resolve exactly one member; `many` means zero or more members and is the default.
-
 ```ts
 const RenameBookInput = value('RenameBookInput', {
   book: Book.one(),
@@ -176,23 +188,7 @@ The selection contract already says `one`, so mutation names do not repeat `upda
 `deleteOne`. `commands.where(selection)` remains the lower-level binding form for implementations
 that must execute intermediate graph work before returning their final result.
 
-## Algebra
-
-Selections should form a small closed algebra of membership:
-
-1. universal and empty selections,
-2. singleton and explicit-member selections,
-3. field predicates,
-4. union, intersection, and difference,
-5. recursive compositions over another selection.
-
-Projection, includes, ordering, pagination, grouping, and aggregation consume or shape a selection but are not themselves part of its membership algebra.
-
-## Related Concepts
-
-A `Ref` identifies one stable entity. It can construct a singleton selection, but identity and set membership remain distinct meanings.
-
-A query adds read shape and execution to a selection. A Command adds a state transition over the same membership. The bound runtime decides whether either program executes directly through a storage adapter or crosses a [[ontahi.data-graph-execution-routing|Data Graph Execution Routing]] boundary. A domain operation may accept a selection as its target and add behavior, validation, authority, and effects. Cardinality requirements belong primarily to the consumer, while the number of matching entities is a fact of evaluating the selection.
+## Selections as operation receivers
 
 When a Selection is the declared receiver of a Domain Operation, it remains one deferred semantic
 participant. Binding the receiver creates one [[ontahi.model.operation-invocation|Operation
@@ -225,43 +221,40 @@ markNotificationsRead({
 
 The operation owns the behavior and authority rules; callers own the target set. For example, the server can intersect every incoming notification selection with the authenticated user's notifications and with `isRead = false`. Fixed convenience operations may remain as named façades over the same selection-based implementation.
 
-## Future Named And Saved Selections
+## Evaluation and snapshots
 
-A named selection could give reusable domain meaning to a criterion declared in code. A saved selection could persist a user-authored Selection AST for later reuse. They share the same algebra but differ in ownership and lifecycle; their identity, parameters, versioning, persistence, and authority remain backlog work rather than established Selection semantics.
+A selection expression is not its resolved members. Ordinary operations evaluate it when the consuming read or command executes. Authority, bulk limits, stale membership, concurrency, and adapter failures belong to invocation and execution layers rather than the AST.
 
-Saved selections make filters first-class rather than incidental UI state. Ontahi Explorer can project the same AST as:
+Selection does not silently snapshot its population. Durable work that requires stable membership must explicitly capture resolved refs as part of its durable execution policy; otherwise the selection is re-evaluated when a later step consumes it. Saving an expression and snapshotting its current members are therefore different operations.
 
-1. table filters in an entity Data view,
-2. a textual or structured query representation,
-3. a projectional React editor,
-4. the population behind a statistic or dashboard widget,
-5. a previewable target for an operation.
+## Named factories
 
-The Selection AST is the source of portable membership meaning across these projections. A table,
-widget, dashboard, or editor consumes or produces that meaning rather than defining a second
-Selection algebra. While a person is editing text, the document and its recoverable syntax tree
-remain the source of authorial details such as whitespace, parentheses, incomplete nodes, and
-cursor positions; only a valid semantic resolution lowers to the canonical AST.
-Explorer's contextual editor and the Devtools Console reuse the same CodeMirror finite-value
-projection: reflected Boolean and enum literals render as source-backed controls whose changes edit
-the document before it is resolved again.
+Factory discovery exposes a strict input schema and an output Selection entity (without a
+cardinality promise), together with version, template and optional shorthand. Graph discovery,
+generated browser definitions and Explorer contract inspection share this data. Factories confer
+no execution authority. Console reads accept reflected factory intersections plus an optional `where`
+in both dialects, with schema-driven completion. Repeated TS-like `.by(...)` and declarative `and by`
+lower to the same existing Selection AND; they do not introduce a new Core SDK method. Each authored invocation survives
+dialect conversion and table modifier edits; execution still receives the expanded ordinary AST.
+Factory union/grouping and Explorer invocation forms remain separate work.
 
-The future [[ontahi.semantic-interaction-language|Selection language editor]] is a distinct
-artifact rather than a React component owned by Explorer. It may use textual, structural, or
-hybrid interaction, but persisted and transported membership remains the canonical Selection AST.
-Persisting an editable draft document is a separate product choice and does not promote its syntax
-tree into Ontahí's semantic model. Explorer should embed the editor through an adapter.
+Pure named factories construct deferred Selection data from reflected explicit inputs. The first
+Core proof adds `withSelectionFactories`/`by` in parallel with locators: scalar predicate templates
+expand to predicates, while canonical identity templates retain explicit `references` intent.
+Neither starts a fetch nor assigns consumer cardinality. The factory declaration and original
+invocation are authoring metadata, not new execution AST nodes or authorization grants. Composition
+derives another Selection; it does not mutate the caller's membership or preserve misleading
+whole-expression factory provenance. Versions identify application-owned declarations, not frozen
+membership. Locator migration and remote mutation widening remain separate.
 
-Explorer's operation-input projection recognizes reflected selection fields by entity, cardinality, and identity locator. It presents the mutually exclusive scopes `None`, `Selected (n)`, and `All`, defaults bulk selections to `None`, and loads reflected entity data for editing the references behind `Selected`. Single-cardinality inputs use radio semantics and omit `All`; many-cardinality inputs use checkbox semantics. The raw JSON inspector remains available for composed expressions. Predicate and set-composition controls can extend this projection without changing the transported Selection AST.
-
-## Contextual Factory Direction
+## Contextual factories and relation navigation
 
 A source-relative factory such as `Book.parts` should consume Book membership and produce related
 ContentNode membership without fetching the source population. It shares the pure Selection-factory
 nature of `by`, with source Selection context rather than only scalar inputs. Relation metadata
 belongs to the declared graph; factory call sites do not repeat join fields or locator hints.
 
-The experimental Core slice now represents this as a canonical `relation-image` expression holding
+Core represents this as a canonical `relation-image` expression holding
 a source Selection AST and a relation key. `Selection.through` and `contextualSelectionFactory`
 produce ordinary deferred Selections; schema validation resolves paths from receiver-owned model
 definitions. In-memory reads reuse relation-root execution to evaluate membership before shaping.
@@ -294,8 +287,31 @@ filter/navigation stages: source predicates stay inside the relation-image sourc
 predicates intersect the current target. Repeated filters intersect without executing or asserting
 singleton membership. Contextual parameters remain deferred.
 
-## Evaluation And Snapshots
+## Saved selections and editor projections
 
-A selection expression is not its resolved members. Ordinary operations evaluate it when the consuming read or command executes. Authority, bulk limits, stale membership, concurrency, and adapter failures belong to invocation and execution layers rather than the AST.
+A named selection could give reusable domain meaning to a criterion declared in code. A saved selection could persist a user-authored Selection AST for later reuse. They share the same algebra but differ in ownership and lifecycle; their identity, parameters, versioning, persistence, and authority remain backlog work rather than established Selection semantics.
 
-Selection does not silently snapshot its population. Durable work that requires stable membership must explicitly capture resolved refs as part of its durable execution policy; otherwise the selection is re-evaluated when a later step consumes it. Saving an expression and snapshotting its current members are therefore different operations.
+Saved selections make filters first-class rather than incidental UI state. Ontahi Explorer can project the same AST as:
+
+1. table filters in an entity Data view,
+2. a textual or structured query representation,
+3. a projectional React editor,
+4. the population behind a statistic or dashboard widget,
+5. a previewable target for an operation.
+
+The Selection AST is the source of portable membership meaning across these projections. A table,
+widget, dashboard, or editor consumes or produces that meaning rather than defining a second
+Selection algebra. While a person is editing text, the document and its recoverable syntax tree
+remain the source of authorial details such as whitespace, parentheses, incomplete nodes, and
+cursor positions; only a valid semantic resolution lowers to the canonical AST.
+Explorer's contextual editor and the Devtools Console reuse the same CodeMirror finite-value
+projection: reflected Boolean and enum literals render as source-backed controls whose changes edit
+the document before it is resolved again.
+
+The future [[ontahi.semantic-interaction-language|Selection language editor]] is a distinct
+artifact rather than a React component owned by Explorer. It may use textual, structural, or
+hybrid interaction, but persisted and transported membership remains the canonical Selection AST.
+Persisting an editable draft document is a separate product choice and does not promote its syntax
+tree into Ontahí's semantic model. Explorer should embed the editor through an adapter.
+
+Explorer's operation-input projection recognizes reflected selection fields by entity, cardinality, and identity locator. It presents the mutually exclusive scopes `None`, `Selected (n)`, and `All`, defaults bulk selections to `None`, and loads reflected entity data for editing the references behind `Selected`. Single-cardinality inputs use radio semantics and omit `All`; many-cardinality inputs use checkbox semantics. The raw JSON inspector remains available for composed expressions. Predicate and set-composition controls can extend this projection without changing the transported Selection AST.

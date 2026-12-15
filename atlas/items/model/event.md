@@ -18,11 +18,61 @@ relatedPlans:
   - ontahi://plans/160-semantic-modules-composition-and-system-boundaries
 ---
 
-An [[ontahi.model.event|Event]] declaration gives one application fact a stable id, an explicit
-positive integer version, documentation, and a typed Graph Schema payload. Registration through
-`ontahi({ events })` validates uniqueness and makes a JSON-safe descriptor available from the
-application model. A declaration contains no broker topic, credentials, subscriber callback, or
-other runtime-private resource.
+## Definition
+
+A Domain Event declaration names a fact that an application can publish. It gives
+that fact a stable id, a version, documentation and a typed payload. Publication
+creates an occurrence of the fact, which the runtime can deliver to subscribers.
+
+```mermaid
+flowchart LR
+  Declaration["Event declaration"] -->|defines identity and payload for| Emission["Event emission"]
+  Reaction["Reaction"] -->|can produce| Emission
+  Emission -->|accepted by the Event Runtime as| Occurrence["Event occurrence"]
+  Occurrence -->|presented to each subscriber as| Delivery["Event delivery"]
+```
+
+## Example · StudentCourseAssigned
+
+The application registers this declaration through `ontahi({ events })`. A
+[[ontahi.model.reaction|Reaction]] can emit it after the assignment is applied.
+
+```ts
+const StudentCourseAssigned = event.define({
+  id: 'StudentCourseAssigned',
+  version: 1,
+  description: 'A student was assigned to a course.',
+  payload: graphSchema.object({
+    student: graphSchema.ref(Student),
+    course: graphSchema.ref(Course),
+  }),
+});
+```
+
+An accepted occurrence includes its own identity and, in this case, the identity
+of the [[ontahi.model.applied-mutation-outcome|Applied Mutation Outcome]] that
+caused it.
+
+```json
+{
+  "kind": "event-occurrence",
+  "occurrenceId": "event-1",
+  "eventId": "StudentCourseAssigned",
+  "eventVersion": 1,
+  "occurredAt": "2026-10-12T00:00:00.000Z",
+  "payload": {
+    "student": { "kind": "entity-ref", "entityName": "Student", "locator": { "id": "student-1" } },
+    "course": { "kind": "entity-ref", "entityName": "Course", "locator": { "id": "course-1" } }
+  },
+  "causation": {
+    "kind": "mutation-outcome",
+    "outcomeId": "outcome-1",
+    "rootOutcomeId": "outcome-1"
+  }
+}
+```
+
+## Declaration, emission, occurrence and delivery
 
 Calling a declaration's typed emitter produces a canonical JSON-safe Event Emission intent. The
 application validates its registered identity, exact version, payload schema, and JSON safety again
@@ -41,6 +91,8 @@ An Event Delivery is one presentation of that occurrence to one subscription. Fa
 the occurrence identity and assigns a distinct delivery and subscription identity to each
 subscriber. Subscriber failure neither retracts the occurrence nor prevents other subscribers from
 running. Cancellation prevents future delivery to that subscription.
+
+## Runtime guarantees
 
 Core's default Event Runtime is process-local and in-memory. It provides live subscription,
 awaited concurrent fan-out, cancellation, bounded subscriber delivery time, and rejection on
@@ -65,6 +117,8 @@ The shared conformance verifier is the adapter-author boundary for these lifecyc
 Passing it against two different locking and JSON implementations is evidence that the semantic
 contract does not depend on PostgreSQL mechanics.
 
+## Durable waits
+
 The Vercel Workflow Task adapter consumes that same durable boundary for Event waits. It registers
 the canonical stable waiter subscription, uses durable workflow sleeps between claims, and asks
 Task Storage to atomically claim the wait before acknowledging the Event delivery. The execution
@@ -72,11 +126,15 @@ step receives the ordinary Event Occurrence; Vercel hook or workflow identities 
 Event model. Timeout and cancellation end the subscription without deleting the retained
 occurrence.
 
+## Commit and causation
+
 Mutation Reactions enter the Event Runtime only from the existing Unit of Work post-commit queue.
 Rejected and rolled-back mutations create no occurrence. Publication or subscriber failure after
 commit cannot retroactively roll back domain state. Operation Effect Intents use the same built-in
 interpreter. Existing raw `emit-event` values continue through an explicitly configured legacy
 effector during migration, while typed Event emissions require no application-owned effector.
+
+## Live observation
 
 The browser projection is a negotiated live Runtime Protocol session capability, not a durable
 Event family or history API. `event-observe` and `event-unobserve` bind a reflected declaration
@@ -84,6 +142,8 @@ through server-owned policy to the application subscription API. Delivery frames
 canonical occurrence and delivery identities plus an observation-scoped sequence. Unsubscribe or
 disconnect cancels the live subscription; replay, automatic resubscription, durable claims, and
 arbitrary predicates are not implied.
+
+## Ingress, egress and federation
 
 External facts enter through the HTTP-neutral Event ingress boundary. A provider authenticates and
 normalizes the original request, after which the explicit default-deny route and registered Event
@@ -105,6 +165,8 @@ invocation preserves request/result semantics. A System Boundary may present the
 cohesive application interface while retaining their different identities, lifecycles, authority,
 and failure behavior.
 
+## External delivery processing
+
 Plan 146m is the first executable external-egress vertical. It reuses retained Event Deliveries and
 their claim lifecycle, then adds an application-admitted destination, external payload projection,
 transport attempt, outcome classification, and HTTP adapter. Destination credentials and signing
@@ -123,6 +185,8 @@ schedules the one-claim processor. PostgreSQL and MySQL now persist delayed avai
 terminal failure through one provider-neutral settlement contract; the generic HTTP adapter lowers
 real requests with stable identity headers and HMAC signing, and a SQL-backed receiver proof covers
 retry, runtime recreation, and acknowledgement.
+
+## Delivery inspection
 
 The retained runtimes may also advertise a separate delivery-inspection capability. It returns a
 caller-bounded snapshot for one subscription with current state, semantic identities, attempt count,

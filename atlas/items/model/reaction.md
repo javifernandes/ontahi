@@ -16,9 +16,39 @@ relatedPlans:
   - ontahi://plans/146j-first-class-events-runtime-protocol-gate
 ---
 
-A [[ontahi.model.reaction|Reaction]] is a modeled rule that consumes an Applied Mutation Outcome and
-yields zero or more declarative follow-up intents. It begins after the parent mutation has been
-applied and therefore cannot implicitly become part of that mutation's atomic validity boundary.
+## Definition
+
+A Reaction is an application rule that matches an
+[[ontahi.model.applied-mutation-outcome|Applied Mutation Outcome]] and returns zero
+or more follow-up intents. The matcher selects a change that already happened.
+The intent describes what the runtime should do next.
+
+```mermaid
+flowchart LR
+  Outcome["Applied Mutation Outcome"] -->|matches| Reaction["Reaction"]
+  Reaction -->|can request| Command["Command"]
+  Reaction -->|can request| Invocation["Operation Invocation"]
+  Reaction -->|can emit| Event["Domain Event"]
+```
+
+## Example · Announcing a course assignment
+
+The application registers this Reaction and the
+[[ontahi.model.event|StudentCourseAssigned Event]]. The matcher observes additions
+to `Course.students`. The canonical Command identifies the student as the source
+and the course as the target of the underlying to-one Relation.
+
+```ts
+reaction
+  .relationship(Course, 'students')
+  .added({ id: 'student-course-assigned', delivery: 'inline' })
+  .emit(StudentCourseAssigned, outcome => ({
+    student: outcome.command.source,
+    course: outcome.command.target!,
+  }));
+```
+
+## Registration and intent
 
 Reactions belong to the application/runtime model rather than to arbitrary Entity-field or Relation
 callbacks. Their follow-up Commands and Operation Invocations pass through normal validation,
@@ -27,6 +57,8 @@ authorization, causality, and execution boundaries.
 Opaque executable effects may remain as a compatibility escape hatch, but they are not portable
 Reaction semantics: they cannot be serialized, reflected, remotely interpreted, or inspected as
 intent.
+
+## Delivery and interpretation
 
 Delivery policy is independent from the follow-up intent. Inline and best-effort delivery may
 attempt local interpretation after application. Durable delivery submits a serializable envelope to
@@ -44,11 +76,15 @@ the Event Runtime separately states occurrence and subscriber-delivery guarantee
 `emit-event` values may use an explicitly registered legacy effector during migration, but a typed
 Event does not require one.
 
+## Commit and failure
+
 For mutation-caused Events, the Unit of Work defers the complete Reaction interpretation of the
 Applied Mutation Outcome until the owning transaction commits. Event Runtime acceptance and
 publication therefore also happen after commit. Rollback and rejection run no Reaction and produce
 no occurrence. Publication or subscriber failure after commit remains follow-up evidence and
 cannot reverse the applied mutation.
+
+## Relationship matchers
 
 Applications register Relationship Reactions through `ontahi({ reactions })`. The
 `reaction.relationship(Entity, relationName).added(...)` and `.removed(...)` factories normalize
@@ -56,6 +92,8 @@ forward and inverse authoring to the canonical Relation identity. Their `.react(
 and `reaction.intent` helpers produce the existing execution IR; Relation reflection remains free
 of executable callbacks. Deferred registration is evaluated once after Entity references resolve,
 then non-empty unique ids and canonical matchers are fixed for the application lifetime.
+
+## Execution results
 
 A bound Relationship Command returns `{ status: 'applied', outcome, reactions }` at the application
 surface while provider runtimes continue to return the exact Relationship Delta. Root provider

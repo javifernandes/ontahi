@@ -19,16 +19,52 @@ migratedFrom: bookops://atlas/operation-contracts/operation-results
 sourceCommit: 67713696
 ---
 
-Operation Results cover the result side of operation contracts: initial operation result shape, canonical invocation results, and durable workflow result contracts.
+## Definition
 
-These plans describe one conceptual line rather than three unrelated concerns.
+Operation Results describe what callers can observe from an
+[[ontahi.model.operation-invocation|Operation Invocation]]. The Operation declares
+its output. The invocation result reports how the request concluded. A durable
+invocation can first return a run reference, through which callers observe
+progress and final output.
 
-Synchronous semantic invocation returns one discriminated `OperationInvocationResult`: `success`, `input_invalid`, `rejected`, `failed`, or `errored`. Runtime `{ success, data }` envelopes remain available only through explicitly raw execution APIs and are not a bridge or UI contract.
+```mermaid
+flowchart LR
+  Operation["Domain Operation"] -->|declares| Output["Output contract"]
+  Invocation["Operation Invocation"] -->|returns| Result["Invocation Result"]
+  Output -->|shapes successful value| Result
+  Result -->|durable success can carry| Run["Task run reference"]
+  Run -->|provides| Progress["Progress and final output"]
+```
+
+## Immediate invocation results
+
+The `kind` discriminator lets a caller distinguish the success value, invalid
+input, rejection before execution, an executed failure, and an error with an
+unknown execution state. For example:
+
+```json
+{
+  "ok": false,
+  "kind": "input_invalid",
+  "executed": false,
+  "message": "Invalid input",
+  "issues": [{ "path": "title", "message": "Title is required" }]
+}
+```
+
+The server application facade returns the discriminated `OperationInvocationResult`.
+Explicitly raw execution APIs expose their lower-level runtime envelopes. The
+browser-local Gratitude Journal client currently exposes a smaller surface: it
+resolves with the success value or throws a message on failure.
+
+## Projectable results
 
 An Operation whose output is explicitly `self.one()` or `self.many()` returns a projectable
 Selection result. A local or generated React caller may apply `.as(view)` before execution; the
 runtime combines the Operation's semantic population with the caller's recursive View into one
 storage Query. Fixed and durable outputs remain non-projectable.
+
+## Durable results
 
 Durable semantic invocation returns a task-run reference immediately. Progress and final output remain distinct reflected contracts observed through that run.
 

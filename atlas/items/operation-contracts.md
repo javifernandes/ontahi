@@ -17,10 +17,25 @@ migratedFrom: bookops://atlas/operation-contracts
 sourceCommit: 67713696
 ---
 
-Operation Contracts cover inputs, results, validation, operation invocation, and the way UI,
-server, and LLM agents can talk about executable work. Their shapes are authored through the
-top-level [[ontahi.graph-native-schema-dsl|Graph-Native Schema DSL]], but the language is not owned
-by Operation Contracts.
+## Definition
+
+An Operation Contract describes how a caller can invoke a
+[[ontahi.model.domain-operation|Domain Operation]], what the runtime checks and
+what the caller can observe. The
+[[ontahi.graph-native-schema-dsl|Graph-Native Schema DSL]] supplies the schema
+vocabulary for [[ontahi.operation-contracts.operation-inputs|inputs]] and
+[[ontahi.operation-contracts.operation-results|results]].
+
+```mermaid
+flowchart LR
+  Operation["Domain Operation"] -->|declares| Contract["Operation Contract"]
+  Contract -->|describes accepted| Input["Operation Inputs"]
+  Contract -->|defines checks| Conditions["Conditions"]
+  Contract -->|describes observable| Results["Operation Results"]
+  Conditions -->|portable conditions use| Expression["Model Expression"]
+```
+
+## Portable input conditions
 
 Plan 142e replaced callback-valued top-level contracts during the alpha. `contracts.pre` now owns
 an object of named portable input conditions. Codegen analyzes their natural TypeScript expressions
@@ -29,10 +44,12 @@ contains a stable id, dependencies, and conventional rejection; it is reflected 
 generated clients. Advisory evaluation may be satisfied, rejected, or unknown, and never removes
 authoritative evaluation before the body.
 
-The first portable subset compares Operation input Ref identities. It does not yet include
-stateful preconditions, portable postconditions, derived Fields, or permanent invariants. Those
-categories share expression vocabulary only after their different read, transaction, and mutation
-lifecycle guarantees are proven.
+The portable Operation-condition bridge covers pure checks on input, such as comparing
+Ref identities. Derived Fields also use [[ontahi.model.model-expression|Model Expression]]
+through their own graph-read lifecycle. Stateful checks and invariants need explicit rules
+for when they read and how they participate in a transaction.
+
+## Opaque checks and transactions
 
 Arbitrary server-only checks remain available through the explicit `contract(...)` Layer Concern.
 Its pre/post callbacks may be synchronous, Promise-valued, or Effect-valued and may produce
