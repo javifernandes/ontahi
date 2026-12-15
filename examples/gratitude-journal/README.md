@@ -72,3 +72,11 @@ summary committed leaves that Entity in place.
 The Journal binds the reusable IndexedDB Task Storage through a dedicated database. The
 SharedWorker imports existing pilot runs using their original IDs. Graph summaries
 already published by the pilot keep their identities during recovery.
+
+## Inspect execution placement
+
+Open `/?transport=shared-worker&placement=1` on the local IndexedDB Journal. Save an
+entry, open Devtools and select its `Gratitude.write` exchange in **Activity → Local**.
+**Execution placement** shows the configured target, selected transport, worker identity and
+outcome when they are available. The demo opts into placement per connection. Hosted
+applications still need to authorize disclosure in their Runtime Protocol host.

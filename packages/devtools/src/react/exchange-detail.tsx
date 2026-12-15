@@ -103,6 +103,8 @@ export const ExchangeDetail = ({
   const modelUsage = modelResourceUsageSummary(activity);
   const requestEnvelope = activity.started?.request;
   const responseEnvelope = activity.settled?.response;
+  const placement = responseEnvelope?.metadata?.placement;
+  const decisions = placement?.decisions ?? [];
   const responseBody = responseEnvelope?.body ?? responseEnvelope?.error ?? activity.settled?.error;
   return (
     <section style={styles.detail} aria-label='Selected diagnostic detail'>
@@ -120,9 +122,57 @@ export const ExchangeDetail = ({
         </span>
       </header>
       <div style={styles.exchangeDetailBody}>
-        {mutationCommitId || derivedRefreshes.length > 0 ? (
+        {decisions.length > 0 ||
+        placement?.observedRuntimeId ||
+        mutationCommitId ||
+        derivedRefreshes.length > 0 ? (
           <div style={styles.exchangeEffects}>
-            <CausalEffects mutationCommitId={mutationCommitId} refreshes={derivedRefreshes} />
+            {decisions.length > 0 || placement?.observedRuntimeId ? (
+              <section style={styles.placementSection} aria-label='Execution placement'>
+                <h4 style={styles.payloadTitle}>Execution placement</h4>
+                {placement?.observedRuntimeId ? (
+                  <div style={styles.placementMeta}>Runtime {placement.observedRuntimeId}</div>
+                ) : null}
+                <ul style={styles.placementList}>
+                  {decisions.map(
+                    ({
+                      requestId,
+                      operationId,
+                      source,
+                      targetId,
+                      transport,
+                      observedRuntimeId,
+                      outcome,
+                    }) => (
+                      <li key={requestId} style={styles.placementRow}>
+                        <strong style={styles.placementOperation}>{operationId}</strong>
+                        <div style={styles.placementMeta}>
+                          <span>
+                            {source === 'default' ? 'Default' : 'Explicit'} → {targetId}
+                          </span>
+                          {transport ? <span>{transport}</span> : null}
+                          <span>
+                            {outcome === 'completed'
+                              ? 'Completed'
+                              : outcome === 'operation-failed'
+                                ? 'Operation failed'
+                                : 'Response received'}
+                          </span>
+                        </div>
+                        <div style={styles.placementMeta}>
+                          {observedRuntimeId
+                            ? `Runtime ${observedRuntimeId}`
+                            : 'Runtime unobserved'}
+                        </div>
+                      </li>
+                    ),
+                  )}
+                </ul>
+              </section>
+            ) : null}
+            {mutationCommitId || derivedRefreshes.length > 0 ? (
+              <CausalEffects mutationCommitId={mutationCommitId} refreshes={derivedRefreshes} />
+            ) : null}
           </div>
         ) : null}
         <div style={styles.payloadGrid}>

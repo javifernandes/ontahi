@@ -3,6 +3,9 @@ import { isJsonValue } from '../../value/json.js';
 import {
   createRuntimeProtocolResponse,
   RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+  type RuntimeProtocolPlacementMetadata,
+  type RuntimeProtocolResponseMetadata,
   runtimeProtocolError,
   type RuntimeProtocolExecutionMetadata,
   type RuntimeProtocolError,
@@ -32,12 +35,12 @@ const runtimeProtocolHandlerResult = Symbol('ontahi.runtimeProtocol.handlerResul
 export type RuntimeProtocolHandlerResult = {
   readonly [runtimeProtocolHandlerResult]: true;
   readonly body: unknown;
-  readonly metadata?: RuntimeProtocolExecutionMetadata;
+  readonly metadata?: RuntimeProtocolResponseMetadata;
 };
 
 export const withRuntimeProtocolMetadata = (
   body: unknown,
-  metadata?: RuntimeProtocolExecutionMetadata,
+  metadata?: RuntimeProtocolResponseMetadata,
 ): RuntimeProtocolHandlerResult => ({
   [runtimeProtocolHandlerResult]: true,
   body,
@@ -80,6 +83,15 @@ export type CreateRuntimeProtocolDispatcherOptions<TContext> = {
     | RuntimeProtocolExecutionMetadata
     | undefined
     | PromiseLike<RuntimeProtocolExecutionMetadata | undefined>;
+  /** Project placement evidence in the receiver's trusted context. */
+  readonly projectPlacement?: (
+    placement: RuntimeProtocolPlacementMetadata,
+    request: RegisteredRequest,
+    context: TContext,
+  ) =>
+    | RuntimeProtocolPlacementMetadata
+    | undefined
+    | PromiseLike<RuntimeProtocolPlacementMetadata | undefined>;
   readonly reportError?: (error: unknown, request: RegisteredRequest) => void;
 };
 
@@ -137,16 +149,42 @@ export const createRuntimeProtocolDispatcher = <TContext>(
     if (!handler) return familyUnavailable(request);
 
     let body: unknown;
-    let metadata: RuntimeProtocolExecutionMetadata | undefined;
+    let metadata: RuntimeProtocolResponseMetadata | undefined;
     try {
       const handled = await handler(request.body, context, dispatchOptions);
       if (isRuntimeProtocolHandlerResult(handled)) {
         body = handled.body;
         if (
-          handled.metadata &&
+          handled.metadata?.committedMutations &&
           request.accepts?.includes(RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY)
         ) {
-          metadata = await options.projectMetadata?.(handled.metadata, request, context);
+          metadata = await options.projectMetadata?.(
+            {
+              committedMutations: handled.metadata.committedMutations,
+              ...(handled.metadata.mutationCommitId === undefined
+                ? {}
+                : { mutationCommitId: handled.metadata.mutationCommitId }),
+            },
+            request,
+            context,
+          );
+        }
+        if (
+          request.family === 'operation' &&
+          handled.metadata?.placement &&
+          request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) &&
+          options.projectPlacement
+        ) {
+          try {
+            const placement = await options.projectPlacement(
+              handled.metadata.placement,
+              request,
+              context,
+            );
+            if (placement) metadata = { ...metadata, placement };
+          } catch (error) {
+            options.reportError?.(error, request);
+          }
         }
       } else {
         body = handled;

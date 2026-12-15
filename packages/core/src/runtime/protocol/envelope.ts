@@ -7,12 +7,37 @@ export const RUNTIME_PROTOCOL_VERSION = 1 as const;
 
 export const RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY = 'committed-mutations.v1' as const;
 
+export const RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY = 'execution-placement.v1' as const;
+
 export type RuntimeProtocolResponseCapability = string;
 
 export type RuntimeProtocolExecutionMetadata = {
   readonly committedMutations: CommittedMutationSet;
   readonly mutationCommitId?: string;
 };
+
+export type RuntimeProtocolPlacementDecision = {
+  readonly requestId: string;
+  readonly operationId: string;
+  readonly source: 'explicit' | 'default';
+  readonly targetId: string;
+  readonly transport?: string;
+  readonly observedRuntimeId?: string;
+  readonly outcome: 'completed' | 'operation-failed' | 'response-received';
+};
+
+export type RuntimeProtocolPlacementMetadata = {
+  readonly observedRuntimeId?: string;
+  readonly decisions?: readonly RuntimeProtocolPlacementDecision[];
+};
+
+export type RuntimeProtocolResponseMetadata =
+  | (RuntimeProtocolExecutionMetadata & { readonly placement?: RuntimeProtocolPlacementMetadata })
+  | {
+      readonly committedMutations?: never;
+      readonly mutationCommitId?: never;
+      readonly placement: RuntimeProtocolPlacementMetadata;
+    };
 
 export type RuntimeProtocolRequestEnvelope<TFamily extends string = string, TBody = JsonValue> = {
   readonly protocol: typeof RUNTIME_PROTOCOL_NAME;
@@ -31,7 +56,7 @@ export type RuntimeProtocolResponseEnvelope<TFamily extends string = string, TBo
   readonly kind: 'response';
   readonly family: TFamily;
   readonly body: TBody;
-  readonly metadata?: RuntimeProtocolExecutionMetadata;
+  readonly metadata?: RuntimeProtocolResponseMetadata;
 };
 
 export type RuntimeProtocolErrorCode =
@@ -110,11 +135,49 @@ const isAcceptedResponseCapabilities = (
     value.every(isResponseCapability) &&
     new Set(value).size === value.length);
 
-const isExecutionMetadata = (value: unknown): value is RuntimeProtocolExecutionMetadata =>
+const placementKeys = new Set(['observedRuntimeId', 'decisions']);
+const decisionKeys = new Set([
+  'requestId',
+  'operationId',
+  'source',
+  'targetId',
+  'transport',
+  'observedRuntimeId',
+  'outcome',
+]);
+const isPlacementDecision = (value: unknown): value is RuntimeProtocolPlacementDecision =>
   isRecord(value) &&
-  Object.keys(value).every(key => key === 'committedMutations' || key === 'mutationCommitId') &&
-  (value.mutationCommitId === undefined || isRequestId(value.mutationCommitId)) &&
-  isCommittedMutationSet(value.committedMutations);
+  hasOnlyKeys(value, decisionKeys) &&
+  isRequestId(value.requestId) &&
+  isRequestId(value.operationId) &&
+  (value.source === 'explicit' || value.source === 'default') &&
+  isRequestId(value.targetId) &&
+  (value.transport === undefined || isRequestId(value.transport)) &&
+  (value.observedRuntimeId === undefined || isRequestId(value.observedRuntimeId)) &&
+  (value.outcome === 'completed' ||
+    value.outcome === 'operation-failed' ||
+    value.outcome === 'response-received');
+
+const isPlacementMetadata = (value: unknown): value is RuntimeProtocolPlacementMetadata =>
+  isRecord(value) &&
+  hasOnlyKeys(value, placementKeys) &&
+  (value.observedRuntimeId === undefined || isRequestId(value.observedRuntimeId)) &&
+  (value.decisions === undefined ||
+    (Array.isArray(value.decisions) &&
+      value.decisions.length <= 32 &&
+      Array.from(value.decisions).every(isPlacementDecision))) &&
+  (value.observedRuntimeId !== undefined || value.decisions !== undefined);
+
+const isExecutionMetadata = (value: unknown): value is RuntimeProtocolResponseMetadata =>
+  isRecord(value) &&
+  Object.keys(value).every(
+    key => key === 'committedMutations' || key === 'mutationCommitId' || key === 'placement',
+  ) &&
+  (value.placement === undefined || isPlacementMetadata(value.placement)) &&
+  (value.committedMutations === undefined
+    ? value.mutationCommitId === undefined && value.placement !== undefined
+    : isCommittedMutationSet(value.committedMutations) &&
+      (value.mutationCommitId === undefined || isRequestId(value.mutationCommitId)));
 
 export const isRuntimeProtocolFamilyName = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -255,7 +318,7 @@ export const createRuntimeProtocolRequest = <const TFamily extends string, TBody
 export const createRuntimeProtocolResponse = <const TFamily extends string, TBody>(
   request: Pick<RuntimeProtocolRequestEnvelope<TFamily>, 'id' | 'family'>,
   body: TBody,
-  metadata?: RuntimeProtocolExecutionMetadata,
+  metadata?: RuntimeProtocolResponseMetadata,
 ): RuntimeProtocolResponseEnvelope<TFamily, TBody> => {
   const response = {
     protocol: RUNTIME_PROTOCOL_NAME,

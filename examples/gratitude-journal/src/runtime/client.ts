@@ -14,7 +14,11 @@ export const createLocalJournalRuntime = async () => {
   const connection = await connectJournalRuntime(new URLSearchParams(location.search));
   const transport = createDiagnosticRuntimeTransportRouter({
     transports: { browser: connection.transport },
-    diagnostics: { capturePayloads: true, redact: redactJournalPayload },
+    diagnostics: {
+      capturePayloads: true,
+      redact: redactJournalPayload,
+      requestExecutionPlacement: connection.requestExecutionPlacement,
+    },
   });
   const exchange = createRuntimeProtocolExchange({ transport });
   const graph = createRemoteDataGraphRuntime({

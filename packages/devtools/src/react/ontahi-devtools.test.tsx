@@ -10,6 +10,7 @@ import {
   createRuntimeTransportRouter,
   createRuntimeProtocolRequest,
   createRuntimeProtocolResponse,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   type RuntimeProtocolRequestEnvelope,
 } from '@ontahi/core/runtime/protocol';
 import { OntahiGraphProvider } from '@ontahi/react/graph';
@@ -44,6 +45,67 @@ afterAll(() => {
 });
 
 describe('OntahiDevtools', () => {
+  it('shows authorized placement in Activity without capturing Operation payloads', async () => {
+    const diagnostics = createOntahiDiagnostics({ requestExecutionPlacement: true });
+    const request = vi.fn(async (envelope: RuntimeProtocolRequestEnvelope) =>
+      createRuntimeProtocolResponse(
+        envelope,
+        { kind: 'invocation-result', result: { ok: true, value: 'private payload' } },
+        {
+          placement: {
+            decisions: [
+              {
+                requestId: envelope.id,
+                operationId: 'Submission.submit',
+                source: 'default',
+                targetId: 'main',
+                transport: 'in-process',
+                observedRuntimeId: 'main-1',
+                outcome: 'completed',
+              },
+              {
+                requestId: 'evaluation',
+                operationId: 'Submission.evaluate',
+                source: 'explicit',
+                targetId: 'compute',
+                transport: 'message-port',
+                outcome: 'operation-failed',
+              },
+            ],
+          },
+        },
+      ),
+    );
+    const runtimeTransport = instrumentRuntimeTransport({
+      diagnostics,
+      id: 'classroom',
+      kind: 'in-process',
+      transport: { request },
+    });
+    await runtimeTransport.request(
+      createRuntimeProtocolRequest({
+        id: 'submission',
+        family: 'operation',
+        body: { version: 1, kind: 'invoke', operationId: 'Submission.submit', input: {} },
+      }),
+    );
+    expect(request.mock.calls[0]?.[0].accepts).toContain(
+      RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+    );
+    const settled = diagnostics.inspect().events.find(event => event.kind === 'exchange.settled');
+    expect(settled?.response?.body).toBeUndefined();
+
+    const view = render(<OntahiDevtools diagnostics={diagnostics} initiallyOpen />);
+    const placement = within(screen.getByRole('region', { name: 'Execution placement' }));
+    expect(placement.getByText('Submission.submit')).toBeTruthy();
+    expect(placement.getByText('Runtime main-1')).toBeTruthy();
+    expect(placement.getByText('Submission.evaluate')).toBeTruthy();
+    expect(placement.getByText('Explicit → compute')).toBeTruthy();
+    expect(placement.getByText('Runtime unobserved')).toBeTruthy();
+    expect(screen.queryByText('private payload')).toBeNull();
+    view.unmount();
+  });
+
   it('discovers transport, cache, identity, and Entities from its Graph Provider', () => {
     const diagnostics = createOntahiDiagnostics();
     const runtimeTransport = instrumentRuntimeTransport({

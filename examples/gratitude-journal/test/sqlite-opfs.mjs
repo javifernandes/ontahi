@@ -16,9 +16,12 @@ try {
   const { port } = server.httpServer.address();
   const indexedDb = process.argv.includes('--indexed-db');
   const shared = process.argv.includes('--shared-worker');
+  const placement = process.argv.includes('--placement');
+  if (placement) assert.ok(indexedDb && shared);
   const params = new URLSearchParams();
   if (!indexedDb) params.set('storage', 'sqlite');
   if (shared) params.set('transport', 'shared-worker');
+  if (placement) params.set('placement', '1');
   const url = `http://127.0.0.1:${port}/?${params}`;
   const openTab = async (page, address = url) => {
     // Keep the test independent of a date rollover between the two browser sessions.
@@ -76,6 +79,20 @@ try {
   await add(writer, second, shared ? 2 : 1);
   if (shared) {
     await activity(writer).filter({ hasText: runtime }).waitFor();
+  }
+  if (placement) {
+    await writer.getByRole('button', { name: 'Open Ontahí Devtools', exact: true }).click();
+    await writer.getByRole('button', { name: /^Activity/ }).click();
+    const traffic = writer.getByRole('region', { name: 'Runtime traffic' });
+    await traffic
+      .getByRole('button', { name: /Gratitude.write/ })
+      .first()
+      .click();
+    const evidence = writer.getByRole('region', { name: 'Execution placement' });
+    await evidence.getByText('Default → journal-worker').waitFor();
+    await evidence.getByText(/^Runtime shared-worker:/).waitFor();
+    await evidence.getByText('Completed', { exact: true }).waitFor();
+    await writer.getByRole('button', { name: 'Close Devtools' }).click();
   }
   const secondIndex = shared ? 2 : 1;
   const expected = shared ? [first, 'Una nota desde la otra pestaña', second] : [first, second];

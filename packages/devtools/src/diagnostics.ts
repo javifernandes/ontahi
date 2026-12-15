@@ -4,6 +4,7 @@ import type {
   TaskSnapshot,
   TaskStatus,
 } from '@ontahi/core/runtime/contracts';
+import type { RuntimeProtocolPlacementMetadata } from '@ontahi/core/runtime/protocol';
 
 export type RuntimeDiagnosticOutcome =
   | 'success'
@@ -23,7 +24,10 @@ export type DiagnosticProtocolEnvelope = {
   readonly family?: string;
   readonly body?: unknown;
   readonly error?: unknown;
-  readonly metadata?: { readonly mutationCommitId: string };
+  readonly metadata?: {
+    readonly mutationCommitId?: string;
+    readonly placement?: RuntimeProtocolPlacementMetadata;
+  };
 };
 
 export type DiagnosticTaskSnapshot = {
@@ -208,12 +212,15 @@ export type OntahiDiagnosticsOptions = {
   readonly projectDurableText?: (snapshot: TaskSnapshot) => DurableTextFragment | undefined;
   readonly capacity?: number;
   readonly capturePayloads?: boolean;
+  /** Ask for host-authorized placement evidence on Operation invocations. */
+  readonly requestExecutionPlacement?: boolean;
   readonly redact?: (value: unknown) => unknown;
   readonly now?: () => number;
   readonly createId?: (kind: 'observation') => string;
 };
 
 type OntahiDiagnosticsInternals = {
+  readonly requestExecutionPlacement: boolean;
   readonly now: () => number;
   readonly createId: (kind: 'observation') => string;
   readonly projectDurableText: NonNullable<OntahiDiagnosticsOptions['projectDurableText']>;
@@ -268,6 +275,7 @@ const projectDiagnosticPayload = (
 export const createOntahiDiagnostics = ({
   capacity = 500,
   capturePayloads = false,
+  requestExecutionPlacement = false,
   projectDurableText,
   redact,
   now = Date.now,
@@ -312,6 +320,7 @@ export const createOntahiDiagnostics = ({
   };
 
   internalsByDiagnostics.set(diagnostics, {
+    requestExecutionPlacement,
     now,
     createId,
     projectDurableText: snapshot => {

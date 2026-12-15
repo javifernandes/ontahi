@@ -86,6 +86,44 @@ kind, application version, implementations, capabilities, connections, graph seg
 storage/resource bindings, active invocations, lifecycle, and health. Distinguish declared,
 resolved, discovered, and observed topology.
 
+#### Classroom placement evidence
+
+The [Classroom integration fixture](../../packages/runtime-browser/src/transport/message-port.node.integration.mjs)
+joins the following records locally by Runtime Protocol request ID.
+
+| Evidence          | Source                     | Meaning                                                                                                             |
+| ----------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Declared target   | Trusted composition        | Explicit Operation placement or the default target.                                                                 |
+| Resolved route    | Topology decision          | Selected target and transport, or rejection with the unmet caller requirement when known.                           |
+| Observed receiver | Receiver invocation record | The worker thread or independent process that entered the Operation. The local thread uses the same evidence shape. |
+| Caller outcome    | Runtime Protocol exchange  | Completed, Operation failure, protocol rejection, or reply unavailable.                                             |
+
+The parent request ID links `Submission.submit` to `Submission.evaluate`. A selected
+route can fail receiver admission without any observed evaluation. When HTTP loses its
+reply after a commit, receiver entry and the graph write are observable while the caller's
+outcome remains unavailable. A receiver entry records execution evidence without asserting
+that the Operation completed.
+
+The fixture's process and thread identifiers are local evidence. It does not discover other
+runtimes or establish stable runtime identity. The projection is read-only and lives in the
+test host. It omits payloads, credentials, resource usage, and raw error messages. Before a
+product surface exposes internal evidence, separate feature enablement from authority over
+which execution, resource, and diagnostic fields a caller may inspect.
+
+#### Placement evidence in an invocation response
+
+A caller can request `execution-placement.v1` in the Runtime Protocol envelope's
+`accepts` list for immediate or durable Operation invocations. The host opts in and
+authorizes disclosure per request. The receiver projects observed identity in its
+own trusted context. A topology reports the configured source, selected target, and
+returned outcome, with observed identity only when the receiver supplies it.
+
+Classroom sends the nested evaluation's evidence back with the ordinary submit result.
+The same Operation result remains available when the caller does not request placement,
+the host has it disabled, or the authorization check denies disclosure. Placement
+metadata is bounded and contains no inputs, outputs, credentials or raw error messages.
+An invocation that loses its response needs a separate inspection path for later lookup.
+
 ### Phase 2: semantic-model checkpoint
 
 Test whether existing Ontahí Entities, Relations, Values, Operations, Selections, Queries, Events,

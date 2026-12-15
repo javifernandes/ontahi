@@ -2,6 +2,10 @@ import type { TaskRunIdentity, TaskSnapshot } from '@ontahi/core/runtime/contrac
 import {
   isConfigurableRuntimeTransport,
   isRuntimeProtocolError,
+  parseOperationProtocolRequest,
+  parseRuntimeProtocolResponse,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+  type RuntimeProtocolPlacementMetadata,
   type DurableOperationObservationOptions,
   type RuntimeProtocolError,
   type RuntimeProtocolRequestEnvelope,
@@ -50,6 +54,7 @@ const diagnosticError = (value: unknown): DiagnosticError =>
 const projectProtocolEnvelope = (
   value: RuntimeProtocolRequestEnvelope | RuntimeProtocolResponseEnvelope | RuntimeProtocolError,
   projectPayload: (value: unknown) => unknown | undefined,
+  placement?: RuntimeProtocolPlacementMetadata,
 ): DiagnosticProtocolEnvelope | undefined => {
   if (value.kind === 'protocol-error') {
     const error = projectPayload({
@@ -70,7 +75,7 @@ const projectProtocolEnvelope = (
 
   const body = projectPayload(value.body);
   const mutationCommitId = value.kind === 'response' ? value.metadata?.mutationCommitId : undefined;
-  if (body === undefined && mutationCommitId === undefined) return undefined;
+  if (body === undefined && mutationCommitId === undefined && !placement) return undefined;
   return {
     protocol: value.protocol,
     version: value.version,
@@ -78,7 +83,14 @@ const projectProtocolEnvelope = (
     kind: value.kind,
     family: value.family,
     ...(body === undefined ? {} : { body }),
-    ...(mutationCommitId ? { metadata: { mutationCommitId } } : {}),
+    ...(mutationCommitId || placement
+      ? {
+          metadata: {
+            ...(mutationCommitId ? { mutationCommitId } : {}),
+            ...(placement ? { placement } : {}),
+          },
+        }
+      : {}),
   };
 };
 
@@ -161,7 +173,7 @@ export const instrumentRuntimeTransport = <TTransport extends AnyRuntimeTranspor
   kind: transportKind,
   transport,
 }: InstrumentRuntimeTransportOptions<TTransport>): TTransport => {
-  const { createId, now, projectDurableText, projectPayload, publish } =
+  const { createId, now, projectDurableText, projectPayload, publish, requestExecutionPlacement } =
     getOntahiDiagnosticsInternals(diagnostics);
   const pendingGraphReadRefreshes: Array<{
     readonly requestKey: string;
@@ -211,9 +223,33 @@ export const instrumentRuntimeTransport = <TTransport extends AnyRuntimeTranspor
     const expectedRefreshCause = consumeGraphReadRefreshCause(runtimeRequest);
 
     try {
-      const response = await transport.request(runtimeRequest, options);
+      const operation =
+        requestExecutionPlacement && runtimeRequest.family === 'operation'
+          ? parseOperationProtocolRequest(runtimeRequest.body)
+          : undefined;
+      const placementRequested = operation?.success && operation.request.kind === 'invoke';
+      const forwarded = placementRequested
+        ? {
+            ...runtimeRequest,
+            accepts: [
+              ...new Set([
+                ...(runtimeRequest.accepts ?? []),
+                RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+              ]),
+            ],
+          }
+        : runtimeRequest;
+      const response = await transport.request(forwarded, options);
       const at = now();
-      const projectedResponse = projectProtocolEnvelope(response, projectPayload);
+      const parsedPlacement =
+        placementRequested && !isRuntimeProtocolError(response) && response.metadata?.placement
+          ? parseRuntimeProtocolResponse(response, forwarded)
+          : undefined;
+      const placement =
+        parsedPlacement?.success && !isRuntimeProtocolError(parsedPlacement.response)
+          ? parsedPlacement.response.metadata?.placement
+          : undefined;
+      const projectedResponse = projectProtocolEnvelope(response, projectPayload, placement);
       const responseWithCause =
         expectedRefreshCause && projectedResponse?.kind === 'response'
           ? {

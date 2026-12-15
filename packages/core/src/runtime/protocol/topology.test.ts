@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest';
 
-import { createRuntimeProtocolRequest, createRuntimeProtocolResponse } from './envelope.js';
+import {
+  createRuntimeProtocolRequest,
+  createRuntimeProtocolResponse,
+  RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+  RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+} from './envelope.js';
 import { externalTarget, inProcess, topology } from './topology.js';
 import type { RuntimeTransport } from './transport.js';
 
@@ -109,4 +114,45 @@ it('closes owned targets once and leaves external targets host-owned', async () 
   await Promise.all([runtime.close(), runtime.close()]);
   expect(close).toHaveBeenCalledTimes(1);
   expect(externalClose).not.toHaveBeenCalled();
+});
+
+it('removes unauthorized placement evidence while preserving negotiated mutations', async () => {
+  const receiver = vi.fn<RuntimeTransport['request']>(async request =>
+    createRuntimeProtocolResponse(
+      request,
+      { kind: 'invocation-result', result: { ok: true } },
+      {
+        committedMutations: {
+          precision: 'widened',
+          mutations: [{ effect: { kind: 'graph-change' }, provenance: 'conservative' }],
+        },
+        placement: { observedRuntimeId: 'private-worker' },
+      },
+    ),
+  );
+  const runtime = await topology({
+    targets: { main: inProcess({ receiver }) },
+    placements: {},
+    defaultTarget: 'main',
+  }).start({
+    authorizePlacement: () => {
+      throw new Error('Policy unavailable');
+    },
+  });
+  const request = createRuntimeProtocolRequest({
+    id: 'placement-denied',
+    family: 'operation',
+    body: { version: 1, kind: 'invoke', operationId: 'Submission.evaluate', input: {} },
+    accepts: [
+      RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+      RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
+    ],
+  });
+  const response = await runtime.transport.request(request);
+  expect(receiver.mock.calls[0]?.[0].accepts).toEqual([
+    RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+  ]);
+  expect(response).toHaveProperty('metadata.committedMutations');
+  expect(response).not.toHaveProperty('metadata.placement');
+  await runtime.close();
 });

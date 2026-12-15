@@ -11,6 +11,7 @@ const data = nodeWorkerData();
 const storage = openSubmissionGraph(data.filename);
 const dispatch = createEvaluationReceiver({
   graph: storage.graph,
+  runtimeId: `thread:${threadId}`,
   admitEvaluation: data.admitEvaluation,
   onInvoke: execution => {
     parentPort.postMessage({ ...execution, threadId });
