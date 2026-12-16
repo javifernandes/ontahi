@@ -1,6 +1,14 @@
 import path from 'node:path';
 
-import { createApplicationRuntimeProtocol } from '@ontahi/core/runtime/server';
+import {
+  createRuntimeProtocolDispatcher,
+  createRuntimeTopologyHandler,
+} from '@ontahi/core/runtime/protocol';
+import {
+  createApplicationRuntimeProtocol,
+  type InvocationContextInput,
+} from '@ontahi/core/runtime/server';
+import { isRecord } from '@ontahi/core/value/object';
 import { ontahiExpress } from '@ontahi/runtime-express';
 import { createOntahiExpressExplorer } from '@ontahi/runtime-express/explorer';
 import {
@@ -37,13 +45,15 @@ const clientInstanceOrigin = (request: { get(name: string): string | undefined }
   };
 };
 
+type TodoProtocolContext = TodoRuntimeAuthority & InvocationContextInput;
+
 const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => {
   const server = express();
   const clientDirectory = path.resolve(process.cwd(), 'dist/client');
   const authentication = options.authentication ?? createTodoAuthentication();
   const modelCommandRuntime = todoModelRuntime;
   const eventWaitFixtureEnabled = process.env.NODE_ENV !== 'production';
-  const runtimeProtocol = createApplicationRuntimeProtocol<TodoRuntimeAuthority>({
+  const applicationProtocol = createApplicationRuntimeProtocol<TodoProtocolContext>({
     application: TodoApplication,
     policies: todoRuntimePolicies,
     projectVariantCatalogs: ({ principal }) =>
@@ -65,6 +75,50 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
           ? { kind: 'system' }
           : null,
   });
+
+  const backendId = `node:${crypto.randomUUID()}`;
+  const topologyEnabled = eventWaitFixtureEnabled && process.env.TODO_TOPOLOGY_DEMO === '1';
+  const inspectTopology = createRuntimeProtocolDispatcher<TodoProtocolContext>({
+    handlers: {
+      'runtime.topology': createRuntimeTopologyHandler({
+        authorize: context =>
+          topologyEnabled && (Boolean(context.principal) || authentication.mode === 'disabled'),
+        inspect: ({ origin }) => {
+          const clientId = origin?.channel === 'web' ? origin.clientInstanceId : undefined;
+          return {
+            kind: 'topology-snapshot',
+            targets: [
+              {
+                id: 'todo-backend',
+                instances: [{ id: backendId }],
+                operations: TodoApplication.graph
+                  .listDomainOperations()
+                  .filter(operation => operation.exposure === 'bridge')
+                  .map(operation => ({ id: operation.id, source: 'default' })),
+              },
+            ],
+            ...(clientId
+              ? {
+                  viewerClientId: clientId,
+                  connections: [{ clientId, instanceId: backendId, transport: 'http' }],
+                }
+              : {}),
+          };
+        },
+      }),
+    },
+  });
+  const runtimeProtocol = {
+    ...applicationProtocol,
+    dispatcher: (
+      request: unknown,
+      context: TodoProtocolContext,
+      options?: Parameters<typeof inspectTopology>[2],
+    ) =>
+      isRecord(request) && request.family === 'runtime.topology'
+        ? inspectTopology(request, context, options)
+        : applicationProtocol.dispatcher(request, context, options),
+  };
 
   authentication.mount(server);
 
@@ -124,7 +178,7 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
       }),
       runtimeProtocol: {
         receiver: runtimeProtocol,
-        context: request => ({
+        context: (request): TodoProtocolContext => ({
           principal: authentication.principal(request),
           origin: clientInstanceOrigin(request),
           modelResourceLimits: { maxAttempts: 3, maxOutputTokens: 1_024 },
@@ -147,7 +201,7 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
     response.sendFile(path.join(clientDirectory, 'index.html')),
   );
 
-  return { application: server, authentication, runtimeProtocol };
+  return { application: server, authentication, runtimeProtocol: applicationProtocol };
 };
 
 export const createTodoExpressApp = (options: CreateTodoExpressAppOptions = {}): Express =>
@@ -163,7 +217,7 @@ export const createTodoExpressServer = (
     application: runtime.application,
     receiver: runtime.runtimeProtocol,
     ...(options.publicOrigin === undefined ? {} : { publicOrigin: options.publicOrigin }),
-    context: async request => ({
+    context: async (request): Promise<TodoProtocolContext> => ({
       principal: await runtime.authentication.webSocketPrincipal(request),
       origin: { channel: 'web', clientInstanceId: crypto.randomUUID() },
       modelResourceLimits: { maxAttempts: 3, maxOutputTokens: 1_024 },

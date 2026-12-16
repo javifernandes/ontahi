@@ -30,19 +30,23 @@ import './styles.css';
 const queryClient = new QueryClient();
 const clientInstanceId = globalThis.crypto.randomUUID();
 const diagnosticsHostnames = new Set(['localhost', '127.0.0.1', '[::1]']);
+const diagnosticsEnabled =
+  import.meta.env.DEV || diagnosticsHostnames.has(globalThis.location.hostname);
+const httpTransport = createFetchRuntimeTransport<never>({
+  requestInit: () => ({ headers: { 'x-ontahi-client-instance': clientInstanceId } }),
+});
+const topologyEnabled =
+  diagnosticsEnabled && new URLSearchParams(globalThis.location.search).get('topology') === '1';
 const runtimeTransport = createDiagnosticRuntimeTransportRouter({
-  diagnostics:
-    import.meta.env.DEV || diagnosticsHostnames.has(globalThis.location.hostname)
-      ? {
-          capacity: 500,
-          capturePayloads: true,
-          redact: redactTodoDiagnosticValue,
-        }
-      : false,
+  diagnostics: diagnosticsEnabled
+    ? {
+        capacity: 500,
+        capturePayloads: true,
+        redact: redactTodoDiagnosticValue,
+      }
+    : false,
   transports: {
-    http: createFetchRuntimeTransport<never>({
-      requestInit: () => ({ headers: { 'x-ontahi-client-instance': clientInstanceId } }),
-    }),
+    http: httpTransport,
     websocket: createWebSocketRuntimeTransport(),
   },
   routing: {
@@ -117,6 +121,7 @@ const TodoClient = () => {
       )}
       <OntahiDevtools
         console={devtoolsConsole}
+        runtimeTopologyTransport={topologyEnabled ? httpTransport : undefined}
         applicationSettings={
           isMicelioDemo && !isExplorer ? (
             <section className='todo-demo-settings' aria-label='Funciones de Todo'>

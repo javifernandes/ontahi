@@ -84,3 +84,9 @@ applications still need to authorize disclosure in their Runtime Protocol host.
 The same URL enables the **Topology** view in Devtools. Select `journal-worker`
 under **Targets** to see its current **Instances** and Operation **Placements**.
 **Refresh** requests a fresh snapshot from the worker.
+
+With `/?placement=1`, **Topology → Diagram** shows the local tab connected to its
+in-process runtime. With `/?transport=shared-worker&placement=1` open in two tabs,
+the diagram shows two MessagePort connections to the same runtime. Close one tab
+and select **Refresh** in the other to see the remaining connection. Select the
+runtime to inspect its destination in **Instances** and **Placements**.

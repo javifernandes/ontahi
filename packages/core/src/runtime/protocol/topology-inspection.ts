@@ -28,7 +28,20 @@ const target = z.object({
   instances: z.array(z.object({ id })),
   operations: z.array(z.object({ id, source: z.enum(['explicit', 'default']) })),
 });
-const snapshot = z.object({ kind: z.literal('topology-snapshot'), targets: z.array(target) });
+const snapshot = z.object({
+  kind: z.literal('topology-snapshot'),
+  targets: z.array(target),
+  viewerClientId: id.optional(),
+  connections: z
+    .array(
+      z.object({
+        clientId: id,
+        instanceId: id,
+        transport: z.enum(['in-process', 'message-port', 'http']),
+      }),
+    )
+    .optional(),
+});
 const result = z.discriminatedUnion('kind', [
   snapshot,
   z.object({ kind: z.literal('topology-denied') }),

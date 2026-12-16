@@ -635,3 +635,17 @@ values as write preconditions and are revalidated against fresh scope; no struct
 Operation is needed.
 Updates use the same Graph Command policies as browser editing, including conditional old-name/title
 checks. The chat still does not expose color changes or general field editing.
+
+## Inspect the local client-to-backend topology
+
+Build the client, then run the local Todo server with the topology demo enabled.
+
+```sh
+pnpm --filter @ontahi/example-todo-express build:client
+TODO_TOPOLOGY_DEMO=1 PORT=3002 pnpm --filter @ontahi/example-todo-express dev
+```
+
+Open `http://localhost:3002/?topology=1` and select **Devtools → Topology → Diagram**.
+The HTTP response identifies the requesting tab and the serving backend instance.
+Select `todo-backend` to inspect **Instances** and the placements for bridge-exposed
+Operations. The demo runs in development and uses the application's authentication mode.

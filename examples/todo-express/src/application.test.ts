@@ -14,6 +14,7 @@ import type { TaskRunIdentity } from '@ontahi/core/runtime/contracts';
 import {
   createRuntimeProtocolExchange,
   createRuntimeProtocolExecutionExchange,
+  createRuntimeTopologyClient,
   toDurableOperationInteractionResponseRequest,
   toDurableOperationProtocolRequest,
   toOperationProtocolRequest,
@@ -90,6 +91,56 @@ const getTodoRelationships = () => {
   }
   return TodoApplication.storage.relationships;
 };
+
+it('shows only the requesting tab in the authorized backend topology', async () => {
+  vi.stubEnv('TODO_TOPOLOGY_DEMO', '1');
+  const host = createTodoExpressServer({
+    authentication: {
+      ...testAuthentication,
+      principal: request => (request.get('authorization') === 'Bearer test' ? testPrincipal : null),
+    },
+  });
+  try {
+    const server = await new Promise<Server>(resolve => {
+      const started = host.server.listen(0, '127.0.0.1', () => resolve(started));
+    });
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/runtime`;
+    const inspect = (clientId: string, authorized: boolean) =>
+      createRuntimeTopologyClient(
+        createFetchRuntimeTransport({
+          endpoint,
+          requestInit: () => ({
+            headers: {
+              'x-ontahi-client-instance': clientId,
+              ...(authorized ? { authorization: 'Bearer test' } : {}),
+            },
+          }),
+        }),
+      ).inspect();
+    await expect(inspect('private-tab', false)).resolves.toEqual({ kind: 'topology-denied' });
+    const first = await inspect('tab-one', true);
+    const second = await inspect('tab-two', true);
+    expect(first.kind).toBe('topology-snapshot');
+    if (first.kind !== 'topology-snapshot') throw new Error('Expected backend topology.');
+    const backend = first.targets[0];
+    expect(backend?.id).toBe('todo-backend');
+    expect(backend?.operations).toContainEqual({ id: 'TodoList.completeAll', source: 'default' });
+    expect(first.viewerClientId).toBe('tab-one');
+    expect(first.connections).toEqual([
+      { clientId: 'tab-one', instanceId: backend?.instances[0]?.id, transport: 'http' },
+    ]);
+    expect(second).toEqual({
+      ...first,
+      viewerClientId: 'tab-two',
+      connections: [
+        { clientId: 'tab-two', instanceId: backend?.instances[0]?.id, transport: 'http' },
+      ],
+    });
+  } finally {
+    await host.close();
+    vi.unstubAllEnvs();
+  }
+});
 
 describe('Ontahi todo portability example', () => {
   let closeServer: (() => Promise<void>) | undefined;

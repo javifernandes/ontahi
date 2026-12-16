@@ -73,3 +73,29 @@ it('settles pending work on abort and on peer teardown', async () => {
     stop();
   }
 });
+
+it('reports peer teardown once', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const client = connectMessagePort(port1);
+  let closed = 0;
+  let disconnected: () => void;
+  const observed = new Promise<void>(resolve => {
+    disconnected = resolve;
+  });
+  const stop = serveMessagePort(
+    port2,
+    () => new Promise(() => undefined),
+    () => {
+      closed += 1;
+      disconnected();
+    },
+  );
+  try {
+    client.close();
+    await observed;
+    stop();
+    expect(closed).toBe(1);
+  } finally {
+    stop();
+  }
+});

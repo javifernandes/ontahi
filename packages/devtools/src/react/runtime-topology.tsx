@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 
 import { outcomeColor } from './activity-model.js';
 import { styles } from './devtools-styles.js';
+import { RuntimeTopologyDiagram } from './runtime-topology-diagram.js';
 
 type Inspection = {
   readonly transport: RuntimeTransport;
@@ -17,6 +18,7 @@ type Inspection = {
 export const RuntimeTopology = ({ transport }: { readonly transport: RuntimeTransport }) => {
   const [revision, refresh] = useState(0);
   const [selectedId, select] = useState<string>();
+  const [showList, setShowList] = useState(false);
   const [settled, setSettled] = useState<Inspection>();
   const inspection =
     settled?.transport === transport && settled.revision === revision ? settled.result : undefined;
@@ -34,17 +36,45 @@ export const RuntimeTopology = ({ transport }: { readonly transport: RuntimeTran
       );
     return () => controller.abort();
   }, [transport, revision]);
-  const targets =
+  const snapshot =
     inspection && inspection !== 'error' && inspection.kind === 'topology-snapshot'
-      ? inspection.targets
-      : [];
+      ? inspection
+      : undefined;
+  const targets = snapshot?.targets ?? [];
+  const diagram = snapshot?.connections !== undefined && !showList;
   const selected = targets.find(target => target.id === selectedId) ?? targets[0];
 
   return (
-    <section aria-label='Runtime topology' style={styles.workspace}>
+    <section
+      aria-label='Runtime topology'
+      style={
+        diagram ? { ...styles.workspace, ...styles.topologyDiagramWorkspace } : styles.workspace
+      }
+    >
       <section aria-label='Execution targets' style={styles.sidebar}>
         <header style={styles.filterBar}>
-          <h3 style={{ ...styles.payloadTitle, alignSelf: 'center' }}>Targets</h3>
+          {snapshot?.connections !== undefined ? (
+            <span role='group' aria-label='Topology view' style={styles.headerActions}>
+              <button
+                type='button'
+                aria-pressed={diagram}
+                style={{ ...styles.view, ...(diagram ? styles.activeView : {}) }}
+                onClick={() => setShowList(false)}
+              >
+                Diagram
+              </button>
+              <button
+                type='button'
+                aria-pressed={showList}
+                style={{ ...styles.view, ...(showList ? styles.activeView : {}) }}
+                onClick={() => setShowList(true)}
+              >
+                Targets
+              </button>
+            </span>
+          ) : (
+            <h3 style={{ ...styles.payloadTitle, alignSelf: 'center' }}>Targets</h3>
+          )}
           <button
             type='button'
             style={styles.subtleButton}
@@ -53,38 +83,42 @@ export const RuntimeTopology = ({ transport }: { readonly transport: RuntimeTran
             Refresh
           </button>
         </header>
-        <ul style={styles.list}>
-          {targets.map(target => {
-            const count = target.instances.length;
-            const active = target === selected;
-            return (
-              <li key={target.id}>
-                <button
-                  type='button'
-                  aria-pressed={active}
-                  onClick={() => select(target.id)}
-                  style={{ ...styles.row, ...(active ? styles.selectedRow : {}) }}
-                >
-                  <span
-                    aria-hidden='true'
-                    style={{
-                      ...styles.dot,
-                      background: outcomeColor(count ? 'success' : 'pending'),
-                    }}
-                  />
-                  <span style={styles.rowMain}>
-                    <span style={styles.rowTitle} title={target.id}>
-                      {target.id}
+        {diagram && snapshot ? (
+          <RuntimeTopologyDiagram snapshot={snapshot} selectedId={selected?.id} select={select} />
+        ) : (
+          <ul style={styles.list}>
+            {targets.map(target => {
+              const count = target.instances.length;
+              const active = target === selected;
+              return (
+                <li key={target.id}>
+                  <button
+                    type='button'
+                    aria-pressed={active}
+                    onClick={() => select(target.id)}
+                    style={{ ...styles.row, ...(active ? styles.selectedRow : {}) }}
+                  >
+                    <span
+                      aria-hidden='true'
+                      style={{
+                        ...styles.dot,
+                        background: outcomeColor(count ? 'success' : 'pending'),
+                      }}
+                    />
+                    <span style={styles.rowMain}>
+                      <span style={styles.rowTitle} title={target.id}>
+                        {target.id}
+                      </span>
+                      <span style={styles.rowMeta}>
+                        {count === 0 ? 'Disconnected' : `${count} connected`}
+                      </span>
                     </span>
-                    <span style={styles.rowMeta}>
-                      {count === 0 ? 'Disconnected' : `${count} connected`}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
       {selected ? (
         <section aria-label='Selected target' style={styles.detail}>

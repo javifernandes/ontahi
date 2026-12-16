@@ -54,6 +54,13 @@ try {
     await browser.close();
     browser = undefined;
   };
+  const topologyOf = page => page.getByRole('region', { name: 'Runtime topology' });
+  const connectionsOf = page =>
+    topologyOf(page).getByRole('group', { name: 'Runtime connections' });
+  const openTopology = async page => {
+    await page.getByRole('button', { name: 'Open Ontahí Devtools', exact: true }).click();
+    await page.getByRole('button', { name: 'Topology', exact: true }).click();
+  };
   const initial = await open();
   assert.equal(await items(initial).count(), 0);
   const activity = page => page.locator('#shared-activity');
@@ -67,12 +74,51 @@ try {
     assert.match(runtime, /^Runtime compartido [a-f0-9]{8} · 0 en curso$/);
     assert.equal(await activity(peer).textContent(), runtime);
 
+    if (placement) {
+      await openTopology(peer);
+      const diagram = connectionsOf(peer);
+      await diagram.getByText('Browser tab', { exact: true }).nth(1).waitFor();
+      assert.equal(await diagram.getByText('Browser tab', { exact: true }).count(), 2);
+      const peerMarker = diagram.getByText('This tab', { exact: true });
+      const peerId = await peerMarker.locator('..').getAttribute('title');
+      assert.match(peerId, /^browser-tab:/);
+      await openTopology(initial);
+      const initialMarker = connectionsOf(initial).getByText('This tab', { exact: true });
+      const initialId = await initialMarker.locator('..').getAttribute('title');
+      assert.match(initialId, /^browser-tab:/);
+      assert.notEqual(initialId, peerId);
+      await initial.getByRole('button', { name: 'Close Devtools' }).click();
+      await diagram.getByRole('button', { name: 'journal-worker shared-worker' }).click();
+      await topologyOf(peer)
+        .getByRole('region', { name: 'Instances' })
+        .getByText(/^shared-worker:/)
+        .waitFor();
+    }
     await add(initial, first, 0);
     await items(peer).first().filter({ hasText: first }).waitFor();
     await add(peer, 'Una nota desde la otra pestaña', 1);
     await items(initial).nth(1).filter({ hasText: 'Una nota desde la otra pestaña' }).waitFor();
     await initial.close();
     writer = peer;
+    if (placement) {
+      await topologyOf(peer).getByRole('button', { name: 'Refresh' }).click();
+      const tabs = connectionsOf(peer).getByText('Browser tab', { exact: true });
+      await tabs.first().waitFor();
+      await tabs.nth(1).waitFor({ state: 'detached' });
+      assert.equal(await tabs.count(), 1);
+      await connectionsOf(peer).getByText('This tab', { exact: true }).waitFor();
+      await peer.getByRole('button', { name: 'Close Devtools' }).click();
+      const local = await openTab(await browser.newPage(), `http://127.0.0.1:${port}/?placement=1`);
+      await openTopology(local);
+      await connectionsOf(local)
+        .getByRole('button', { name: 'journal-local browser-runtime' })
+        .waitFor();
+      await connectionsOf(local).getByText('in-process', { exact: true }).waitFor();
+      assert.equal(await connectionsOf(local).getByText('Browser tab', { exact: true }).count(), 1);
+      await connectionsOf(local).getByText('This tab', { exact: true }).waitFor();
+      await local.getByRole('button', { name: 'Close Devtools' }).click();
+      await local.close();
+    }
   } else {
     await add(initial, first, 0);
   }
@@ -94,6 +140,7 @@ try {
     await evidence.getByText('Completed', { exact: true }).waitFor();
     await writer.getByRole('button', { name: 'Topology', exact: true }).click();
     const topology = writer.getByRole('region', { name: 'Runtime topology' });
+    await topology.getByRole('button', { name: 'Targets', exact: true }).click();
     const targets = topology.getByRole('region', { name: 'Execution targets' });
     await targets
       .getByRole('button', { name: 'journal-worker 1 connected', pressed: true })

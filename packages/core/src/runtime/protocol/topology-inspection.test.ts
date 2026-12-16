@@ -25,6 +25,14 @@ it('preserves the public topology discriminants', () => {
 it('authorizes topology inspection before reading and projects only protocol fields', async () => {
   const inspect = vi.fn(() => ({
     kind: 'topology-snapshot' as const,
+    connections: [
+      {
+        clientId: 'tab-1',
+        instanceId: 'worker-1',
+        transport: 'message-port' as const,
+        credential: 'private',
+      },
+    ],
     targets: [
       {
         id: 'compute',
@@ -52,6 +60,7 @@ it('authorizes topology inspection before reading and projects only protocol fie
   expect(inspect).not.toHaveBeenCalled();
   await expect(allowed.inspect()).resolves.toEqual({
     kind: 'topology-snapshot',
+    connections: [{ clientId: 'tab-1', instanceId: 'worker-1', transport: 'message-port' }],
     targets: [
       {
         id: 'compute',

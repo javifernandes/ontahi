@@ -1,4 +1,8 @@
-import type { RuntimeTransport } from '@ontahi/core/runtime/protocol';
+import {
+  createRuntimeProtocolDispatcher,
+  createRuntimeTopologyHandler,
+  type RuntimeTransport,
+} from '@ontahi/core/runtime/protocol';
 import {
   connectDedicatedWorker,
   connectMessagePort,
@@ -11,6 +15,9 @@ import {
   sqliteSharedWorkerName,
   type JournalActivity,
 } from './activity.js';
+import { gratitudeInputs } from '../entities/gratitude.js';
+import { tagInputs } from '../entities/tag.js';
+
 import { createJournalHost } from './host.js';
 
 export const connectJournalRuntime = async (params: URLSearchParams) => {
@@ -74,11 +81,49 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
     descriptor: { kind: 'in-process' },
     request: application!.dispatch,
   };
+  const inspectLocal = application && !client && params.get('placement') === '1';
+  const runtimeTopologyTransport = requestExecutionPlacement ? client?.transport : undefined;
+  const localTopology = inspectLocal
+    ? createRuntimeProtocolDispatcher({
+        handlers: {
+          'runtime.topology': createRuntimeTopologyHandler({
+            authorize: () => true,
+            inspect: () => ({
+              kind: 'topology-snapshot',
+              viewerClientId: localTabId,
+              targets: [
+                {
+                  id: 'journal-local',
+                  instances: [{ id: localRuntimeId }],
+                  operations: [
+                    ...Object.keys(gratitudeInputs).map(name => ({
+                      id: `Gratitude.${name}`,
+                      source: 'default' as const,
+                    })),
+                    ...Object.keys(tagInputs).map(name => ({
+                      id: `Tag.${name}`,
+                      source: 'default' as const,
+                    })),
+                  ],
+                },
+              ],
+              connections: [
+                { clientId: localTabId, instanceId: localRuntimeId, transport: 'in-process' },
+              ],
+            }),
+          }),
+        },
+      })
+    : undefined;
+  const localRuntimeId = inspectLocal ? `browser-runtime:${crypto.randomUUID()}` : '';
+  const localTabId = inspectLocal ? `browser-tab:${crypto.randomUUID()}` : '';
   return {
     transport,
     durableSummaries: shared && !opfs,
     requestExecutionPlacement,
-    runtimeTopologyTransport: requestExecutionPlacement ? client?.transport : undefined,
+    runtimeTopologyTransport: localTopology
+      ? ({ request: request => localTopology(request, undefined) } satisfies RuntimeTransport)
+      : runtimeTopologyTransport,
     runtimeActivityTransport: worker ? client?.transport : undefined,
     onSharedActivity:
       activity &&
