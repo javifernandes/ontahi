@@ -50,6 +50,26 @@ const result = z.discriminatedUnion('kind', [
 export type RuntimeTopologySnapshot = z.infer<typeof snapshot>;
 export type RuntimeTopologyInspection = z.infer<typeof result>;
 
+export type RuntimeTopologyObservation = Pick<
+  RuntimeTopologySnapshot,
+  'viewerClientId' | 'connections'
+> & {
+  readonly instancesByTarget?: Readonly<
+    Record<string, RuntimeTopologySnapshot['targets'][number]['instances']>
+  >;
+};
+
+export type RuntimeTopologyObservationOptions<TContext> = {
+  readonly authorize: (
+    context: TContext,
+    options: RuntimeProtocolDispatchOptions,
+  ) => boolean | PromiseLike<boolean>;
+  readonly observe?: (
+    context: TContext,
+    options: RuntimeProtocolDispatchOptions,
+  ) => RuntimeTopologyObservation | PromiseLike<RuntimeTopologyObservation>;
+};
+
 /** The host supplies trusted request context and an authority-scoped projection. */
 export const createRuntimeTopologyHandler =
   <TContext>({

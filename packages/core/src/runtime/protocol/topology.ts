@@ -16,6 +16,10 @@ import {
 import { operationRuntimeProtocolFamily } from './operation.js';
 import { createRuntimeProtocolRegistry } from './registry.js';
 import {
+  createRuntimeTopologyHandler,
+  type RuntimeTopologyObservationOptions,
+} from './topology-inspection.js';
+import {
   createRuntimeProtocolExchange,
   type RuntimeTransport,
   type RuntimeTransportRequestOptions,
@@ -63,10 +67,13 @@ export const topology = ({
   targets,
   placements,
   defaultTarget,
+  operationIds = [],
 }: {
   readonly targets: Readonly<Record<string, TopologyTarget>>;
   readonly placements: Readonly<Record<string, string>>;
   readonly defaultTarget?: string;
+  /** Known Operations to include when they inherit the default target. */
+  readonly operationIds?: readonly string[];
 }) => {
   const configuredTargets = { ...targets };
   const configuredPlacements = { ...placements };
@@ -76,7 +83,46 @@ export const topology = ({
     if (!hasOwn(configuredTargets, id)) throw new Error(`Unknown topology target "${id}".`);
   }
 
+  const assignments = new Map<string, { id: string; source: 'explicit' | 'default' }[]>(
+    Object.keys(configuredTargets).map(id => [id, []]),
+  );
+  for (const id of new Set([...Object.keys(configuredPlacements), ...operationIds])) {
+    const explicit = hasOwn(configuredPlacements, id);
+    const targetId = explicit ? configuredPlacements[id] : defaultTarget;
+    if (targetId !== undefined)
+      assignments.get(targetId)?.push({ id, source: explicit ? 'explicit' : 'default' });
+  }
+
   return {
+    inspection: <TContext>({ authorize, observe }: RuntimeTopologyObservationOptions<TContext>) =>
+      createRuntimeTopologyHandler({
+        authorize,
+        inspect: async (context, options) => {
+          const observed = await observe?.(context, options);
+          const targets = Array.from(assignments, ([id, operations]) => ({
+            id,
+            operations,
+            instances:
+              observed?.instancesByTarget && hasOwn(observed.instancesByTarget, id)
+                ? observed.instancesByTarget[id]
+                : [],
+          }));
+          const instanceIds = new Set(
+            targets.flatMap(target => target.instances.map(instance => instance.id)),
+          );
+          const connections = observed?.connections?.filter(edge =>
+            instanceIds.has(edge.instanceId),
+          );
+          return {
+            kind: 'topology-snapshot',
+            targets,
+            ...(connections === undefined ? {} : { connections }),
+            ...(observed?.viewerClientId === undefined
+              ? {}
+              : { viewerClientId: observed.viewerClientId }),
+          };
+        },
+      }),
     start: async ({
       checkTarget,
       onRoute,

@@ -26,6 +26,7 @@ import {
   type RuntimeProtocolDurableObserver,
   type RuntimeProtocolEventObserver,
   type RuntimeProtocolGraphObserver,
+  type RuntimeProtocolFamilyHandlers,
 } from '../protocol/index.js';
 
 import {
@@ -85,6 +86,8 @@ export type ApplicationRuntimeProtocolOptions<TContext extends InvocationContext
   readonly application: RuntimeProtocolApplication;
   readonly policies: readonly ApplicationRuntimePolicy<TContext>[];
   readonly modelCommand?: { readonly runtime: ModelCommandRuntime };
+  /** Expose the host-authorized topology inspection family on this application receiver. */
+  readonly topologyInspection?: RuntimeProtocolFamilyHandlers<TContext>['runtime.topology'];
   /** Return only variant groups that may be disclosed to this caller. */
   readonly projectVariantCatalogs?: (
     context: TContext,
@@ -181,6 +184,7 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
   projectEventDelivery,
   taskInteractionActor = actorFromContext,
   projectVariantCatalogs,
+  topologyInspection,
   reportError,
 }: ApplicationRuntimeProtocolOptions<TContext>): ApplicationRuntimeProtocol<TContext> => {
   const graphReadPolicies = policies.filter(isGraphReadPolicy);
@@ -395,6 +399,7 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
 
   const dispatcher = createRuntimeProtocolDispatcher<TContext>({
     handlers: {
+      ...(topologyInspection ? { 'runtime.topology': topologyInspection } : {}),
       operation: (request, context) =>
         request.kind === 'invoke'
           ? withMutationJournal('runtime.protocol.operation', context, () =>

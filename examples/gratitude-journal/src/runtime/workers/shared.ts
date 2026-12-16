@@ -2,7 +2,6 @@
 
 import {
   createRuntimeProtocolDispatcher,
-  createRuntimeTopologyHandler,
   inProcess,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   topology,
@@ -88,40 +87,6 @@ const inspect = createRuntimeProtocolDispatcher({
 });
 
 const connectedTabs = new Set<string>();
-const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId?: string }>({
-  handlers: {
-    'runtime.topology': createRuntimeTopologyHandler({
-      authorize: context => context.enabled,
-      inspect: async ({ tabId }) => {
-        if (navigator.locks) {
-          const peers = [...connectedTabs];
-          const { held } = await navigator.locks.query();
-          const present = new Set(held?.map(lock => lock.name));
-          for (const peer of peers) {
-            if (!present.has(peer)) connectedTabs.delete(peer);
-          }
-        }
-        return {
-          kind: 'topology-snapshot',
-          viewerClientId: tabId,
-          connections: Array.from(connectedTabs, clientId => ({
-            clientId,
-            instanceId: `shared-worker:${runtimeId}`,
-            transport: 'message-port',
-          })),
-          targets: [
-            {
-              id: 'journal-worker',
-              instances: [{ id: `shared-worker:${runtimeId}` }],
-              operations: Array.from(journalOperationIds, id => ({ id, source: 'default' })),
-            },
-          ],
-        };
-      },
-    }),
-  },
-});
-
 const startSummary = createRuntimeProtocolDispatcher<{ delayMs: number }>({
   handlers: {
     operation: async (request, { delayMs }) => {
@@ -151,32 +116,59 @@ const publish = () =>
   } satisfies JournalActivity);
 
 // The single-user Journal opts into this local diagnostics demo per port.
-const placementTopology =
-  indexedDb &&
-  topology({
-    defaultTarget: 'journal-worker',
-    placements: {},
-    targets: {
-      'journal-worker': inProcess({
-        receiver: async (request, options) => {
-          const response = await (await indexedDb).dispatch(request, options);
-          if (
-            isRuntimeProtocolError(response) ||
-            !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
-            (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
-          )
-            return response;
-          return {
-            ...response,
-            metadata: {
-              ...response.metadata,
-              placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
-            },
-          };
-        },
-      }),
-    },
-  }).start({ authorizePlacement: () => true });
+const journalTopology = topology({
+  operationIds: [...journalOperationIds],
+  defaultTarget: 'journal-worker',
+  placements: {},
+  targets: {
+    'journal-worker': inProcess({
+      receiver: async (request, options) => {
+        const response = await (await indexedDb!).dispatch(request, options);
+        if (
+          isRuntimeProtocolError(response) ||
+          !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
+          (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
+        )
+          return response;
+        return {
+          ...response,
+          metadata: {
+            ...response.metadata,
+            placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
+          },
+        };
+      },
+    }),
+  },
+});
+const placementTopology = indexedDb && journalTopology.start({ authorizePlacement: () => true });
+
+const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId?: string }>({
+  handlers: {
+    'runtime.topology': journalTopology.inspection({
+      authorize: context => context.enabled,
+      observe: async ({ tabId }) => {
+        if (navigator.locks) {
+          const peers = [...connectedTabs];
+          const { held } = await navigator.locks.query();
+          const present = new Set(held?.map(lock => lock.name));
+          for (const peer of peers) {
+            if (!present.has(peer)) connectedTabs.delete(peer);
+          }
+        }
+        return {
+          viewerClientId: tabId,
+          connections: Array.from(connectedTabs, clientId => ({
+            clientId,
+            instanceId: `shared-worker:${runtimeId}`,
+            transport: 'message-port',
+          })),
+          instancesByTarget: { 'journal-worker': [{ id: `shared-worker:${runtimeId}` }] },
+        };
+      },
+    }),
+  },
+});
 
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;

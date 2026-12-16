@@ -1,14 +1,12 @@
 import path from 'node:path';
 
-import {
-  createRuntimeProtocolDispatcher,
-  createRuntimeTopologyHandler,
-} from '@ontahi/core/runtime/protocol';
+import { inProcess, runtimeProtocolError, topology } from '@ontahi/core/runtime/protocol';
 import {
   createApplicationRuntimeProtocol,
+  getCurrentInvocationContext,
+  type ApplicationRuntimeProtocol,
   type InvocationContextInput,
 } from '@ontahi/core/runtime/server';
-import { isRecord } from '@ontahi/core/value/object';
 import { ontahiExpress } from '@ontahi/runtime-express';
 import { createOntahiExpressExplorer } from '@ontahi/runtime-express/explorer';
 import {
@@ -45,7 +43,8 @@ const clientInstanceOrigin = (request: { get(name: string): string | undefined }
   };
 };
 
-type TodoProtocolContext = TodoRuntimeAuthority & InvocationContextInput;
+type TodoProtocolContext = TodoRuntimeAuthority &
+  InvocationContextInput & { topologyViaHttp?: true };
 
 const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => {
   const server = express();
@@ -53,50 +52,48 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
   const authentication = options.authentication ?? createTodoAuthentication();
   const modelCommandRuntime = todoModelRuntime;
   const eventWaitFixtureEnabled = process.env.NODE_ENV !== 'production';
-  const applicationProtocol = createApplicationRuntimeProtocol<TodoProtocolContext>({
-    application: TodoApplication,
-    policies: todoRuntimePolicies,
-    projectVariantCatalogs: ({ principal }) =>
-      process.env.TODO_MICELIO_EXPERIMENT === '1' &&
-      todoCommandProvider &&
-      (todoAuthenticationMode === 'disabled' || principal)
-        ? [recommendationVariantCatalog]
-        : [],
-    // This example exposes one shared Todo graph, so authorized callers may receive the same
-    // bounded semantic mutations that their invocation committed.
-    projectCommittedMutations: mutations => mutations,
-    // Event delivery is an explicit authority boundary even though this payload is entirely public.
-    projectEventDelivery: delivery => delivery,
-    ...(modelCommandRuntime ? { modelCommand: { runtime: modelCommandRuntime } } : {}),
-    taskInteractionActor: context =>
-      context.principal
-        ? { kind: context.principal.kind, id: context.principal.subject }
-        : todoAuthenticationMode === 'disabled'
-          ? { kind: 'system' }
-          : null,
-  });
-
+  const backendTarget = 'todo-backend';
   const backendId = `node:${crypto.randomUUID()}`;
+  const backendTopology = topology({
+    targets: {
+      [backendTarget]: inProcess({
+        receiver: async (request, options) => {
+          const context = getCurrentInvocationContext();
+          if (!context)
+            return runtimeProtocolError(
+              'dispatch_unavailable',
+              'Todo backend requires an invocation context.',
+              request,
+            );
+          return applicationProtocol.dispatcher(
+            request,
+            { ...context, principal: context.principal ?? null },
+            options,
+          );
+        },
+      }),
+    },
+    defaultTarget: backendTarget,
+    placements: {},
+    operationIds: TodoApplication.graph
+      .listDomainOperations()
+      .filter(operation => operation.exposure === 'bridge')
+      .map(operation => operation.id),
+  });
   const topologyEnabled = eventWaitFixtureEnabled && process.env.TODO_TOPOLOGY_DEMO === '1';
-  const inspectTopology = createRuntimeProtocolDispatcher<TodoProtocolContext>({
-    handlers: {
-      'runtime.topology': createRuntimeTopologyHandler({
+  const applicationProtocol: ApplicationRuntimeProtocol<TodoProtocolContext> =
+    createApplicationRuntimeProtocol({
+      application: TodoApplication,
+      policies: todoRuntimePolicies,
+      topologyInspection: backendTopology.inspection<TodoProtocolContext>({
         authorize: context =>
-          topologyEnabled && (Boolean(context.principal) || authentication.mode === 'disabled'),
-        inspect: ({ origin }) => {
+          topologyEnabled &&
+          context.topologyViaHttp === true &&
+          (Boolean(context.principal) || authentication.mode === 'disabled'),
+        observe: ({ origin }) => {
           const clientId = origin?.channel === 'web' ? origin.clientInstanceId : undefined;
           return {
-            kind: 'topology-snapshot',
-            targets: [
-              {
-                id: 'todo-backend',
-                instances: [{ id: backendId }],
-                operations: TodoApplication.graph
-                  .listDomainOperations()
-                  .filter(operation => operation.exposure === 'bridge')
-                  .map(operation => ({ id: operation.id, source: 'default' })),
-              },
-            ],
+            instancesByTarget: { [backendTarget]: [{ id: backendId }] },
             ...(clientId
               ? {
                   viewerClientId: clientId,
@@ -106,19 +103,25 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
           };
         },
       }),
-    },
-  });
-  const runtimeProtocol = {
-    ...applicationProtocol,
-    dispatcher: (
-      request: unknown,
-      context: TodoProtocolContext,
-      options?: Parameters<typeof inspectTopology>[2],
-    ) =>
-      isRecord(request) && request.family === 'runtime.topology'
-        ? inspectTopology(request, context, options)
-        : applicationProtocol.dispatcher(request, context, options),
-  };
+      projectVariantCatalogs: ({ principal }) =>
+        process.env.TODO_MICELIO_EXPERIMENT === '1' &&
+        todoCommandProvider &&
+        (todoAuthenticationMode === 'disabled' || principal)
+          ? [recommendationVariantCatalog]
+          : [],
+      // This example exposes one shared Todo graph, so authorized callers may receive the same
+      // bounded semantic mutations that their invocation committed.
+      projectCommittedMutations: mutations => mutations,
+      // Event delivery is an explicit authority boundary even though this payload is entirely public.
+      projectEventDelivery: delivery => delivery,
+      ...(modelCommandRuntime ? { modelCommand: { runtime: modelCommandRuntime } } : {}),
+      taskInteractionActor: context =>
+        context.principal
+          ? { kind: context.principal.kind, id: context.principal.subject }
+          : todoAuthenticationMode === 'disabled'
+            ? { kind: 'system' }
+            : null,
+    });
 
   authentication.mount(server);
 
@@ -177,10 +180,11 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
         indexFile: path.join(clientDirectory, 'index.html'),
       }),
       runtimeProtocol: {
-        receiver: runtimeProtocol,
+        receiver: applicationProtocol,
         context: (request): TodoProtocolContext => ({
           principal: authentication.principal(request),
           origin: clientInstanceOrigin(request),
+          topologyViaHttp: true,
           modelResourceLimits: { maxAttempts: 3, maxOutputTokens: 1_024 },
           resourceEvidenceDisclosure: 'debug',
         }),
