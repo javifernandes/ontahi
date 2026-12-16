@@ -2,7 +2,6 @@
 
 import {
   createRuntimeProtocolDispatcher,
-  createRuntimeTopologyHandler,
   inProcess,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
   topology,
@@ -87,24 +86,7 @@ const inspect = createRuntimeProtocolDispatcher({
   },
 });
 
-const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean }>({
-  handlers: {
-    'runtime.topology': createRuntimeTopologyHandler({
-      authorize: context => context.enabled,
-      inspect: () => ({
-        kind: 'topology-snapshot',
-        targets: [
-          {
-            id: 'journal-worker',
-            instances: [{ id: `shared-worker:${runtimeId}` }],
-            operations: Array.from(journalOperationIds, id => ({ id, source: 'default' })),
-          },
-        ],
-      }),
-    }),
-  },
-});
-
+const connectedTabs = new Set<string>();
 const startSummary = createRuntimeProtocolDispatcher<{ delayMs: number }>({
   handlers: {
     operation: async (request, { delayMs }) => {
@@ -134,114 +116,157 @@ const publish = () =>
   } satisfies JournalActivity);
 
 // The single-user Journal opts into this local diagnostics demo per port.
-const placementTopology =
-  indexedDb &&
-  topology({
-    defaultTarget: 'journal-worker',
-    placements: {},
-    targets: {
-      'journal-worker': inProcess({
-        receiver: async (request, options) => {
-          const response = await (await indexedDb).dispatch(request, options);
-          if (
-            isRuntimeProtocolError(response) ||
-            !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
-            (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
-          )
-            return response;
-          return {
-            ...response,
-            metadata: {
-              ...response.metadata,
-              placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
-            },
-          };
-        },
-      }),
-    },
-  }).start({ authorizePlacement: () => true });
+const journalTopology = topology({
+  operationIds: [...journalOperationIds],
+  defaultTarget: 'journal-worker',
+  placements: {},
+  targets: {
+    'journal-worker': inProcess({
+      receiver: async (request, options) => {
+        const response = await (await indexedDb!).dispatch(request, options);
+        if (
+          isRuntimeProtocolError(response) ||
+          !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
+          (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
+        )
+          return response;
+        return {
+          ...response,
+          metadata: {
+            ...response.metadata,
+            placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
+          },
+        };
+      },
+    }),
+  },
+});
+const placementTopology = indexedDb && journalTopology.start({ authorizePlacement: () => true });
+
+const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId?: string }>({
+  handlers: {
+    'runtime.topology': journalTopology.inspection({
+      authorize: context => context.enabled,
+      observe: async ({ tabId }) => {
+        if (navigator.locks) {
+          const peers = [...connectedTabs];
+          const { held } = await navigator.locks.query();
+          const present = new Set(held?.map(lock => lock.name));
+          for (const peer of peers) {
+            if (!present.has(peer)) connectedTabs.delete(peer);
+          }
+        }
+        return {
+          viewerClientId: tabId,
+          connections: Array.from(connectedTabs, clientId => ({
+            clientId,
+            instanceId: `shared-worker:${runtimeId}`,
+            transport: 'message-port',
+          })),
+          instancesByTarget: { 'journal-worker': [{ id: `shared-worker:${runtimeId}` }] },
+        };
+      },
+    }),
+  },
+});
 
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
   let placementEnabled = false;
+  let tabId: string | undefined;
   relay?.attach(port);
   port.addEventListener('message', ({ data }) => {
     if (data?.kind !== 'journal-demo') return;
+    const claimedTab = data.tabId;
+    if (
+      !tabId &&
+      typeof claimedTab === 'string' &&
+      /^browser-tab:[0-9a-f-]{36}$/.test(claimedTab)
+    ) {
+      tabId = claimedTab;
+      connectedTabs.add(claimedTab);
+    }
     if (Number.isSafeInteger(data.delayMs)) delayMs = Math.max(0, Math.min(15_000, data.delayMs));
     placementEnabled = data.requestExecutionPlacement === true;
   });
-  serveMessagePort(port, async request => {
-    if (request.family === 'runtime.topology')
-      return inspectTopology(request, { enabled: Boolean(indexedDb) && placementEnabled });
-    if (request.family === 'runtime.activity') return inspect(request, undefined);
-    const requestHost = relay?.dispatch ?? (await indexedDb)!.dispatch;
-    if (request.family !== 'operation') return requestHost(request);
-    const parsed = parseOperationProtocolRequest(request.body);
-    if (parsed.success && parsed.request.kind === 'invoke') {
-      if (parsed.request.operationId === 'JournalSummary.publish')
-        return runtimeProtocolError(
-          'dispatch_unavailable',
-          'Publication is owned by the Journal runtime.',
-          request,
-        );
-      if (durable && parsed.request.operationId === 'JournalSummary.generate')
-        return startSummary(request, { delayMs });
-    }
-    if (
-      !parsed.success ||
-      parsed.request.kind !== 'invoke' ||
-      !journalOperationIds.has(parsed.request.operationId)
-    )
-      return requestHost(request);
-
-    const execution = {
-      id: crypto.randomUUID(),
-      operationId: parsed.request.operationId,
-      input: journalDiagnosticInput(parsed.request.input),
-    };
-    const startedAt = performance.now();
-    live.set(execution.id, { ...execution, status: delayMs ? 'waiting' : 'running' });
-    active += 1;
-    publish();
-    let status: 'completed' | 'failed' = 'failed';
-    let capturedResponse: RuntimeActivityExecution['response'] = {
-      ok: false,
-      message: 'Journal Operation failed.',
-    };
-    try {
-      if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
-      live.set(execution.id, { ...execution, status: 'running' });
-      const response =
-        placementEnabled &&
-        placementTopology &&
-        request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY)
-          ? await (await placementTopology).transport.request(request)
-          : await requestHost(request);
-      const result = isRuntimeProtocolError(response)
-        ? undefined
-        : (response.body as { result?: { ok?: boolean; value?: { id?: string } } } | undefined)
-            ?.result;
-      if (result?.ok === true) {
-        status = 'completed';
-        capturedResponse = {
-          ok: true,
-          ...(typeof result.value?.id === 'string' ? { value: { id: result.value.id } } : {}),
-        };
+  serveMessagePort(
+    port,
+    async request => {
+      if (request.family === 'runtime.topology')
+        return inspectTopology(request, { enabled: Boolean(indexedDb) && placementEnabled, tabId });
+      if (request.family === 'runtime.activity') return inspect(request, undefined);
+      const requestHost = relay?.dispatch ?? (await indexedDb)!.dispatch;
+      if (request.family !== 'operation') return requestHost(request);
+      const parsed = parseOperationProtocolRequest(request.body);
+      if (parsed.success && parsed.request.kind === 'invoke') {
+        if (parsed.request.operationId === 'JournalSummary.publish')
+          return runtimeProtocolError(
+            'dispatch_unavailable',
+            'Publication is owned by the Journal runtime.',
+            request,
+          );
+        if (durable && parsed.request.operationId === 'JournalSummary.generate')
+          return startSummary(request, { delayMs });
       }
-      return response;
-    } finally {
-      live.delete(execution.id);
-      recent.unshift({
-        ...execution,
-        status,
-        durationMs: Math.round(performance.now() - startedAt),
-        response: capturedResponse,
-      });
-      if (recent.length > 32) recent.pop();
-      active -= 1;
-      revision += 1;
+      if (
+        !parsed.success ||
+        parsed.request.kind !== 'invoke' ||
+        !journalOperationIds.has(parsed.request.operationId)
+      )
+        return requestHost(request);
+
+      const execution = {
+        id: crypto.randomUUID(),
+        operationId: parsed.request.operationId,
+        input: journalDiagnosticInput(parsed.request.input),
+      };
+      const startedAt = performance.now();
+      live.set(execution.id, { ...execution, status: delayMs ? 'waiting' : 'running' });
+      active += 1;
       publish();
-    }
-  });
+      let status: 'completed' | 'failed' = 'failed';
+      let capturedResponse: RuntimeActivityExecution['response'] = {
+        ok: false,
+        message: 'Journal Operation failed.',
+      };
+      try {
+        if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+        live.set(execution.id, { ...execution, status: 'running' });
+        const response =
+          placementEnabled &&
+          placementTopology &&
+          request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY)
+            ? await (await placementTopology).transport.request(request)
+            : await requestHost(request);
+        const result = isRuntimeProtocolError(response)
+          ? undefined
+          : (response.body as { result?: { ok?: boolean; value?: { id?: string } } } | undefined)
+              ?.result;
+        if (result?.ok === true) {
+          status = 'completed';
+          capturedResponse = {
+            ok: true,
+            ...(typeof result.value?.id === 'string' ? { value: { id: result.value.id } } : {}),
+          };
+        }
+        return response;
+      } finally {
+        live.delete(execution.id);
+        recent.unshift({
+          ...execution,
+          status,
+          durationMs: Math.round(performance.now() - startedAt),
+          response: capturedResponse,
+        });
+        if (recent.length > 32) recent.pop();
+        active -= 1;
+        revision += 1;
+        publish();
+      }
+    },
+    () => {
+      if (tabId) connectedTabs.delete(tabId);
+    },
+  );
   publish();
 };

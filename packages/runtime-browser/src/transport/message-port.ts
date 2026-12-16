@@ -91,12 +91,20 @@ export const connectMessagePort = (port: Port, { timeoutMs = 30_000 } = {}) => {
   return { transport, close: () => close(true) };
 };
 
-export const serveMessagePort = (port: Port, dispatch: RuntimeTransport['request']) => {
+export const serveMessagePort = (
+  port: Port,
+  dispatch: RuntimeTransport['request'],
+  onClose?: () => void,
+) => {
   let closed = false;
   const close = (notifyPeer: boolean) => {
     if (closed) return;
     closed = true;
-    dispose(notifyPeer);
+    try {
+      dispose(notifyPeer);
+    } finally {
+      onClose?.();
+    }
   };
   const dispose = listen(
     port,

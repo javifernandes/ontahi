@@ -28,7 +28,20 @@ const target = z.object({
   instances: z.array(z.object({ id })),
   operations: z.array(z.object({ id, source: z.enum(['explicit', 'default']) })),
 });
-const snapshot = z.object({ kind: z.literal('topology-snapshot'), targets: z.array(target) });
+const snapshot = z.object({
+  kind: z.literal('topology-snapshot'),
+  targets: z.array(target),
+  viewerClientId: id.optional(),
+  connections: z
+    .array(
+      z.object({
+        clientId: id,
+        instanceId: id,
+        transport: z.enum(['in-process', 'message-port', 'http']),
+      }),
+    )
+    .optional(),
+});
 const result = z.discriminatedUnion('kind', [
   snapshot,
   z.object({ kind: z.literal('topology-denied') }),
@@ -36,6 +49,26 @@ const result = z.discriminatedUnion('kind', [
 
 export type RuntimeTopologySnapshot = z.infer<typeof snapshot>;
 export type RuntimeTopologyInspection = z.infer<typeof result>;
+
+export type RuntimeTopologyObservation = Pick<
+  RuntimeTopologySnapshot,
+  'viewerClientId' | 'connections'
+> & {
+  readonly instancesByTarget?: Readonly<
+    Record<string, RuntimeTopologySnapshot['targets'][number]['instances']>
+  >;
+};
+
+export type RuntimeTopologyObservationOptions<TContext> = {
+  readonly authorize: (
+    context: TContext,
+    options: RuntimeProtocolDispatchOptions,
+  ) => boolean | PromiseLike<boolean>;
+  readonly observe?: (
+    context: TContext,
+    options: RuntimeProtocolDispatchOptions,
+  ) => RuntimeTopologyObservation | PromiseLike<RuntimeTopologyObservation>;
+};
 
 /** The host supplies trusted request context and an authority-scoped projection. */
 export const createRuntimeTopologyHandler =
