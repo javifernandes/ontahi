@@ -11,6 +11,7 @@ export const mount = async () => {
     execute,
     transport,
     runtimeActivityTransport,
+    runtimeTopologyTransport,
     consoleEntities,
     onSharedActivity,
   } = await createLocalJournalRuntime();
@@ -192,7 +193,13 @@ export const mount = async () => {
 
   void import('./devtools.js')
     .then(({ mountDevtools }) =>
-      mountDevtools({ transport, runtimeActivityTransport, entities: consoleEntities, refresh }),
+      mountDevtools({
+        transport,
+        runtimeActivityTransport,
+        runtimeTopologyTransport,
+        entities: consoleEntities,
+        refresh,
+      }),
     )
     .catch(error => console.error('No se pudo abrir Ontahí Devtools.', error));
 };

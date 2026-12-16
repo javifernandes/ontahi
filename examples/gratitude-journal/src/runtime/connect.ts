@@ -78,6 +78,7 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
     transport,
     durableSummaries: shared && !opfs,
     requestExecutionPlacement,
+    runtimeTopologyTransport: requestExecutionPlacement ? client?.transport : undefined,
     runtimeActivityTransport: worker ? client?.transport : undefined,
     onSharedActivity:
       activity &&

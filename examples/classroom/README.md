@@ -82,3 +82,17 @@ tooling must keep its role `unknown` until Ontahí has explicit classification e
 Inside the lifecycle Operations, the schema-native `enrollment` input is a portable Ref hydrated
 with `resolve()`. Updates still go through the Entity's `commands` surface: input Ref hydration does
 not currently attach every Entity mutation method.
+
+## Inspect runtime topology from a terminal
+
+After building Core, use the example CLI against an HTTP Runtime Protocol endpoint
+with the `runtime.topology` handler configured.
+
+```sh
+node examples/classroom/bin/runtime-topology.mjs <runtime-url>
+```
+
+Set `ONTAHI_TOPOLOGY_TOKEN` in the environment if the host uses bearer authorization.
+The CLI prints the authorized snapshot as JSON and exits with an error if access is
+denied. The Node placement integration suite exercises the command against the
+Classroom topology over an authenticated loopback HTTP connection.

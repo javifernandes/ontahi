@@ -110,6 +110,7 @@ describe('Runtime Transport router', () => {
       'model.command': 'http',
       'runtime.variants': 'http',
       'runtime.activity': 'http',
+      'runtime.topology': 'http',
       'durable.operation.observe': 'websocket',
       'graph.observe': 'websocket',
     });
@@ -124,6 +125,7 @@ describe('Runtime Transport router', () => {
           'model.command',
           'runtime.variants',
           'runtime.activity',
+          'runtime.topology',
           'durable.operation.observe',
         ],
       },
@@ -137,6 +139,7 @@ describe('Runtime Transport router', () => {
           'model.command',
           'runtime.variants',
           'runtime.activity',
+          'runtime.topology',
           'durable.operation.observe',
           'graph.observe',
         ],

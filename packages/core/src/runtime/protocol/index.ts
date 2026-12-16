@@ -19,3 +19,4 @@ export {
   type RuntimeContextVariantCatalog,
 } from './variants.js';
 export * from './activity.js';
+export * from './topology-inspection.js';

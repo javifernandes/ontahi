@@ -160,6 +160,16 @@ Define the smallest provider-neutral contract needed by Devtools, Explorer, CLI,
 must explain effective and rejected placements, connected runtimes, active invocations, resource
 bindings, and affected semantic subjects. Reflection remains authority-filtered and secret-free.
 
+The first `runtime.topology` v1 request returns a snapshot of configured targets, known
+connected instances and effective Operation assignments. The host installs the handler
+and checks trusted request context before reading the projection. The response schema
+selects only contract fields. The read is a point-in-time view of what the reporting
+host knows about its instances.
+
+Devtools loads this contract in an opt-in Topology view. The Classroom CLI consumes the
+same client over HTTP and emits JSON. The Journal demo enables the view on its local,
+single-user SharedWorker connection.
+
 ### Phase 4: consumers
 
 Project the same contract into layered Explorer/Devtools views and a headless CLI. A terminal

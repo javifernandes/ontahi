@@ -92,6 +92,22 @@ try {
     await evidence.getByText('Default → journal-worker').waitFor();
     await evidence.getByText(/^Runtime shared-worker:/).waitFor();
     await evidence.getByText('Completed', { exact: true }).waitFor();
+    await writer.getByRole('button', { name: 'Topology', exact: true }).click();
+    const topology = writer.getByRole('region', { name: 'Runtime topology' });
+    const targets = topology.getByRole('region', { name: 'Execution targets' });
+    await targets
+      .getByRole('button', { name: 'journal-worker 1 connected', pressed: true })
+      .waitFor();
+    const detail = topology.getByRole('region', { name: 'Selected target' });
+    await detail.getByRole('heading', { name: 'journal-worker' }).waitFor();
+    await detail
+      .getByRole('region', { name: 'Instances' })
+      .getByText(/^shared-worker:/)
+      .waitFor();
+    await detail
+      .getByRole('region', { name: 'Placements' })
+      .getByText('Gratitude.write', { exact: true })
+      .waitFor();
     await writer.getByRole('button', { name: 'Close Devtools' }).click();
   }
   const secondIndex = shared ? 2 : 1;

@@ -32,6 +32,7 @@ import { jsonViewCss } from './json-view.js';
 import { OperationProgressDetail } from './operation-progress-detail.js';
 import { PanelResizer } from './panel-resizer.js';
 import { RuntimeActivity } from './runtime-activity.js';
+import { RuntimeTopology } from './runtime-topology.js';
 import { RuntimeTransportSettings } from './runtime-transport-settings.js';
 
 export type DevtoolsPanelProps = {
@@ -42,6 +43,7 @@ export type DevtoolsPanelProps = {
   readonly diagnostics: OntahiDiagnostics;
   readonly runtimeTransport?: RuntimeTransport<any>;
   readonly runtimeActivityTransport?: RuntimeTransport;
+  readonly runtimeTopologyTransport?: RuntimeTransport;
   readonly height: number;
   readonly resize: (height: number) => void;
   readonly close: () => void;
@@ -55,6 +57,7 @@ export const DevtoolsPanel = ({
   diagnostics,
   runtimeTransport,
   runtimeActivityTransport,
+  runtimeTopologyTransport,
   height,
   resize,
   close,
@@ -70,7 +73,10 @@ export const DevtoolsPanel = ({
     diagnostics.inspect,
     diagnostics.inspect,
   );
-  const [view, setView] = useState<'activity' | 'console' | 'cache' | 'settings'>('activity');
+  const [selectedView, setView] = useState<
+    'activity' | 'console' | 'cache' | 'settings' | 'topology'
+  >('activity');
+  const view = selectedView === 'topology' && !runtimeTopologyTransport ? 'activity' : selectedView;
   const [activitySource, setActivitySource] = useState<'local' | 'shared'>('local');
   const [sharedClearRevision, setSharedClearRevision] = useState(0);
   const [hiddenSharedIds, setHiddenSharedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -125,6 +131,8 @@ export const DevtoolsPanel = ({
 
   const renderContent = () => {
     if (view === 'console' && consoleOptions) return null;
+    if (view === 'topology' && runtimeTopologyTransport)
+      return <RuntimeTopology transport={runtimeTopologyTransport} />;
     if (view === 'cache')
       return (
         <CachePanel
@@ -287,6 +295,16 @@ export const DevtoolsPanel = ({
             >
               Cache
             </button>
+            {runtimeTopologyTransport ? (
+              <button
+                type='button'
+                style={{ ...styles.view, ...(view === 'topology' ? styles.activeView : {}) }}
+                onClick={() => setView('topology')}
+                aria-pressed={view === 'topology'}
+              >
+                Topology
+              </button>
+            ) : null}
             <button
               type='button'
               style={{ ...styles.view, ...(view === 'settings' ? styles.activeView : {}) }}
