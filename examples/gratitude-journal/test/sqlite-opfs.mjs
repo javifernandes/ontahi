@@ -62,6 +62,14 @@ try {
     await page.getByRole('button', { name: 'Topology', exact: true }).click();
   };
   const initial = await open();
+  if (placement) {
+    await initial.addInitScript(() => {
+      window.addEventListener('pagehide', event => event.stopImmediatePropagation(), {
+        capture: true,
+      });
+    });
+    await openTab(initial);
+  }
   assert.equal(await items(initial).count(), 0);
   const activity = page => page.locator('#shared-activity');
   let runtime;
@@ -101,10 +109,15 @@ try {
     await initial.close();
     writer = peer;
     if (placement) {
-      await topologyOf(peer).getByRole('button', { name: 'Refresh' }).click();
+      const refresh = topologyOf(peer).getByRole('button', { name: 'Refresh' });
       const tabs = connectionsOf(peer).getByText('Browser tab', { exact: true });
-      await tabs.first().waitFor();
-      await tabs.nth(1).waitFor({ state: 'detached' });
+      const deadline = Date.now() + 5000;
+      do {
+        await refresh.click();
+        await tabs.first().waitFor({ timeout: 3000 });
+        if ((await tabs.count()) === 1) break;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      } while (Date.now() < deadline);
       assert.equal(await tabs.count(), 1);
       await connectionsOf(peer).getByText('This tab', { exact: true }).waitFor();
       await peer.getByRole('button', { name: 'Close Devtools' }).click();

@@ -39,6 +39,21 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
       listener?.(data);
     };
   }
+  const tabId = shared && !opfs ? `browser-tab:${crypto.randomUUID()}` : undefined;
+  let releasePresence: (() => void) | undefined;
+  if (tabId && navigator.locks) {
+    const lifetime = new Promise<void>(resolve => {
+      releasePresence = resolve;
+    });
+    await new Promise<void>((resolve, reject) => {
+      void navigator.locks
+        .request(tabId, () => {
+          resolve();
+          return lifetime;
+        })
+        .catch(reject);
+    });
+  }
   const worker = shared
     ? new SharedWorker(new URL('./workers/shared.ts', import.meta.url), {
         type: 'module',
@@ -48,6 +63,7 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
   const requestExecutionPlacement = shared && !opfs && params.get('placement') === '1';
   worker?.port.postMessage({
     kind: 'journal-demo',
+    tabId,
     delayMs: Number(params.get('delay')),
     requestExecutionPlacement,
   });
@@ -72,6 +88,7 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
   if (client) {
     window.addEventListener('pagehide', event => {
       if (event.persisted) return;
+      releasePresence?.();
       client.close();
       stop?.();
       activity?.close();

@@ -51,6 +51,11 @@ evidence from the browser, Node thread, and Node process experiments.
   - **142.6.2** [Implementation binding](../research/142m-webassembly-portable-execution-targets.md#14262-implementation-binding)
   - **142.6.3** [Topology target](../research/142m-webassembly-portable-execution-targets.md#14263-topology-target)
 
+- **142.7** [Graph Storage Topology and Partitioning](../research/142n-graph-storage-topology-and-partitioning.md)
+  - **142.7.1** [Reflect configured storage bindings](../research/142n-graph-storage-topology-and-partitioning.md#14271-reflect-configured-storage-bindings)
+  - **142.7.2** [Place Entities across storage bindings](../research/142n-graph-storage-topology-and-partitioning.md#14272-place-entities-across-storage-bindings)
+  - **142.7.3** [Verify framework Entities use the same placement model](../research/142n-graph-storage-topology-and-partitioning.md#14273-verify-framework-entities-use-the-same-placement-model)
+
     142.2 reuses the adapter from 142.1.1. The browser proof comes first in the roadmap, and 142.3
     builds on 142.2. Recovery can proceed independently of the Node experiments. The infrastructure
     research checkpoint uses evidence from both browser and Node topologies.

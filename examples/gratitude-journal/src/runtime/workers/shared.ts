@@ -88,26 +88,36 @@ const inspect = createRuntimeProtocolDispatcher({
 });
 
 const connectedTabs = new Set<string>();
-const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId: string }>({
+const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId?: string }>({
   handlers: {
     'runtime.topology': createRuntimeTopologyHandler({
       authorize: context => context.enabled,
-      inspect: ({ tabId }) => ({
-        kind: 'topology-snapshot',
-        viewerClientId: tabId,
-        connections: Array.from(connectedTabs, clientId => ({
-          clientId,
-          instanceId: `shared-worker:${runtimeId}`,
-          transport: 'message-port',
-        })),
-        targets: [
-          {
-            id: 'journal-worker',
-            instances: [{ id: `shared-worker:${runtimeId}` }],
-            operations: Array.from(journalOperationIds, id => ({ id, source: 'default' })),
-          },
-        ],
-      }),
+      inspect: async ({ tabId }) => {
+        if (navigator.locks) {
+          const peers = [...connectedTabs];
+          const { held } = await navigator.locks.query();
+          const present = new Set(held?.map(lock => lock.name));
+          for (const peer of peers) {
+            if (!present.has(peer)) connectedTabs.delete(peer);
+          }
+        }
+        return {
+          kind: 'topology-snapshot',
+          viewerClientId: tabId,
+          connections: Array.from(connectedTabs, clientId => ({
+            clientId,
+            instanceId: `shared-worker:${runtimeId}`,
+            transport: 'message-port',
+          })),
+          targets: [
+            {
+              id: 'journal-worker',
+              instances: [{ id: `shared-worker:${runtimeId}` }],
+              operations: Array.from(journalOperationIds, id => ({ id, source: 'default' })),
+            },
+          ],
+        };
+      },
     }),
   },
 });
@@ -171,11 +181,19 @@ const placementTopology =
 scope.onconnect = ({ ports: [port] }) => {
   let delayMs = 0;
   let placementEnabled = false;
-  const tabId = `browser-tab:${crypto.randomUUID()}`;
-  connectedTabs.add(tabId);
+  let tabId: string | undefined;
   relay?.attach(port);
   port.addEventListener('message', ({ data }) => {
     if (data?.kind !== 'journal-demo') return;
+    const claimedTab = data.tabId;
+    if (
+      !tabId &&
+      typeof claimedTab === 'string' &&
+      /^browser-tab:[0-9a-f-]{36}$/.test(claimedTab)
+    ) {
+      tabId = claimedTab;
+      connectedTabs.add(claimedTab);
+    }
     if (Number.isSafeInteger(data.delayMs)) delayMs = Math.max(0, Math.min(15_000, data.delayMs));
     placementEnabled = data.requestExecutionPlacement === true;
   });
@@ -255,7 +273,7 @@ scope.onconnect = ({ ports: [port] }) => {
       }
     },
     () => {
-      connectedTabs.delete(tabId);
+      if (tabId) connectedTabs.delete(tabId);
     },
   );
   publish();

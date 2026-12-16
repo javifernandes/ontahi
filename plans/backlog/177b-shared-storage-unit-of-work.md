@@ -22,3 +22,7 @@ Ontahí persistence providers.
   Task execution and external effects.
 
 Resume the [browser SQLite pilot](../current/177a-sqlite-browser-data-graph.md) before this work.
+
+[Graph Storage Topology and Partitioning](../research/142n-graph-storage-topology-and-partitioning.md)
+will use the shared contract to test whether composition can place Task Entities alongside
+domain Entities or give them a dedicated storage binding while preserving recovery semantics.

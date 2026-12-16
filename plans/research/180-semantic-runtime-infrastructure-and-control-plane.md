@@ -170,6 +170,9 @@ Devtools loads this contract in an opt-in Topology view. The Classroom CLI consu
 same client over HTTP and emits JSON. The Journal demo enables the view on its local,
 single-user SharedWorker connection.
 
+[Graph Storage Topology and Partitioning](142n-graph-storage-topology-and-partitioning.md)
+tracks storage binding reflection and how Entity placement affects persistence guarantees.
+
 ### Phase 4: consumers
 
 Project the same contract into layered Explorer/Devtools views and a headless CLI. A terminal

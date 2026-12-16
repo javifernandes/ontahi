@@ -96,3 +96,68 @@ it('falls back to Activity when the topology transport is removed', async () => 
   expect(screen.getByRole('region', { name: 'Runtime traffic' })).toBeTruthy();
   expect(screen.queryByRole('region', { name: 'Runtime topology' })).toBeNull();
 });
+
+it('switches between the connection diagram and targets, preserving the selected destination', async () => {
+  const transport: RuntimeTransport = {
+    request: async request =>
+      createRuntimeProtocolResponse(request, {
+        kind: 'topology-snapshot',
+        viewerClientId: 'tab-2',
+        targets: [
+          { id: 'worker', instances: [{ id: 'shared-worker:1' }], operations: [] },
+          { id: 'offline', instances: [], operations: [] },
+          { id: 'backend', instances: [{ id: 'node:1' }], operations: [] },
+        ],
+        connections: [
+          { clientId: 'tab-1', instanceId: 'shared-worker:1', transport: 'message-port' },
+          { clientId: 'tab-2', instanceId: 'shared-worker:1', transport: 'message-port' },
+        ],
+      }),
+  };
+  render(
+    <OntahiDevtools
+      diagnostics={createOntahiDiagnostics()}
+      initiallyOpen
+      runtimeTopologyTransport={transport}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
+  const diagram = within(await screen.findByRole('group', { name: 'Runtime connections' }));
+  expect(diagram.getAllByText('Browser tab')).toHaveLength(2);
+  expect(diagram.getByText('This tab').parentElement?.title).toBe('tab-2');
+  fireEvent.click(diagram.getByRole('button', { name: 'offline Disconnected' }));
+  expect(screen.getByRole('heading', { name: 'offline' })).toBeTruthy();
+  fireEvent.click(diagram.getByRole('button', { name: 'backend node' }));
+  expect(screen.getByRole('heading', { name: 'backend' })).toBeTruthy();
+  fireEvent.click(diagram.getByRole('button', { name: 'worker shared-worker' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Targets', exact: true }));
+  expect(screen.getByRole('button', { name: 'worker 1 connected', pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Diagram', exact: true }));
+  expect(screen.getByRole('button', { name: 'worker shared-worker', pressed: true })).toBeTruthy();
+});
+
+it('reports a failed inspection and recovers on refresh', async () => {
+  const request = vi
+    .fn<RuntimeTransport['request']>()
+    .mockRejectedValueOnce(new Error('Disconnected'))
+    .mockImplementation(async request =>
+      createRuntimeProtocolResponse(request, {
+        kind: 'topology-snapshot',
+        targets: [],
+        connections: [],
+      }),
+    );
+  render(
+    <OntahiDevtools
+      diagnostics={createOntahiDiagnostics()}
+      initiallyOpen
+      runtimeTopologyTransport={{ request }}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
+  expect(screen.getByRole('status').textContent).toBe('Loading topology…');
+  expect((await screen.findByRole('alert')).textContent).toBe('Runtime topology is unavailable.');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByText('No visible targets.')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+});

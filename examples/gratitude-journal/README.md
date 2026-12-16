@@ -88,5 +88,7 @@ under **Targets** to see its current **Instances** and Operation **Placements**.
 With `/?placement=1`, **Topology → Diagram** shows the local tab connected to its
 in-process runtime. With `/?transport=shared-worker&placement=1` open in two tabs,
 the diagram shows two MessagePort connections to the same runtime. Close one tab
-and select **Refresh** in the other to see the remaining connection. Select the
+and select **Refresh** in the other to see the remaining connection. Where Web Locks are
+available, the browser releases a tab’s presence lock when its document closes, so the
+worker can prune it even when the disconnect message is lost. Select the
 runtime to inspect its destination in **Instances** and **Placements**.
