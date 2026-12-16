@@ -130,9 +130,9 @@ it('switches between the connection diagram and targets, preserving the selected
   fireEvent.click(diagram.getByRole('button', { name: 'backend node' }));
   expect(screen.getByRole('heading', { name: 'backend' })).toBeTruthy();
   fireEvent.click(diagram.getByRole('button', { name: 'worker shared-worker' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Targets', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Targets' }));
   expect(screen.getByRole('button', { name: 'worker 1 connected', pressed: true })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Diagram', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Diagram' }));
   expect(screen.getByRole('button', { name: 'worker shared-worker', pressed: true })).toBeTruthy();
 });
 
