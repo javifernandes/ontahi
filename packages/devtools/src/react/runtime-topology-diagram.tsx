@@ -2,6 +2,23 @@ import type { RuntimeTopologySnapshot } from '@ontahi/core/runtime/protocol';
 
 import { styles } from './devtools-styles.js';
 
+export const storageKindLabel = (kind: string) => {
+  switch (kind) {
+    case 'indexeddb':
+      return 'IndexedDB';
+    case 'postgres':
+      return 'PostgreSQL';
+    case 'sqlite':
+      return 'SQLite';
+    case 'mysql':
+      return 'MySQL';
+    case 'in-memory':
+      return 'In memory';
+    default:
+      return kind;
+  }
+};
+
 export const RuntimeTopologyDiagram = ({
   snapshot,
   selectedId,
@@ -31,8 +48,20 @@ export const RuntimeTopologyDiagram = ({
           target.instances.map(instance => {
             const connections =
               snapshot.connections?.filter(edge => edge.instanceId === instance.id) ?? [];
+            const boundStorages =
+              snapshot.storages?.filter(storage =>
+                snapshot.storageBindings?.some(
+                  binding => binding.instanceId === instance.id && binding.storageId === storage.id,
+                ),
+              ) ?? [];
             return (
-              <div key={instance.id} style={styles.topologyDiagramRow}>
+              <div
+                key={instance.id}
+                style={{
+                  ...styles.topologyDiagramRow,
+                  ...(boundStorages.length ? styles.topologyStorageDiagramRow : {}),
+                }}
+              >
                 <ul style={styles.topologyClients}>
                   {connections.map(({ clientId, transport }, index) => (
                     <li key={clientId} style={styles.topologyClientRow}>
@@ -86,6 +115,21 @@ export const RuntimeTopologyDiagram = ({
                   <strong>{target.id}</strong>
                   <span style={styles.rowMeta}>{instance.id.split(':')[0]}</span>
                 </button>
+                {boundStorages.length ? (
+                  <ul aria-label='Bound storages' style={styles.topologyClients}>
+                    {boundStorages.map(storage => (
+                      <li key={storage.id} style={styles.topologyStorageLink}>
+                        <span aria-hidden='true' style={styles.topologyArrow}>
+                          ⟶
+                        </span>
+                        <span style={{ ...styles.topologyNode, ...styles.topologyStorageNode }}>
+                          <strong>{storageKindLabel(storage.kind)}</strong>
+                          <span style={styles.rowMeta}>{storage.id}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </div>
             );
           })

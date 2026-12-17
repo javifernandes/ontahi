@@ -179,6 +179,17 @@ Project the same contract into layered Explorer/Devtools views and a headless CL
 process is not assumed to have direct access to browser-local runtimes; explicit authorized
 diagnostic bridges remain deployment concerns.
 
+#### Read-only checkpoint closed
+
+[PR #458](https://github.com/javifernandes/ontahi/pull/458) completes the read-only
+checkpoint. Classroom provides the semantic dependency queries and the CLI proof.
+Devtools and CLI consume the authorized Runtime Protocol contract. Journal and TodoList
+show known connections. The topology composition derives destinations and placements
+while the host supplies scoped observations and authorizes disclosure.
+
+The next checkpoint in this plan is simulation. The storage projection proceeds under
+[142.7](142n-graph-storage-topology-and-partitioning.md).
+
 ### Phase 5: simulation before mutation
 
 Validate and diff proposed topologies, identify affected Operations and guarantees, reject missing
@@ -210,10 +221,10 @@ resources to external systems.
 
 ## Verification
 
-- [ ] Browser, Node thread, and independent-process evidence exists before the model checkpoint.
+- [x] Browser, Node thread, and independent-process evidence exists before the model checkpoint.
 - [ ] Declared, resolved, discovered, and observed topology have non-overlapping meanings.
 - [ ] Existing semantic primitives are evaluated before a new infrastructure object model.
-- [ ] One authority-filtered, secret-free reflection contract serves two independent consumers.
+- [x] One authority-filtered, secret-free reflection contract serves two independent consumers.
 - [x] Domain-to-runtime and runtime-to-domain dependency queries are both demonstrable.
 - [ ] Simulation detects at least missing capability, authority incompatibility, unsupported
       transaction guarantee, and affected active invocation before mutation.

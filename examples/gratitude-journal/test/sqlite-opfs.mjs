@@ -87,6 +87,7 @@ try {
       const diagram = connectionsOf(peer);
       await diagram.getByText('Browser tab', { exact: true }).nth(1).waitFor();
       assert.equal(await diagram.getByText('Browser tab', { exact: true }).count(), 2);
+      assert.equal(await diagram.getByText('IndexedDB', { exact: true }).count(), 1);
       const peerMarker = diagram.getByText('This tab', { exact: true });
       const peerId = await peerMarker.locator('..').getAttribute('title');
       assert.match(peerId, /^browser-tab:/);
@@ -127,6 +128,7 @@ try {
         .getByRole('button', { name: 'journal-local browser-runtime' })
         .waitFor();
       await connectionsOf(local).getByText('in-process', { exact: true }).waitFor();
+      await connectionsOf(local).getByText('IndexedDB', { exact: true }).waitFor();
       assert.equal(await connectionsOf(local).getByText('Browser tab', { exact: true }).count(), 1);
       await connectionsOf(local).getByText('This tab', { exact: true }).waitFor();
       await local.getByRole('button', { name: 'Close Devtools' }).click();

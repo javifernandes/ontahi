@@ -102,6 +102,10 @@ it('switches between the connection diagram and targets, preserving the selected
     request: async request =>
       createRuntimeProtocolResponse(request, {
         kind: 'topology-snapshot',
+        storages: [{ id: 'journal-graph', kind: 'indexeddb' }],
+        storageBindings: [
+          { instanceId: 'shared-worker:1', storageId: 'journal-graph', role: 'graph' },
+        ],
         viewerClientId: 'tab-2',
         targets: [
           { id: 'worker', instances: [{ id: 'shared-worker:1' }], operations: [] },
@@ -124,6 +128,10 @@ it('switches between the connection diagram and targets, preserving the selected
   fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
   const diagram = within(await screen.findByRole('group', { name: 'Runtime connections' }));
   expect(diagram.getAllByText('Browser tab')).toHaveLength(2);
+  expect(diagram.getAllByText('IndexedDB')).toHaveLength(1);
+  expect(
+    within(screen.getByRole('region', { name: 'Storage' })).getByText('IndexedDB'),
+  ).toBeTruthy();
   expect(diagram.getByText('This tab').parentElement?.title).toBe('tab-2');
   fireEvent.click(diagram.getByRole('button', { name: 'offline Disconnected' }));
   expect(screen.getByRole('heading', { name: 'offline' })).toBeTruthy();

@@ -116,6 +116,10 @@ export const topology = ({
           return {
             kind: 'topology-snapshot',
             targets,
+            ...(observed?.storages === undefined ? {} : { storages: observed.storages }),
+            ...(observed?.storageBindings === undefined
+              ? {}
+              : { storageBindings: observed.storageBindings }),
             ...(connections === undefined ? {} : { connections }),
             ...(observed?.viewerClientId === undefined
               ? {}

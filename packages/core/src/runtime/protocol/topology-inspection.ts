@@ -31,6 +31,10 @@ const target = z.object({
 const snapshot = z.object({
   kind: z.literal('topology-snapshot'),
   targets: z.array(target),
+  storages: z.array(z.object({ id, kind: id })).optional(),
+  storageBindings: z
+    .array(z.object({ instanceId: id, storageId: id, role: z.literal('graph') }))
+    .optional(),
   viewerClientId: id.optional(),
   connections: z
     .array(
@@ -52,7 +56,7 @@ export type RuntimeTopologyInspection = z.infer<typeof result>;
 
 export type RuntimeTopologyObservation = Pick<
   RuntimeTopologySnapshot,
-  'viewerClientId' | 'connections'
+  'viewerClientId' | 'connections' | 'storages' | 'storageBindings'
 > & {
   readonly instancesByTarget?: Readonly<
     Record<string, RuntimeTopologySnapshot['targets'][number]['instances']>
@@ -93,7 +97,18 @@ export const createRuntimeTopologyHandler =
     options.signal?.throwIfAborted();
     if ((await authorize(context, options)) !== true) return { kind: 'topology-denied' } as const;
     options.signal?.throwIfAborted();
-    return snapshot.parse(await inspect(context, options));
+    const visible = snapshot.parse(await inspect(context, options));
+    if (!visible.storageBindings) return visible;
+    const instances = new Set(
+      visible.targets.flatMap(target => target.instances.map(instance => instance.id)),
+    );
+    const storages = new Set(visible.storages?.map(storage => storage.id));
+    return {
+      ...visible,
+      storageBindings: visible.storageBindings.filter(
+        binding => instances.has(binding.instanceId) && storages.has(binding.storageId),
+      ),
+    };
   };
 
 export const createRuntimeTopologyClient = (transport: RuntimeTransport) => {
