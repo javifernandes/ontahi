@@ -6,9 +6,6 @@ import { openOpfsJournalGraph } from '../../storage/sqlite.js';
 import { createJournalHost } from '../host.js';
 
 serveDedicatedWorker(self as unknown as DedicatedWorkerGlobalScope, async () => {
-  const host = await createJournalHost({
-    graphRuntime: await openOpfsJournalGraph(),
-    kind: 'sqlite',
-  });
+  const host = await createJournalHost(await openOpfsJournalGraph());
   return host.dispatch;
 });

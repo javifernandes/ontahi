@@ -156,20 +156,8 @@ const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabI
             if (!present.has(peer)) connectedTabs.delete(peer);
           }
         }
-        const storage = (await indexedDb)?.graphStorage;
         return {
-          ...(storage
-            ? {
-                storages: [storage],
-                storageBindings: [
-                  {
-                    instanceId: `shared-worker:${runtimeId}`,
-                    storageId: storage.id,
-                    role: 'graph',
-                  },
-                ],
-              }
-            : {}),
+          ...(await indexedDb)?.observeGraphStorage(`shared-worker:${runtimeId}`),
           viewerClientId: tabId,
           connections: Array.from(connectedTabs, clientId => ({
             clientId,

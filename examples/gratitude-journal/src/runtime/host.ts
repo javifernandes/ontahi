@@ -28,5 +28,12 @@ export const createJournalHost = async (
       ...(durableSummary ? { JournalSummary: summaryOperations(graph) } : {}),
     }),
   });
-  return { ...host, graphStorage: { id: 'journal-graph', kind: binding?.kind ?? 'indexeddb' } };
+  const storage = { id: 'journal-graph', kind: binding?.kind ?? 'indexeddb' };
+  return {
+    ...host,
+    observeGraphStorage: (instanceId: string) => ({
+      storages: [storage],
+      storageBindings: [{ instanceId, storageId: storage.id, role: 'graph' as const }],
+    }),
+  };
 };

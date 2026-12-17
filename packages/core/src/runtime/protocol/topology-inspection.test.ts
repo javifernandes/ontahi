@@ -141,3 +141,19 @@ it('derives placements from composition and merges only authorized observations'
   });
   expect(receiver).not.toHaveBeenCalled();
 });
+
+it('reports configured targets without requiring storage observations', async () => {
+  const deployment = topology({
+    targets: { main: inProcess({ receiver: vi.fn() }) },
+    placements: {},
+  });
+  const dispatch = createRuntimeProtocolDispatcher({
+    handlers: { 'runtime.topology': deployment.inspection({ authorize: () => true }) },
+  });
+  const client = createRuntimeTopologyClient({ request: request => dispatch(request, undefined) });
+
+  await expect(client.inspect()).resolves.toEqual({
+    kind: 'topology-snapshot',
+    targets: [{ id: 'main', instances: [], operations: [] }],
+  });
+});

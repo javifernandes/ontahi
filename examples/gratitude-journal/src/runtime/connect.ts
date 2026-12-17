@@ -68,13 +68,10 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
     requestExecutionPlacement,
   });
   const sqlite = params.get('storage') === 'sqlite-memory' && !worker;
-  const graphRuntime = sqlite
+  const storageBinding = sqlite
     ? await import('../storage/sqlite.js').then(module => module.openSqliteJournalGraph())
     : undefined;
-  const application =
-    worker || sqliteWorker
-      ? undefined
-      : await createJournalHost(graphRuntime ? { graphRuntime, kind: 'sqlite' } : undefined);
+  const application = worker || sqliteWorker ? undefined : await createJournalHost(storageBinding);
   const channel =
     requestedTransport === 'message-port' && !sqliteWorker ? new MessageChannel() : undefined;
   const stop = channel && application && serveMessagePort(channel.port1, application.dispatch);
@@ -111,14 +108,7 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
             inspect: () => ({
               kind: 'topology-snapshot',
               viewerClientId: localTabId,
-              storages: [inspectLocal.graphStorage],
-              storageBindings: [
-                {
-                  instanceId: localRuntimeId,
-                  storageId: inspectLocal.graphStorage.id,
-                  role: 'graph',
-                },
-              ],
+              ...inspectLocal.observeGraphStorage(localRuntimeId),
               targets: [
                 {
                   id: 'journal-local',

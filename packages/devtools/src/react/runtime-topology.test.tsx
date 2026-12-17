@@ -169,3 +169,59 @@ it('reports a failed inspection and recovers on refresh', async () => {
   expect(await screen.findByText('No visible targets.')).toBeTruthy();
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it('labels the configured adapters and shows only bindings for the selected runtime', async () => {
+  const kinds = [
+    ['postgres', 'PostgreSQL'],
+    ['sqlite', 'SQLite'],
+    ['mysql', 'MySQL'],
+    ['in-memory', 'In memory'],
+    ['custom', 'custom'],
+  ] as const;
+  const request = vi.fn<RuntimeTransport['request']>().mockImplementation(async request =>
+    createRuntimeProtocolResponse(request, {
+      kind: 'topology-snapshot',
+      connections: [],
+      targets: kinds.map(([kind]) => ({
+        id: kind + '-target',
+        instances: [{ id: 'runtime:' + kind }],
+        operations: [],
+      })),
+      storages: kinds.map(([kind]) => ({ id: kind + '-store', kind })),
+      storageBindings: kinds.map(([kind]) => ({
+        instanceId: 'runtime:' + kind,
+        storageId: kind + '-store',
+        role: 'graph',
+      })),
+    }),
+  );
+  render(
+    <OntahiDevtools
+      diagnostics={createOntahiDiagnostics()}
+      initiallyOpen
+      runtimeTopologyTransport={{ request }}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
+  const diagram = within(await screen.findByRole('group', { name: 'Runtime connections' }));
+  for (const [kind, label] of kinds) {
+    expect(diagram.getByText(label, { exact: true })).toBeTruthy();
+    fireEvent.click(diagram.getByRole('button', { name: kind + '-target runtime' }));
+    expect(
+      within(screen.getByRole('region', { name: 'Storage' })).getByText(label, { exact: true }),
+    ).toBeTruthy();
+  }
+
+  request.mockImplementation(async request =>
+    createRuntimeProtocolResponse(request, {
+      kind: 'topology-snapshot',
+      connections: [],
+      targets: [{ id: 'main', instances: [{ id: 'runtime:main' }], operations: [] }],
+      storages: [{ id: 'unbound', kind: 'sqlite' }],
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByRole('button', { name: 'main runtime' })).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Bound storages' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
+});
