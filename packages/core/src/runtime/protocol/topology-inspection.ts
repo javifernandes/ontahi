@@ -36,6 +36,9 @@ const snapshot = z.object({
     .array(z.object({ instanceId: id, storageId: id, role: z.literal('graph') }))
     .optional(),
   viewerClientId: id.optional(),
+  runtimeConnections: z
+    .array(z.object({ fromInstanceId: id, toInstanceId: id, transport: z.literal('message-port') }))
+    .optional(),
   connections: z
     .array(
       z.object({
@@ -56,7 +59,7 @@ export type RuntimeTopologyInspection = z.infer<typeof result>;
 
 export type RuntimeTopologyObservation = Pick<
   RuntimeTopologySnapshot,
-  'viewerClientId' | 'connections' | 'storages' | 'storageBindings'
+  'viewerClientId' | 'connections' | 'storages' | 'storageBindings' | 'runtimeConnections'
 > & {
   readonly instancesByTarget?: Readonly<
     Record<string, RuntimeTopologySnapshot['targets'][number]['instances']>

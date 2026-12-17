@@ -182,6 +182,9 @@ importers:
       '@ontahi/react':
         specifier: workspace:*
         version: link:../../packages/react
+      '@ontahi/runtime-browser':
+        specifier: workspace:*
+        version: link:../../packages/runtime-browser
       '@ontahi/runtime-express':
         specifier: workspace:*
         version: link:../../packages/runtime-express

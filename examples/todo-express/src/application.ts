@@ -1,9 +1,15 @@
 import path from 'node:path';
+import { isMainThread } from 'node:worker_threads';
 
-import { inProcess, runtimeProtocolError, topology } from '@ontahi/core/runtime/protocol';
+import {
+  inProcess,
+  parseRuntimeProtocolRequestEnvelope,
+  runtimeProtocolError,
+  parseOperationProtocolRequest,
+  type RuntimeProtocolDispatchOptions,
+} from '@ontahi/core/runtime/protocol';
 import {
   createApplicationRuntimeProtocol,
-  getCurrentInvocationContext,
   type ApplicationRuntimeProtocol,
   type InvocationContextInput,
 } from '@ontahi/core/runtime/server';
@@ -26,6 +32,7 @@ import {
 import { todoEventRuntime } from './storage.js';
 import { todoRuntimePolicies, type TodoRuntimeAuthority } from './todo-runtime-policies.js';
 import { TodoListExportReady } from './todo.js';
+import { composeTodoTopology } from './topology-demo-workers.js';
 import { recommendationVariantCatalog } from './uqbar-experiment.js';
 
 export type CreateTodoExpressAppOptions = {
@@ -43,10 +50,13 @@ const clientInstanceOrigin = (request: { get(name: string): string | undefined }
   };
 };
 
-type TodoProtocolContext = TodoRuntimeAuthority &
+export type TodoProtocolContext = TodoRuntimeAuthority &
   InvocationContextInput & { topologyViaHttp?: true };
 
-const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => {
+export const createTodoExpressRuntime = (
+  options: CreateTodoExpressAppOptions = {},
+  mountWorkers = false,
+) => {
   const server = express();
   const clientDirectory = path.resolve(process.cwd(), 'dist/client');
   const authentication = options.authentication ?? createTodoAuthentication();
@@ -54,31 +64,33 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
   const eventWaitFixtureEnabled = process.env.NODE_ENV !== 'production';
   const backendTarget = 'todo-backend';
   const backendId = `node:${crypto.randomUUID()}`;
-  const backendTopology = topology({
-    targets: {
-      [backendTarget]: inProcess({
-        receiver: async (request, options) => {
-          const context = getCurrentInvocationContext();
-          if (!context)
-            return runtimeProtocolError(
-              'dispatch_unavailable',
-              'Todo backend requires an invocation context.',
-              request,
-            );
-          return applicationProtocol.dispatcher(
+  const workersEnabled =
+    mountWorkers &&
+    isMainThread &&
+    eventWaitFixtureEnabled &&
+    process.env.TODO_TOPOLOGY_DEMO === '1' &&
+    process.env.TODO_TOPOLOGY_WORKERS === '1' &&
+    TodoApplication.storage.kind === 'postgres';
+  const backendTopology = composeTodoTopology({
+    backend: inProcess({
+      instanceId: backendId,
+      receiver: async (request, options) => {
+        const context = options?.transportOptions as TodoProtocolContext | undefined;
+        if (!context)
+          return runtimeProtocolError(
+            'dispatch_unavailable',
+            'Todo backend requires an invocation context.',
             request,
-            { ...context, principal: context.principal ?? null },
-            options,
           );
-        },
-      }),
-    },
-    defaultTarget: backendTarget,
-    placements: {},
+        return applicationProtocol.dispatcher(request, context, options);
+      },
+    }),
     operationIds: TodoApplication.graph
       .listDomainOperations()
       .filter(operation => operation.exposure === 'bridge')
       .map(operation => operation.id),
+    graphStorage: TodoApplication.storage,
+    workers: workersEnabled,
   });
   const topologyEnabled = eventWaitFixtureEnabled && process.env.TODO_TOPOLOGY_DEMO === '1';
   const applicationProtocol: ApplicationRuntimeProtocol<TodoProtocolContext> =
@@ -90,12 +102,27 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
           topologyEnabled &&
           context.topologyViaHttp === true &&
           (Boolean(context.principal) || authentication.mode === 'disabled'),
-        observe: ({ origin }) => {
+        observe: async ({ origin }) => {
           const clientId = origin?.channel === 'web' ? origin.clientInstanceId : undefined;
+          const instancesByTarget = deployment
+            ? (await deployment).instances()
+            : { [backendTarget]: [{ id: backendId }] };
           return {
-            instancesByTarget: { [backendTarget]: [{ id: backendId }] },
-            storages: [{ id: 'todo-graph', kind: TodoApplication.storage.kind }],
-            storageBindings: [{ instanceId: backendId, storageId: 'todo-graph', role: 'graph' }],
+            instancesByTarget,
+            ...(workersEnabled
+              ? {
+                  runtimeConnections: Object.entries(instancesByTarget).flatMap(
+                    ([target, instances]) =>
+                      target === backendTarget
+                        ? []
+                        : instances.map(({ id }) => ({
+                            fromInstanceId: backendId,
+                            toInstanceId: id,
+                            transport: 'message-port' as const,
+                          })),
+                  ),
+                }
+              : {}),
             ...(clientId
               ? {
                   viewerClientId: clientId,
@@ -125,6 +152,53 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
             : null,
     });
 
+  const deployment =
+    mountWorkers && topologyEnabled
+      ? backendTopology.start({
+          authorizePlacement: (_request, options) => {
+            const context = options?.transportOptions as TodoProtocolContext | undefined;
+            return (
+              topologyEnabled &&
+              Boolean(context && (context.principal || authentication.mode === 'disabled'))
+            );
+          },
+        })
+      : undefined;
+  const routedProtocol: typeof applicationProtocol = {
+    ...applicationProtocol,
+    dispatcher: async (
+      input: unknown,
+      context: TodoProtocolContext,
+      options?: RuntimeProtocolDispatchOptions,
+    ) => {
+      if (deployment) {
+        const parsed = parseRuntimeProtocolRequestEnvelope(input);
+        if (parsed.success && parsed.request.family === 'operation') {
+          const operation = parseOperationProtocolRequest(parsed.request.body);
+          if (operation.success && operation.request.kind === 'invoke') {
+            const {
+              principal,
+              origin,
+              requestId,
+              modelResourceLimits,
+              resourceEvidenceDisclosure,
+            } = context;
+            return (await deployment).transport.request(parsed.request, {
+              signal: options?.signal,
+              transportOptions: {
+                principal,
+                origin,
+                requestId,
+                modelResourceLimits,
+                resourceEvidenceDisclosure,
+              },
+            });
+          }
+        }
+      }
+      return applicationProtocol.dispatcher(input, context, options);
+    },
+  };
   authentication.mount(server);
 
   server.use(express.static(clientDirectory));
@@ -182,7 +256,7 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
         indexFile: path.join(clientDirectory, 'index.html'),
       }),
       runtimeProtocol: {
-        receiver: applicationProtocol,
+        receiver: routedProtocol,
         context: (request): TodoProtocolContext => ({
           principal: authentication.principal(request),
           origin: clientInstanceOrigin(request),
@@ -207,7 +281,12 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
     response.sendFile(path.join(clientDirectory, 'index.html')),
   );
 
-  return { application: server, authentication, runtimeProtocol: applicationProtocol };
+  return {
+    application: server,
+    authentication,
+    runtimeProtocol: routedProtocol,
+    closeWorkers: async () => (await deployment)?.close(),
+  };
 };
 
 export const createTodoExpressApp = (options: CreateTodoExpressAppOptions = {}): Express =>
@@ -218,8 +297,8 @@ export type TodoExpressServer = ExpressRuntimeProtocolHost<TodoRuntimeAuthority>
 export const createTodoExpressServer = (
   options: CreateTodoExpressAppOptions = {},
 ): TodoExpressServer => {
-  const runtime = createTodoExpressRuntime(options);
-  return createExpressRuntimeProtocolHost({
+  const runtime = createTodoExpressRuntime(options, true);
+  const host = createExpressRuntimeProtocolHost({
     application: runtime.application,
     receiver: runtime.runtimeProtocol,
     ...(options.publicOrigin === undefined ? {} : { publicOrigin: options.publicOrigin }),
@@ -230,4 +309,8 @@ export const createTodoExpressServer = (
       resourceEvidenceDisclosure: 'debug',
     }),
   });
+  host.server.once('close', () => {
+    void runtime.closeWorkers();
+  });
+  return host;
 };
