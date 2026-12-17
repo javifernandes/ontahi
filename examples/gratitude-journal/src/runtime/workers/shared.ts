@@ -157,6 +157,7 @@ const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabI
           }
         }
         return {
+          ...(await indexedDb)?.observeGraphStorage(`shared-worker:${runtimeId}`),
           viewerClientId: tabId,
           connections: Array.from(connectedTabs, clientId => ({
             clientId,

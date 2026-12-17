@@ -102,6 +102,10 @@ it('switches between the connection diagram and targets, preserving the selected
     request: async request =>
       createRuntimeProtocolResponse(request, {
         kind: 'topology-snapshot',
+        storages: [{ id: 'journal-graph', kind: 'indexeddb' }],
+        storageBindings: [
+          { instanceId: 'shared-worker:1', storageId: 'journal-graph', role: 'graph' },
+        ],
         viewerClientId: 'tab-2',
         targets: [
           { id: 'worker', instances: [{ id: 'shared-worker:1' }], operations: [] },
@@ -124,6 +128,10 @@ it('switches between the connection diagram and targets, preserving the selected
   fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
   const diagram = within(await screen.findByRole('group', { name: 'Runtime connections' }));
   expect(diagram.getAllByText('Browser tab')).toHaveLength(2);
+  expect(diagram.getAllByText('IndexedDB')).toHaveLength(1);
+  expect(
+    within(screen.getByRole('region', { name: 'Storage' })).getByText('IndexedDB'),
+  ).toBeTruthy();
   expect(diagram.getByText('This tab').parentElement?.title).toBe('tab-2');
   fireEvent.click(diagram.getByRole('button', { name: 'offline Disconnected' }));
   expect(screen.getByRole('heading', { name: 'offline' })).toBeTruthy();
@@ -160,4 +168,60 @@ it('reports a failed inspection and recovers on refresh', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   expect(await screen.findByText('No visible targets.')).toBeTruthy();
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('labels the configured adapters and shows only bindings for the selected runtime', async () => {
+  const kinds = [
+    ['postgres', 'PostgreSQL'],
+    ['sqlite', 'SQLite'],
+    ['mysql', 'MySQL'],
+    ['in-memory', 'In memory'],
+    ['custom', 'custom'],
+  ] as const;
+  const request = vi.fn<RuntimeTransport['request']>().mockImplementation(async request =>
+    createRuntimeProtocolResponse(request, {
+      kind: 'topology-snapshot',
+      connections: [],
+      targets: kinds.map(([kind]) => ({
+        id: kind + '-target',
+        instances: [{ id: 'runtime:' + kind }],
+        operations: [],
+      })),
+      storages: kinds.map(([kind]) => ({ id: kind + '-store', kind })),
+      storageBindings: kinds.map(([kind]) => ({
+        instanceId: 'runtime:' + kind,
+        storageId: kind + '-store',
+        role: 'graph',
+      })),
+    }),
+  );
+  render(
+    <OntahiDevtools
+      diagnostics={createOntahiDiagnostics()}
+      initiallyOpen
+      runtimeTopologyTransport={{ request }}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Topology' }));
+  const diagram = within(await screen.findByRole('group', { name: 'Runtime connections' }));
+  for (const [kind, label] of kinds) {
+    expect(diagram.getByText(label, { exact: true })).toBeTruthy();
+    fireEvent.click(diagram.getByRole('button', { name: kind + '-target runtime' }));
+    expect(
+      within(screen.getByRole('region', { name: 'Storage' })).getByText(label, { exact: true }),
+    ).toBeTruthy();
+  }
+
+  request.mockImplementation(async request =>
+    createRuntimeProtocolResponse(request, {
+      kind: 'topology-snapshot',
+      connections: [],
+      targets: [{ id: 'main', instances: [{ id: 'runtime:main' }], operations: [] }],
+      storages: [{ id: 'unbound', kind: 'sqlite' }],
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByRole('button', { name: 'main runtime' })).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Bound storages' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
 });

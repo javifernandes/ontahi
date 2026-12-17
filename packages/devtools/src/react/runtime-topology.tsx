@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 
 import { outcomeColor } from './activity-model.js';
 import { styles } from './devtools-styles.js';
-import { RuntimeTopologyDiagram } from './runtime-topology-diagram.js';
+import { RuntimeTopologyDiagram, storageKindLabel } from './runtime-topology-diagram.js';
 
 type Inspection = {
   readonly transport: RuntimeTransport;
@@ -43,6 +43,15 @@ export const RuntimeTopology = ({ transport }: { readonly transport: RuntimeTran
   const targets = snapshot?.targets ?? [];
   const diagram = snapshot?.connections !== undefined && !showList;
   const selected = targets.find(target => target.id === selectedId) ?? targets[0];
+
+  const selectedStorages =
+    snapshot?.storages?.filter(storage =>
+      snapshot.storageBindings?.some(
+        binding =>
+          binding.storageId === storage.id &&
+          selected?.instances.some(instance => instance.id === binding.instanceId),
+      ),
+    ) ?? [];
 
   return (
     <section
@@ -142,6 +151,19 @@ export const RuntimeTopology = ({ transport }: { readonly transport: RuntimeTran
                 <p style={styles.placementMeta}>No connected instances</p>
               )}
             </section>
+            {selectedStorages.length ? (
+              <section aria-label='Storage'>
+                <h4 style={styles.payloadTitle}>Storage</h4>
+                <ul style={styles.topologyDetailList}>
+                  {selectedStorages.map(storage => (
+                    <li key={storage.id} style={styles.topologyDetailRow}>
+                      <span>{storageKindLabel(storage.kind)}</span>
+                      <span style={styles.placementMeta}>{storage.id}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
             <section aria-label='Placements'>
               <h4 style={styles.payloadTitle}>Placements</h4>
               {selected.operations.length ? (

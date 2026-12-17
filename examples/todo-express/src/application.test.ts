@@ -126,6 +126,10 @@ it('shows only the requesting tab in the authorized backend topology', async () 
     expect(backend?.id).toBe('todo-backend');
     expect(backend?.operations).toContainEqual({ id: 'TodoList.completeAll', source: 'default' });
     expect(first.viewerClientId).toBe('tab-one');
+    expect(first.storages).toEqual([{ id: 'todo-graph', kind: TodoApplication.storage.kind }]);
+    expect(first.storageBindings).toEqual([
+      { instanceId: backend?.instances[0]?.id, storageId: 'todo-graph', role: 'graph' },
+    ]);
     expect(first.connections).toEqual([
       { clientId: 'tab-one', instanceId: backend?.instances[0]?.id, transport: 'http' },
     ]);

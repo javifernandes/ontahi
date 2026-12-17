@@ -13,7 +13,10 @@ import './journal-model.js';
 
 export const openSqliteJournalGraph = async () => {
   const sqlite = await sqlite3InitModule();
-  return createSqliteJournalGraph(sqliteDatabaseFromWasm(new sqlite.oo1.DB(':memory:')));
+  return {
+    graphRuntime: createSqliteJournalGraph(sqliteDatabaseFromWasm(new sqlite.oo1.DB(':memory:'))),
+    kind: 'sqlite' as const,
+  };
 };
 
 export const openOpfsJournalGraph = async () => {
@@ -22,9 +25,12 @@ export const openOpfsJournalGraph = async () => {
     directory: '.ontahi-gratitude-journal',
     preserveOnInitFailure: true,
   });
-  return createSqliteJournalGraph(
-    sqliteDatabaseFromWasm(new pool.OpfsSAHPoolDb('/journal.sqlite3')),
-  );
+  return {
+    graphRuntime: createSqliteJournalGraph(
+      sqliteDatabaseFromWasm(new pool.OpfsSAHPoolDb('/journal.sqlite3')),
+    ),
+    kind: 'sqlite' as const,
+  };
 };
 
 export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {

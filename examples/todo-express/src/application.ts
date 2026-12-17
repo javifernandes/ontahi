@@ -94,6 +94,8 @@ const createTodoExpressRuntime = (options: CreateTodoExpressAppOptions = {}) => 
           const clientId = origin?.channel === 'web' ? origin.clientInstanceId : undefined;
           return {
             instancesByTarget: { [backendTarget]: [{ id: backendId }] },
+            storages: [{ id: 'todo-graph', kind: TodoApplication.storage.kind }],
+            storageBindings: [{ instanceId: backendId, storageId: 'todo-graph', role: 'graph' }],
             ...(clientId
               ? {
                   viewerClientId: clientId,

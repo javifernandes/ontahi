@@ -267,6 +267,15 @@ export const styles: Record<string, CSSProperties> = {
     gridTemplateColumns: 'minmax(0, 1fr) 20px minmax(0, 0.9fr)',
     alignItems: 'center',
   },
+  topologyStorageDiagramRow: {
+    gridTemplateColumns: 'minmax(0, 1fr) 20px minmax(0, 0.75fr) minmax(0, 0.75fr)',
+  },
+  topologyStorageLink: {
+    display: 'grid',
+    gridTemplateColumns: '20px minmax(0, 1fr)',
+    alignItems: 'center',
+  },
+  topologyStorageNode: { borderColor: '#715d3e', background: '#211c13' },
   topologyClients: { display: 'grid', margin: 0, padding: 0, listStyle: 'none' },
   topologyClientRow: {
     display: 'grid',
