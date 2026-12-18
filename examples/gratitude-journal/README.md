@@ -92,3 +92,8 @@ and select **Refresh** in the other to see the remaining connection. Where Web L
 available, the browser releases a tab’s presence lock when its document closes, so the
 worker can prune it even when the disconnect message is lost. Select the
 runtime to inspect its destination in **Instances** and **Placements**.
+
+The local and SharedWorker hosts use the two declarations in `src/runtime/topology.ts`.
+Each declares one execution target and the Journal graph storage. The topology infers the
+default target and binds the only storage to it. The browser connects to the SharedWorker
+through MessagePort, and the worker reports the live client connections in its snapshot.

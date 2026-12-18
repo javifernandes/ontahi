@@ -30,6 +30,7 @@
     "@ontahi/mysql": "workspace:*",
     "@ontahi/postgres": "workspace:*",
     "@ontahi/react": "workspace:*",
+    "@ontahi/runtime-browser": "workspace:*",
     "@ontahi/runtime-express": "workspace:*",
     "@ontahi/runtime-langgraph": "workspace:*",
     "@tanstack/react-query": "^5.51.0",

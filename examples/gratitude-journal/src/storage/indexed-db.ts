@@ -7,7 +7,7 @@ const JournalEntry = entity('JournalEntry', {
   gratitudes: field.json<string[]>(),
 });
 
-export const createJournalIndexedDbStorage = (): BrowserSnapshotStorage => {
+const createJournalIndexedDbStorage = (): BrowserSnapshotStorage => {
   const storage = createIndexedDbStorage({ namespace: 'ontahi.gratitude-journal' });
   return {
     load: async entities => {
@@ -29,3 +29,5 @@ export const createJournalIndexedDbStorage = (): BrowserSnapshotStorage => {
     save: storage.save,
   };
 };
+
+export const journalIndexedDb = { kind: 'indexeddb', open: createJournalIndexedDbStorage } as const;

@@ -46,10 +46,12 @@ const operationRegistry = createRuntimeProtocolRegistry([operationRuntimeProtoco
 
 export type TopologyTargetMount = {
   readonly transport: RuntimeTransport;
+  readonly instanceId?: () => string | undefined;
   readonly close?: () => void | Promise<void>;
 };
 
 export type TopologyTarget = {
+  readonly storage?: string | null;
   readonly start: () => TopologyTargetMount | Promise<TopologyTargetMount>;
 };
 
@@ -59,22 +61,49 @@ export const externalTarget = (transport: RuntimeTransport): TopologyTarget => (
 
 export const inProcess = ({
   receiver,
+  instanceId,
+  storage,
 }: {
   readonly receiver: RuntimeTransport['request'];
-}): TopologyTarget => externalTarget({ descriptor: { kind: 'in-process' }, request: receiver });
+  readonly instanceId?: string;
+  readonly storage?: string | null;
+}): TopologyTarget => ({
+  storage,
+  start: () => ({
+    transport: { descriptor: { kind: 'in-process' }, request: receiver },
+    ...(instanceId === undefined ? {} : { instanceId: () => instanceId }),
+  }),
+});
 
 export const topology = ({
   targets,
-  placements,
-  defaultTarget,
+  placements = {},
+  defaultTarget: configuredDefault,
   operationIds = [],
+  storages,
 }: {
   readonly targets: Readonly<Record<string, TopologyTarget>>;
-  readonly placements: Readonly<Record<string, string>>;
+  readonly placements?: Readonly<Record<string, string>>;
   readonly defaultTarget?: string;
-  /** Known Operations to include when they inherit the default target. */
   readonly operationIds?: readonly string[];
+  readonly storages?: Readonly<Record<string, { readonly kind: string }>>;
 }) => {
+  const targetIds = Object.keys(targets);
+  const defaultTarget = configuredDefault ?? (targetIds.length === 1 ? targetIds[0] : undefined);
+  const storageIds = Object.keys(storages ?? {});
+  const storageByTarget = new Map(
+    targetIds.map(id => {
+      const selected = targets[id].storage;
+      if (selected === undefined && storageIds.length > 1)
+        throw new Error(`Topology target "${id}" must select a graph storage.`);
+      const storage = selected === null ? undefined : (selected ?? storageIds[0]);
+      if (storage && !hasOwn(storages ?? {}, storage))
+        throw new Error(`Unknown topology storage "${storage}".`);
+      return [id, storage];
+    }),
+  );
+  const declaredStorages =
+    storages && Object.entries(storages).map(([id, { kind }]) => ({ id, kind }));
   const configuredTargets = { ...targets };
   const configuredPlacements = { ...placements };
   const referencedTargets = new Set(Object.values(configuredPlacements));
@@ -116,10 +145,34 @@ export const topology = ({
           return {
             kind: 'topology-snapshot',
             targets,
-            ...(observed?.storages === undefined ? {} : { storages: observed.storages }),
-            ...(observed?.storageBindings === undefined
+            ...(observed?.runtimeConnections === undefined
               ? {}
-              : { storageBindings: observed.storageBindings }),
+              : {
+                  runtimeConnections: observed.runtimeConnections.filter(
+                    edge =>
+                      instanceIds.has(edge.fromInstanceId) && instanceIds.has(edge.toInstanceId),
+                  ),
+                }),
+            ...(declaredStorages
+              ? {
+                  storages: declaredStorages,
+                  storageBindings: targets.flatMap(target => {
+                    const storageId = storageByTarget.get(target.id);
+                    return storageId === undefined
+                      ? []
+                      : target.instances.map(instance => ({
+                          instanceId: instance.id,
+                          storageId,
+                          role: 'graph' as const,
+                        }));
+                  }),
+                }
+              : {
+                  ...(observed?.storages === undefined ? {} : { storages: observed.storages }),
+                  ...(observed?.storageBindings === undefined
+                    ? {}
+                    : { storageBindings: observed.storageBindings }),
+                }),
             ...(connections === undefined ? {} : { connections }),
             ...(observed?.viewerClientId === undefined
               ? {}
@@ -263,6 +316,13 @@ export const topology = ({
       const exchange = createRuntimeProtocolExchange({ transport });
       return {
         transport,
+        instances: () =>
+          Object.fromEntries(
+            mounted.map(([target, mount]) => {
+              const id = mount.instanceId?.();
+              return [target, id === undefined ? [] : [{ id }]];
+            }),
+          ),
         invoke: (operationId: string, input: JsonValue, options?: RuntimeTransportRequestOptions) =>
           exchange(
             { family: 'operation', body: { version: 1, kind: 'invoke', operationId, input } },

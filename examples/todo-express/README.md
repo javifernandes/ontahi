@@ -649,3 +649,20 @@ Open `http://localhost:3002/?topology=1` and select **Devtools → Topology → 
 The HTTP response identifies the requesting tab and the serving backend instance.
 Select `todo-backend` to inspect **Instances** and the placements for bridge-exposed
 Operations. The demo runs in development and uses the application's authentication mode.
+
+### Compare the backend and worker compositions
+
+With the local PostgreSQL service running, start the same TodoList host with either preset.
+Build the workspace packages and TodoList client first.
+
+```sh
+TODO_AUTH_MODE=disabled TODO_STORAGE=postgres TODO_TOPOLOGY_DEMO=1 PORT=4185 \
+  pnpm --filter @ontahi/example-todo-express dev
+
+TODO_AUTH_MODE=disabled TODO_STORAGE=postgres TODO_TOPOLOGY_DEMO=1 TODO_TOPOLOGY_WORKERS=1 PORT=4186 \
+  pnpm --filter @ontahi/example-todo-express dev
+```
+
+Open `/?topology=1` on each server. The second preset places `TodoItem.addItem` on
+`todo-writes` and `TodoList.suggestNextItem` on `todo-suggestions`. The two Node
+workers and the backend each bind to the same PostgreSQL graph.

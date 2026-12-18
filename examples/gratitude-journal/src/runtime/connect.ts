@@ -1,6 +1,6 @@
 import {
   createRuntimeProtocolDispatcher,
-  createRuntimeTopologyHandler,
+  parseOperationProtocolRequest,
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
 import {
@@ -15,10 +15,9 @@ import {
   sqliteSharedWorkerName,
   type JournalActivity,
 } from './activity.js';
-import { gratitudeInputs } from '../entities/gratitude.js';
-import { tagInputs } from '../entities/tag.js';
 
 import { createJournalHost } from './host.js';
+import { journalLocalTopology } from './topology.js';
 
 export const connectJournalRuntime = async (params: URLSearchParams) => {
   const requestedTransport = params.get('transport');
@@ -94,47 +93,45 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
       activity?.close();
     });
   }
+  const localRuntimeId = `browser-runtime:${crypto.randomUUID()}`;
+  const localTabId = `browser-tab:${crypto.randomUUID()}`;
+  const localComposition =
+    !client && application
+      ? journalLocalTopology({
+          receiver: application.dispatch,
+          instanceId: localRuntimeId,
+          sqliteStorage: storageBinding,
+        })
+      : undefined;
+  const localRuntime = await localComposition?.start();
   const transport: RuntimeTransport = client?.transport ?? {
     descriptor: { kind: 'in-process' },
-    request: application!.dispatch,
+    request: (request, options) => {
+      const operation =
+        request.family === 'operation' ? parseOperationProtocolRequest(request.body) : undefined;
+      return localRuntime && operation?.success && operation.request.kind === 'invoke'
+        ? localRuntime.transport.request(request, options)
+        : application!.dispatch(request, options);
+    },
   };
-  const inspectLocal = !client && params.get('placement') === '1' ? application : undefined;
-  const runtimeTopologyTransport = requestExecutionPlacement ? client?.transport : undefined;
-  const localTopology = inspectLocal
-    ? createRuntimeProtocolDispatcher({
-        handlers: {
-          'runtime.topology': createRuntimeTopologyHandler({
-            authorize: () => true,
-            inspect: () => ({
-              kind: 'topology-snapshot',
-              viewerClientId: localTabId,
-              ...inspectLocal.observeGraphStorage(localRuntimeId),
-              targets: [
-                {
-                  id: 'journal-local',
-                  instances: [{ id: localRuntimeId }],
-                  operations: [
-                    ...Object.keys(gratitudeInputs).map(name => ({
-                      id: `Gratitude.${name}`,
-                      source: 'default' as const,
-                    })),
-                    ...Object.keys(tagInputs).map(name => ({
-                      id: `Tag.${name}`,
-                      source: 'default' as const,
-                    })),
-                  ],
-                },
-              ],
-              connections: [
-                { clientId: localTabId, instanceId: localRuntimeId, transport: 'in-process' },
-              ],
+  const localTopology =
+    localComposition && localRuntime && params.get('placement') === '1'
+      ? createRuntimeProtocolDispatcher({
+          handlers: {
+            'runtime.topology': localComposition.inspection({
+              authorize: () => true,
+              observe: () => ({
+                viewerClientId: localTabId,
+                instancesByTarget: localRuntime.instances(),
+                connections: [
+                  { clientId: localTabId, instanceId: localRuntimeId, transport: 'in-process' },
+                ],
+              }),
             }),
-          }),
-        },
-      })
-    : undefined;
-  const localRuntimeId = inspectLocal ? `browser-runtime:${crypto.randomUUID()}` : '';
-  const localTabId = inspectLocal ? `browser-tab:${crypto.randomUUID()}` : '';
+          },
+        })
+      : undefined;
+  const runtimeTopologyTransport = requestExecutionPlacement ? client?.transport : undefined;
   return {
     transport,
     durableSummaries: shared && !opfs,

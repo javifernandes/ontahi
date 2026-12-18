@@ -2,9 +2,7 @@
 
 import {
   createRuntimeProtocolDispatcher,
-  inProcess,
   RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY,
-  topology,
   isRuntimeProtocolError,
   parseOperationProtocolRequest,
   runtimeProtocolError,
@@ -17,8 +15,6 @@ import {
   serveMessagePort,
 } from '@ontahi/runtime-browser';
 
-import { gratitudeInputs } from '../../entities/gratitude.js';
-import { tagInputs } from '../../entities/tag.js';
 import {
   journalActivityChannel,
   journalDiagnosticInput,
@@ -27,6 +23,7 @@ import {
 } from '../activity.js';
 import { createDurableSummaryHost } from '../durable-summary.js';
 import { createJournalHost } from '../host.js';
+import { journalOperationIds, journalSharedWorkerTopology } from '../topology.js';
 
 const scope = globalThis as unknown as SharedWorkerGlobalScope;
 const sqlite = scope.name === sqliteSharedWorkerName;
@@ -38,10 +35,6 @@ let active = 0;
 let revision = 0;
 const live = new Map<string, RuntimeActivityExecution>();
 const recent: RuntimeActivityExecution[] = [];
-const journalOperationIds = new Set([
-  ...Object.keys(gratitudeInputs).map(name => `Gratitude.${name}`),
-  ...Object.keys(tagInputs).map(name => `Tag.${name}`),
-]);
 const durable = indexedDb
   ? createDurableSummaryHost(
       indexedDb,
@@ -116,32 +109,30 @@ const publish = () =>
   } satisfies JournalActivity);
 
 // The single-user Journal opts into this local diagnostics demo per port.
-const journalTopology = topology({
-  operationIds: [...journalOperationIds],
-  defaultTarget: 'journal-worker',
-  placements: {},
-  targets: {
-    'journal-worker': inProcess({
-      receiver: async (request, options) => {
-        const response = await (await indexedDb!).dispatch(request, options);
-        if (
-          isRuntimeProtocolError(response) ||
-          !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
-          (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
-        )
-          return response;
-        return {
-          ...response,
-          metadata: {
-            ...response.metadata,
-            placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
-          },
-        };
+const journalTopology = journalSharedWorkerTopology({
+  instanceId: `shared-worker:${runtimeId}`,
+  receiver: async (request, options) => {
+    const response = await (await indexedDb!).dispatch(request, options);
+    if (
+      isRuntimeProtocolError(response) ||
+      !request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY) ||
+      (response.body as { result?: { ok?: boolean } } | undefined)?.result?.ok !== true
+    )
+      return response;
+    return {
+      ...response,
+      metadata: {
+        ...response.metadata,
+        placement: { observedRuntimeId: `shared-worker:${runtimeId}` },
       },
-    }),
+    };
   },
 });
-const placementTopology = indexedDb && journalTopology.start({ authorizePlacement: () => true });
+const placementTopology =
+  indexedDb &&
+  journalTopology.start({
+    authorizePlacement: (_request, options) => options?.transportOptions === true,
+  });
 
 const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabId?: string }>({
   handlers: {
@@ -157,14 +148,13 @@ const inspectTopology = createRuntimeProtocolDispatcher<{ enabled: boolean; tabI
           }
         }
         return {
-          ...(await indexedDb)?.observeGraphStorage(`shared-worker:${runtimeId}`),
           viewerClientId: tabId,
           connections: Array.from(connectedTabs, clientId => ({
             clientId,
             instanceId: `shared-worker:${runtimeId}`,
             transport: 'message-port',
           })),
-          instancesByTarget: { 'journal-worker': [{ id: `shared-worker:${runtimeId}` }] },
+          instancesByTarget: (await placementTopology)?.instances(),
         };
       },
     }),
@@ -212,7 +202,7 @@ scope.onconnect = ({ ports: [port] }) => {
       if (
         !parsed.success ||
         parsed.request.kind !== 'invoke' ||
-        !journalOperationIds.has(parsed.request.operationId)
+        !journalOperationIds.includes(parsed.request.operationId)
       )
         return requestHost(request);
 
@@ -233,12 +223,13 @@ scope.onconnect = ({ ports: [port] }) => {
       try {
         if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
         live.set(execution.id, { ...execution, status: 'running' });
-        const response =
-          placementEnabled &&
-          placementTopology &&
-          request.accepts?.includes(RUNTIME_PROTOCOL_EXECUTION_PLACEMENT_CAPABILITY)
-            ? await (await placementTopology).transport.request(request)
-            : await requestHost(request);
+        const response = placementTopology
+          ? await (
+              await placementTopology
+            ).transport.request(request, {
+              transportOptions: placementEnabled,
+            })
+          : await requestHost(request);
         const result = isRuntimeProtocolError(response)
           ? undefined
           : (response.body as { result?: { ok?: boolean; value?: { id?: string } } } | undefined)

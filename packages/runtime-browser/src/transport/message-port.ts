@@ -32,7 +32,10 @@ const listen = (port: Port, receive: (data: unknown) => void, disconnect: () => 
   };
 };
 
-export const connectMessagePort = (port: Port, { timeoutMs = 30_000 } = {}) => {
+export const connectMessagePort = (
+  port: Port,
+  { timeoutMs = 30_000, forwardContext = false } = {},
+) => {
   const pending = new Map<number, Pending>();
   let sequence = 0;
   let closed = false;
@@ -53,7 +56,7 @@ export const connectMessagePort = (port: Port, { timeoutMs = 30_000 } = {}) => {
   );
   const transport: RuntimeTransport = {
     descriptor: { kind: 'message-port' },
-    request: (request, { signal } = {}) =>
+    request: (request, { signal, transportOptions } = {}) =>
       new Promise<Response>((resolve, reject) => {
         if (closed) return reject(new Error('MessagePort disconnected'));
         if (signal?.aborted) return reject(signal.reason);
@@ -82,7 +85,12 @@ export const connectMessagePort = (port: Port, { timeoutMs = 30_000 } = {}) => {
         });
         signal?.addEventListener('abort', abort, { once: true });
         try {
-          port.postMessage({ kind: 'request', exchange, request });
+          port.postMessage({
+            kind: 'request',
+            exchange,
+            request,
+            ...(forwardContext ? { context: transportOptions } : {}),
+          });
         } catch (error) {
           fail(error);
         }
@@ -95,6 +103,7 @@ export const serveMessagePort = (
   port: Port,
   dispatch: RuntimeTransport['request'],
   onClose?: () => void,
+  { forwardContext = false } = {},
 ) => {
   let closed = false;
   const close = (notifyPeer: boolean) => {
@@ -109,11 +118,18 @@ export const serveMessagePort = (
   const dispose = listen(
     port,
     async data => {
-      const frame = data as { kind?: unknown; exchange?: number; request?: Request } | null;
+      const frame = data as {
+        kind?: unknown;
+        exchange?: number;
+        request?: Request;
+        context?: unknown;
+      } | null;
       if (frame?.kind !== 'request' || !Number.isSafeInteger(frame.exchange) || !frame.request)
         return;
       try {
-        const response = await dispatch(frame.request);
+        const response = forwardContext
+          ? await dispatch(frame.request, { transportOptions: frame.context })
+          : await dispatch(frame.request);
         if (!closed) port.postMessage({ kind: 'reply', exchange: frame.exchange, response });
       } catch {
         close(true);

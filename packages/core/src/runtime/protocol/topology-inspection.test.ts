@@ -157,3 +157,55 @@ it('reports configured targets without requiring storage observations', async ()
     targets: [{ id: 'main', instances: [], operations: [] }],
   });
 });
+
+it('uses the only target and declared storage when the composition is unambiguous', async () => {
+  const receiver = vi.fn(async request =>
+    createRuntimeProtocolResponse(request, { completed: true }),
+  );
+  const deployment = topology({
+    targets: { browser: inProcess({ receiver, instanceId: 'browser-1' }) },
+    storages: { graph: { kind: 'indexeddb' } },
+    operationIds: ['Journal.write'],
+  });
+  const runtime = await deployment.start();
+  try {
+    await expect(runtime.invoke('Journal.write', {})).resolves.toEqual({ completed: true });
+    const dispatch = createRuntimeProtocolDispatcher({
+      handlers: {
+        'runtime.topology': deployment.inspection({
+          authorize: () => true,
+          observe: () => ({ instancesByTarget: runtime.instances() }),
+        }),
+      },
+    });
+    const client = createRuntimeTopologyClient({
+      request: request => dispatch(request, undefined),
+    });
+    await expect(client.inspect()).resolves.toMatchObject({
+      targets: [{ id: 'browser', operations: [{ id: 'Journal.write', source: 'default' }] }],
+      storageBindings: [{ instanceId: 'browser-1', storageId: 'graph', role: 'graph' }],
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
+it('requires a graph storage selection when several are declared', () => {
+  const receiver = vi.fn();
+  const storages = { graph: { kind: 'postgres' }, other: { kind: 'sqlite' } };
+  expect(() => topology({ targets: { main: inProcess({ receiver }) }, storages })).toThrow(
+    'must select a graph storage',
+  );
+  expect(() =>
+    topology({
+      targets: { main: inProcess({ receiver, storage: 'graph' }) },
+      storages,
+    }),
+  ).not.toThrow();
+  expect(() =>
+    topology({
+      targets: { compute: inProcess({ receiver, storage: null }) },
+      storages,
+    }),
+  ).not.toThrow();
+});
