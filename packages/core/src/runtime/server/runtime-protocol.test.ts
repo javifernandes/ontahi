@@ -457,6 +457,16 @@ describe('application Runtime Protocol', () => {
       policies: [],
       projectCommittedMutations: mutations => mutations,
     });
+    const relay = vi.fn((commit: Parameters<typeof protocol.receiveGraphCommit>[0]) => {
+      protocol.receiveGraphCommit(commit);
+      protocol.receiveGraphCommit(commit);
+    });
+    const worker = createApplicationRuntimeProtocol({
+      application,
+      policies: [],
+      projectCommittedMutations: mutations => mutations,
+      onGraphCommit: relay,
+    });
     const observerContext: Context = {
       principal: { kind: 'user', subject: 'observer' },
     };
@@ -482,7 +492,7 @@ describe('application Runtime Protocol', () => {
       done: false,
       value: { kind: 'graph-read-result', value: [{ revision: 0 }] },
     });
-    const mutationResponse = await protocol.dispatcher(
+    const mutationResponse = await worker.dispatcher(
       createRuntimeProtocolRequest({
         id: 'causal-command',
         family: 'graph.command',
@@ -521,6 +531,7 @@ describe('application Runtime Protocol', () => {
         overflow: false,
       },
     });
+    expect(relay).toHaveBeenCalledOnce();
     expect(readAuthorities).toEqual([observerContext]);
 
     controller.abort();

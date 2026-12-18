@@ -56,6 +56,7 @@ import {
   getRequiredUnitOfWork,
   sealUnitOfWorkMutationJournal,
   type CommittedMutationDelivery,
+  type CommittedMutationCommit,
 } from './unit-of-work.js';
 
 type RuntimeProtocolApplication = GraphReadableOntahiApplication &
@@ -87,6 +88,7 @@ export type ApplicationRuntimeProtocolOptions<TContext extends InvocationContext
   readonly policies: readonly ApplicationRuntimePolicy<TContext>[];
   readonly modelCommand?: { readonly runtime: ModelCommandRuntime };
   /** Expose the host-authorized topology inspection family on this application receiver. */
+  readonly onGraphCommit?: CommittedMutationDelivery;
   readonly topologyInspection?: RuntimeProtocolFamilyHandlers<TContext>['runtime.topology'];
   /** Return only variant groups that may be disclosed to this caller. */
   readonly projectVariantCatalogs?: (
@@ -116,6 +118,7 @@ export type ApplicationRuntimeProtocol<TContext> = {
   readonly dispatcher: RuntimeProtocolDispatcher<TContext>;
   readonly observeDurableOperation: RuntimeProtocolDurableObserver<TContext>;
   readonly observeGraph: RuntimeProtocolGraphObserver<TContext>;
+  readonly receiveGraphCommit: CommittedMutationDelivery;
   readonly observeEvent?: RuntimeProtocolEventObserver<TContext>;
   readonly graphReadPolicies: readonly GraphReadPolicy<any, TContext>[];
   readonly graphCommandPolicies: readonly ApplicationRuntimeGraphCommandPolicy<TContext>[];
@@ -185,6 +188,7 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
   taskInteractionActor = actorFromContext,
   projectVariantCatalogs,
   topologyInspection,
+  onGraphCommit,
   reportError,
 }: ApplicationRuntimeProtocolOptions<TContext>): ApplicationRuntimeProtocol<TContext> => {
   const graphReadPolicies = policies.filter(isGraphReadPolicy);
@@ -202,6 +206,16 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
   const read = application.createGraphReadDispatcher<TContext>(graphReadPolicies);
   const observeNativeGraph = application.createGraphReadObserver<TContext>(graphReadPolicies);
   const activeGraphObservations = createActiveGraphObservationRegistry();
+  const receivedCommitIds = new Set<string>();
+  const receiveGraphCommit = (commit: CommittedMutationCommit) => {
+    if (receivedCommitIds.has(commit.id)) return;
+    receivedCommitIds.add(commit.id);
+    if (receivedCommitIds.size > 256) {
+      const oldest = receivedCommitIds.values().next().value;
+      if (oldest !== undefined) receivedCommitIds.delete(oldest);
+    }
+    activeGraphObservations.publish(commit);
+  };
   const command = application.createGraphCommandDispatcher<TContext>(graphCommandPolicies);
   const withContext = <TValue>(context: TContext, run: () => TValue) =>
     application.app.runtime.withInvocationContext(context, run);
@@ -225,7 +239,12 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
           reportError?.(error);
         }
         try {
-          activeGraphObservations.publish(commit);
+          receiveGraphCommit(commit);
+        } catch (error) {
+          reportError?.(error);
+        }
+        try {
+          onGraphCommit?.(commit);
         } catch (error) {
           reportError?.(error);
         }
@@ -562,6 +581,7 @@ export const createApplicationRuntimeProtocol = <TContext extends InvocationCont
 
   return {
     dispatcher,
+    receiveGraphCommit,
     graphReadPolicies,
     graphCommandPolicies,
     observeGraph: (request, { context, signal }) =>

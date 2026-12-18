@@ -154,6 +154,8 @@ export {
   getRequiredUnitOfWork,
   withChildUnitOfWork,
   type ChildUnitOfWorkOptions,
+  type CommittedMutationCommit,
+  type CommittedMutationDelivery,
   type UnitOfWork,
   type UnitOfWorkMutationJournalApi,
   type UnitOfWorkRefResolutionApi,

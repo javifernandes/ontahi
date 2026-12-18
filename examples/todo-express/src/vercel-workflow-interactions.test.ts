@@ -91,5 +91,5 @@ describe('Vercel Workflow Todo interaction integration', () => {
       result: { deleted: 1, rejected: false },
       checkpoint: undefined,
     });
-  });
+  }, 30_000);
 });

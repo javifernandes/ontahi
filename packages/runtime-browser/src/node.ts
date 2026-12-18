@@ -12,6 +12,7 @@ export const nodeWorker = ({
   data,
   onStart,
   startupTimeoutMs = 5000,
+  timeoutMs,
   storage,
   execArgv,
   forwardContext = false,
@@ -20,6 +21,7 @@ export const nodeWorker = ({
   readonly data?: unknown;
   readonly onStart?: (worker: Worker) => void;
   readonly startupTimeoutMs?: number;
+  readonly timeoutMs?: number;
   readonly storage?: string;
   readonly execArgv?: readonly string[];
   readonly forwardContext?: boolean;
@@ -27,7 +29,7 @@ export const nodeWorker = ({
   storage,
   start: async () => {
     const { port1, port2 } = new MessageChannel();
-    const client = connectMessagePort(port1, { forwardContext });
+    const client = connectMessagePort(port1, { forwardContext, timeoutMs });
     let worker: Worker | undefined;
     const controller = new AbortController();
     try {

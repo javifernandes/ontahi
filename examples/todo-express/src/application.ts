@@ -11,6 +11,7 @@ import {
 import {
   createApplicationRuntimeProtocol,
   type ApplicationRuntimeProtocol,
+  type CommittedMutationDelivery,
   type InvocationContextInput,
 } from '@ontahi/core/runtime/server';
 import { ontahiExpress } from '@ontahi/runtime-express';
@@ -56,6 +57,7 @@ export type TodoProtocolContext = TodoRuntimeAuthority &
 export const createTodoExpressRuntime = (
   options: CreateTodoExpressAppOptions = {},
   mountWorkers = false,
+  onGraphCommit?: CommittedMutationDelivery,
 ) => {
   const server = express();
   const clientDirectory = path.resolve(process.cwd(), 'dist/client');
@@ -91,12 +93,14 @@ export const createTodoExpressRuntime = (
       .map(operation => operation.id),
     graphStorage: TodoApplication.storage,
     workers: workersEnabled,
+    receiveGraphCommit: commit => applicationProtocol.receiveGraphCommit(commit),
   });
   const topologyEnabled = eventWaitFixtureEnabled && process.env.TODO_TOPOLOGY_DEMO === '1';
   const applicationProtocol: ApplicationRuntimeProtocol<TodoProtocolContext> =
     createApplicationRuntimeProtocol({
       application: TodoApplication,
       policies: todoRuntimePolicies,
+      onGraphCommit,
       topologyInspection: backendTopology.inspection<TodoProtocolContext>({
         authorize: context =>
           topologyEnabled &&
@@ -164,6 +168,9 @@ export const createTodoExpressRuntime = (
           },
         })
       : undefined;
+  const reportTopologyError = (error: unknown) =>
+    console.error('Todo topology lifecycle failed.', error);
+  void deployment?.catch(reportTopologyError);
   const routedProtocol: typeof applicationProtocol = {
     ...applicationProtocol,
     dispatcher: async (
@@ -310,7 +317,18 @@ export const createTodoExpressServer = (
     }),
   });
   host.server.once('close', () => {
-    void runtime.closeWorkers();
+    void runtime
+      .closeWorkers()
+      .catch(error => console.error('Todo topology cleanup failed.', error));
   });
-  return host;
+  return {
+    ...host,
+    close: async () => {
+      try {
+        await host.close();
+      } finally {
+        await runtime.closeWorkers();
+      }
+    },
+  };
 };

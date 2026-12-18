@@ -141,7 +141,11 @@ export const RuntimeTopologyChain = ({
         >
           <strong>Browser tab</strong>
           <span style={styles.topologyViewerLabel}>This tab</span>
-          <span style={styles.rowMeta}>HTTP</span>
+          {browser ? (
+            <span style={styles.rowMeta}>
+              {browser.transport === 'http' ? 'HTTP' : browser.transport}
+            </span>
+          ) : null}
         </span>
         {root ? button(root) : null}
         <div style={styles.topologyDiagramTarget}>{destinations.map(button)}</div>

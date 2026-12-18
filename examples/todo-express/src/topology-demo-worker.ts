@@ -1,4 +1,4 @@
-import { threadId } from 'node:worker_threads';
+import { parentPort, threadId } from 'node:worker_threads';
 
 import { query } from '@ontahi/core';
 import {
@@ -13,7 +13,11 @@ import { createTodoExpressRuntime, type TodoProtocolContext } from './applicatio
 import { createTodoDataGraphRuntime } from './storage.js';
 import { TodoList } from './todo.js';
 
-const runtime = createTodoExpressRuntime();
+if (!parentPort) throw new Error('Todo topology worker needs a parent port.');
+const port = parentPort;
+const runtime = createTodoExpressRuntime({}, false, commit =>
+  port.postMessage({ kind: 'todo-graph-commit', commit }),
+);
 await Effect.runPromise(createTodoDataGraphRuntime().run(query(TodoList).limit(1), undefined));
 
 serveNodeWorker(
