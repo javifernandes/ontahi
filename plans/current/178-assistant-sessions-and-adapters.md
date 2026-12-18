@@ -18,6 +18,7 @@ Related plans:
 5. [163. Operation Implementation Bindings and Variants](../current/163-operation-implementation-bindings-and-variants.md)
 6. [170. Model Tool Projection and Agentic Operation Execution](../next/170-model-tool-projection-and-agentic-operation-execution.md)
 7. [177. SQLite Data Graph and Local Runtime](../current/177-sqlite-data-graph-and-local-runtime.md)
+8. [182. Provider-Neutral Agent Runs And Monitoring](../research/182-provider-neutral-agent-runs-and-monitoring.md)
 
 ## Summary
 
@@ -107,6 +108,8 @@ sequential and does not establish concurrent delivery or exactly-once workspace 
 - Centralized provisioning, credentials shared between students, and promises about the
   availability or size of third-party free tiers.
 - General filesystem or terminal authority for model-backed graph Operations.
+- Background delegated-agent control planes and monitoring boards. Plan 182 owns the reusable
+  Agent Run observation boundary; this plan remains participant-facing Conversation and turn work.
 - A separate Assistant storage adapter. Storage selection follows the app's Data Graph setup.
 - Unification of Task Storage or resource evidence with Entity storage, and generic routing
   of Entities across storage providers. Track those as separate follow-ups.
