@@ -568,14 +568,16 @@ for (const enablePlacement of [false, true]) {
   });
 }
 
-for (const [config, message] of [
-  [{ admitEvaluation: false }, 'Evaluation denied by receiver'],
-  [{ requireSharedUnitOfWork: true }, 'Remote evaluation cannot share the caller Unit of Work'],
+const sharedUnitOfWorkError = 'Remote evaluation cannot share the caller Unit of Work';
+for (const [target, config, message] of [
+  ['worker', { admitEvaluation: false }, 'Evaluation denied by receiver'],
+  ['worker', { requireSharedUnitOfWork: true }, sharedUnitOfWorkError],
+  ['process', { requireSharedUnitOfWork: true }, sharedUnitOfWorkError],
 ]) {
-  test(`nested rejection leaves the grade unchanged: ${message}`, async t => {
+  test(`nested rejection on ${target} leaves the grade unchanged: ${message}`, async t => {
     const app = await composeEvaluation({
       filename: await createFixture(t),
-      placement: { [evaluationId]: 'worker' },
+      placement: { [evaluationId]: target },
       ...config,
     });
     try {
@@ -592,9 +594,10 @@ for (const [config, message] of [
       const [, evaluationEvidence] = app.inspectPlacement();
       assert.equal(evaluationEvidence.observed, undefined);
       if (config.requireSharedUnitOfWork) {
+        assert.deepEqual(app.localOwners, []);
         assert.deepEqual(evaluationEvidence.resolved, {
           kind: 'rejected',
-          target: 'worker',
+          target,
           reason: 'incompatible_target',
           requirement: 'shared-unit-of-work',
         });
