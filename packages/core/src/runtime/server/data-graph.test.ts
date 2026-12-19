@@ -1,5 +1,7 @@
-import { Effect } from 'effect';
+import { Deferred, Effect, Exit, Fiber } from 'effect';
 import { describe, expect, it } from 'vitest';
+
+import { deferDataGraphPostCommitWork, withDataGraphTransaction } from './data-graph.js';
 
 import {
   getCurrentDataGraphRuntime,
@@ -10,6 +12,48 @@ import {
   runServerEffect,
   withDataGraph,
 } from './index.js';
+
+it('hands off post-commit notification when the caller is interrupted during commit', async () => {
+  const makeFixture = Effect.gen(function* () {
+    const committing = yield* Deferred.make<void>();
+    const finishCommit = yield* Deferred.make<void>();
+    const notified = yield* Deferred.make<void>();
+    const runtime = {
+      transaction: <A, E, R>(work: (runtime: object) => Effect.Effect<A, E, R>) =>
+        work({}).pipe(
+          Effect.tap(() =>
+            Deferred.succeed(committing, undefined).pipe(
+              Effect.zipRight(Deferred.await(finishCommit)),
+            ),
+          ),
+        ),
+    };
+    return { committing, finishCommit, notified, runtime };
+  });
+  const { committing, finishCommit, notified, runtime } = await Effect.runPromise(makeFixture);
+  await runServerEffect(
+    Effect.gen(function* () {
+      const transaction = withDataGraphTransaction(
+        Effect.sync(() => {
+          deferDataGraphPostCommitWork(() =>
+            Effect.runPromise(Deferred.succeed(notified, undefined)).then(() => {}),
+          );
+        }),
+      );
+      const run = yield* Effect.fork(transaction);
+      yield* Deferred.await(committing);
+      yield* Fiber.interruptFork(run);
+      expect(yield* Deferred.isDone(notified)).toBe(false);
+      yield* Deferred.succeed(finishCommit, undefined);
+      expect(Exit.isInterrupted(yield* Fiber.await(run))).toBe(true);
+      yield* Deferred.await(notified);
+    }).pipe(Effect.timeout('5 seconds')),
+    {
+      scope: 'tests.runtime.commit-notification',
+      concerns: [withDataGraph({ createRuntime: () => runtime })],
+    },
+  );
+});
 
 describe('server data-graph runtime concern', () => {
   it('returns no runtime when none is configured', () => {

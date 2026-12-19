@@ -27,15 +27,20 @@ export const publishEventAtomically = (emission: EventEmission) =>
       );
     }
 
-    const occurrence = yield* Effect.tryPromise({
+    const notify = acceptance.notifyCommitted;
+    return yield* Effect.tryPromise({
       try: () => acceptance.accept(emission),
       catch: cause =>
         createOperationFailure(
           'event_publication_failed',
           cause instanceof Error ? cause.message : 'Atomic Event publication failed.',
         ),
-    }).pipe(Effect.uninterruptible);
-    const notify = acceptance.notifyCommitted;
-    if (notify) deferDataGraphPostCommitWork(() => notify(occurrence));
-    return occurrence;
+    }).pipe(
+      Effect.tap(occurrence =>
+        Effect.sync(() => {
+          if (notify) deferDataGraphPostCommitWork(() => notify(occurrence));
+        }),
+      ),
+      Effect.uninterruptible,
+    );
   });

@@ -688,12 +688,15 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         storage: makeTaskStorage(attempt),
         deferExplicitExecution: true,
         supportsDurableTimers: true,
+        readTimerClock: async () => now(),
         events: eventHost,
         createExecutionContext,
       });
       worker.register?.(task);
       const execution = worker.runCheckpoint(ref);
-      return yield* renew ? Effect.raceFirst(execution, keepLease(ref, attempt)) : execution;
+      return yield* (renew ? Effect.raceFirst(execution, keepLease(ref, attempt)) : execution).pipe(
+        Effect.ensuring(attempt.lock.withPermits(1)(Effect.void)),
+      );
     });
 
   const driveNextCheckpoint = (renew: boolean) =>

@@ -10,7 +10,7 @@ import {
 import { cloneJson, stringifyCanonicalJson } from '@ontahi/core/value/json';
 import { inspectSqlEventDeliveries } from '@ontahi/sql/events';
 
-import { transact } from '../transaction.js';
+import { SqliteSavepointRollbackError, transact } from '../transaction.js';
 
 import { initializeEventSchema, type SqliteEventDatabase } from './database.js';
 
@@ -30,6 +30,7 @@ const correlationJson = (
 const createEventRuntime = (
   database: SqliteEventDatabase,
   transaction: <T>(work: () => T) => T | Promise<T>,
+  read: <T>(work: () => T) => T | Promise<T> = work => work(),
 ): EventRuntime => {
   const insertOccurrence = database.prepare(`
     INSERT INTO ontahi_event_occurrences (id, event_id, version, correlation, occurrence)
@@ -226,7 +227,7 @@ const createEventRuntime = (
           provider: 'SQLite',
           timestamp: value => new Date(Number(value)).toISOString(),
           loadRows: async ({ states, limit }) =>
-            transaction(() => {
+            read(() => {
               const stateFilter = states ? JSON.stringify(states) : null;
               return database
                 .prepare(`
@@ -253,7 +254,7 @@ export const createSqliteEventRuntime = ({
   readonly serialize?: <T>(work: () => T) => T | Promise<T>;
 }): EventRuntime => {
   initializeEventSchema(database);
-  return createEventRuntime(database, work => serialize(() => transact(database, work)));
+  return createEventRuntime(database, work => serialize(() => transact(database, work)), serialize);
 };
 
 /** Uses the SQLite Graph transaction already holding this connection. */
@@ -265,8 +266,12 @@ export const createSqliteTaskWorkerEventRuntime = (database: SqliteEventDatabase
       database.exec('RELEASE SAVEPOINT ontahi_event');
       return result;
     } catch (cause) {
-      database.exec('ROLLBACK TO SAVEPOINT ontahi_event');
-      database.exec('RELEASE SAVEPOINT ontahi_event');
+      try {
+        database.exec('ROLLBACK TO SAVEPOINT ontahi_event');
+        database.exec('RELEASE SAVEPOINT ontahi_event');
+      } catch (rollback) {
+        throw new SqliteSavepointRollbackError(cause, rollback);
+      }
       throw cause;
     }
   });

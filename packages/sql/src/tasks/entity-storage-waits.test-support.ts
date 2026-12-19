@@ -288,7 +288,8 @@ export async function verifyEntityTaskRetainedEvent(
   let seeCommittedConsumption: () => Promise<void> = async () => {
     throw new Error('Missing transaction observer');
   };
-  type State = { step: 'wait'; draft: string };
+  let withTimeout = false;
+  type State = { step: 'wait' | 'timeout'; draft: string };
   const Job = entity({
     name: 'EntityTaskRetainedEvent',
     fields: { id: field.id() },
@@ -321,14 +322,18 @@ export async function verifyEntityTaskRetainedEvent(
                     }
                     return {
                       kind: 'event',
-                      state,
+                      state: withTimeout ? { ...state, step: 'timeout' } : state,
                       event: {
                         id: 'report-wait',
                         declaration: Ready,
-                        correlation: { requestId: 'report-1' },
+                        correlation: { requestId: withTimeout ? 'report-timeout' : 'report-1' },
+                        ...(withTimeout ? { timeoutMs: 100, onTimeout: 'continue' as const } : {}),
                       },
                     };
                   }),
+              }),
+              timeout: defineTaskExecutionStep({
+                run: () => Effect.succeed({ kind: 'complete', result: 'timed out' }),
               }),
             },
           }),
@@ -401,4 +406,22 @@ export async function verifyEntityTaskRetainedEvent(
     { occurrenceId: occurrence.occurrenceId, state: 'acknowledged', attempt: 1 },
   ]);
   expect(continuations).toBe(1);
+
+  withTimeout = true;
+  let now = 200;
+  const timerHost = await mount(open, () => now, Job, [Ready]);
+  const timed = await timerHost.start('EntityTaskRetainedEvent.waitForReport');
+  await expect(run(timerHost.runNextCheckpoint())).resolves.toEqual(timed);
+  await expect(run(timerHost.tasks.storage.loadSource(timed))).resolves.toMatchObject({
+    status: 'waiting',
+    checkpoint: { eventWait: { timeoutAt: new Date(300).toISOString(), onTimeout: 'continue' } },
+  });
+  now = 299;
+  await expect(run(timerHost.runNextCheckpoint())).resolves.toBeUndefined();
+  now = 300;
+  await expect(run(timerHost.runNextCheckpoint())).resolves.toEqual(timed);
+  await expect(timerHost.app.getTaskSnapshot(timed)).resolves.toMatchObject({
+    status: 'completed',
+    result: 'timed out',
+  });
 }

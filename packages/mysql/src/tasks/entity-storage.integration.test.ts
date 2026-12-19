@@ -98,7 +98,6 @@ it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
           await pool.query('DROP TRIGGER fail_order_event');
         };
       },
-      true,
     );
     await verifyEntityTaskAdmission(() => createMysqlEntityTasks({ pool }));
     await verifyEntityTaskObservation(() => createMysqlEntityTasks({ pool }));

@@ -20,7 +20,7 @@ export const createAtomicOrderTable = `
 export async function verifyAtomicEventPublication(
   open: () => Binding | Promise<Binding>,
   failEventWrite: () => Promise<() => Promise<void>>,
-  verifyCaughtFailure = false,
+  caughtFailure: 'savepoint' | 'rollback' | 'savepoint-and-outer-rollback' = 'savepoint',
 ) {
   const OrderPlaced = defineEvent({
     id: 'AtomicEntityOrderPlaced',
@@ -36,10 +36,13 @@ export async function verifyAtomicEventPublication(
       const orders = app.graph.defineEntity(self);
       return {
         placeWithFallback: operation.atomic({
-          input: graphSchema.object({ id: field.id() }),
+          input: graphSchema.object({ id: field.id(), tryAnotherWrite: graphSchema.boolean() }),
           output: graphSchema.object({ id: field.id() }),
-          *run({ id }) {
+          *run({ id, tryAnotherWrite }) {
             yield* orders.insert({ id }).run();
+            if (caughtFailure === 'rollback') {
+              yield* publishEventAtomically(OrderPlaced.emit({ orderId: 'before-caught-failure' }));
+            }
             const publication = yield* Effect.either(
               publishEventAtomically(OrderPlaced.emit({ orderId: id })),
             );
@@ -48,6 +51,13 @@ export async function verifyAtomicEventPublication(
               publication.left.reason !== 'event_publication_failed'
             )
               return yield* Effect.dieMessage('Expected a handled publication failure.');
+            if (tryAnotherWrite) {
+              const write = yield* Effect.either(
+                orders.insert({ id: 'after-caught-failure' }).run(),
+              );
+              if (write._tag !== 'Left')
+                return yield* Effect.dieMessage('Write escaped a rolled-back transaction.');
+            }
             return { id };
           },
         }),
@@ -132,13 +142,21 @@ export async function verifyAtomicEventPublication(
           message: expect.stringContaining('forced Event publication failure'),
         },
       });
-      if (verifyCaughtFailure) {
+      const fallback = app.graph.entities.AtomicEventOrder.placeWithFallback;
+      await expect(
+        fallback({ id: 'event-fails-handled', tryAnotherWrite: false }),
+      ).resolves.toMatchObject({
+        ok: caughtFailure !== 'rollback',
+      });
+      await expect(readOrder('event-fails-handled')).resolves.toEqual(
+        caughtFailure !== 'rollback' ? { id: 'event-fails-handled' } : null,
+      );
+      if (caughtFailure === 'savepoint-and-outer-rollback') {
         await expect(
-          app.graph.entities.AtomicEventOrder.placeWithFallback({ id: 'event-fails-handled' }),
-        ).resolves.toMatchObject({ ok: true });
-        await expect(readOrder('event-fails-handled')).resolves.toEqual({
-          id: 'event-fails-handled',
-        });
+          fallback({ id: 'event-ends-transaction', tryAnotherWrite: true }),
+        ).resolves.toMatchObject({ ok: false });
+        await expect(readOrder('event-ends-transaction')).resolves.toBeNull();
+        await expect(readOrder('after-caught-failure')).resolves.toBeNull();
       }
     } finally {
       await restore();

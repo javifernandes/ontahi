@@ -1,4 +1,4 @@
-import { Effect, Exit, Runtime } from 'effect';
+import { Effect, Exit, Fiber, Runtime } from 'effect';
 
 import type { RelationshipCommandResult } from '../../data-graph/relationship-command-result.js';
 import type { RelationshipCommandExecutor } from '../relation/command.js';
@@ -99,7 +99,7 @@ export const withDataGraphTransaction = <TRuntime, TValue, TError = never, TRequ
   TError | DataGraphTransactionError<TRuntime> | DataGraphTransactionUnavailableError,
   TRequirements
 > =>
-  Effect.suspend(() => {
+  Effect.uninterruptibleMask(restore => {
     const runtime = getRequiredDataGraphRuntime<TRuntime>();
     if (!isDataGraphTransactionCapability(runtime)) {
       return Effect.fail(new DataGraphTransactionUnavailableError());
@@ -109,7 +109,7 @@ export const withDataGraphTransaction = <TRuntime, TValue, TError = never, TRequ
     return traceDataGraphTransaction(
       runtime.transaction(transactionRuntime =>
         withChildUnitOfWork(
-          effect.pipe(
+          restore(effect).pipe(
             Effect.map(value => ({
               value,
               mutations: sealCurrentUnitOfWorkMutationJournal(),
@@ -127,14 +127,18 @@ export const withDataGraphTransaction = <TRuntime, TValue, TError = never, TRequ
       ),
     ).pipe(
       Effect.flatMap(({ value, mutations }) =>
-        Effect.sync(() => commitMutationSetToCurrentUnitOfWork(mutations)).pipe(
-          Effect.zipRight(
+        Effect.gen(function* () {
+          yield* Effect.sync(() => commitMutationSetToCurrentUnitOfWork(mutations));
+          if (!postCommitWork.length) return value;
+          // Dispatch after confirmed commit, even if the caller stops waiting for delivery.
+          const delivery = yield* Effect.forkDaemon(
             Effect.promise(async () => {
               for (const work of postCommitWork) await work();
-              return value;
-            }),
-          ),
-        ),
+            }).pipe(Effect.interruptible),
+          );
+          yield* restore(Fiber.join(delivery));
+          return value;
+        }),
       ),
     );
   }) as Effect.Effect<

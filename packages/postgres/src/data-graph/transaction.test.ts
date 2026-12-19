@@ -5,6 +5,7 @@ import { createPostgresTransactionCapability } from './transaction.js';
 
 const createHarness = (options?: {
   failStatement?: 'BEGIN ISOLATION LEVEL READ COMMITTED' | 'COMMIT' | 'ROLLBACK';
+  rollbackCommit?: boolean;
 }) => {
   const statements: string[] = [];
   const release = vi.fn();
@@ -14,7 +15,13 @@ const createHarness = (options?: {
       if (statement === options?.failStatement) {
         throw new Error(`${statement} failed`);
       }
-      return { rows: [], command: statement, rowCount: null, oid: 0, fields: [] };
+      return {
+        rows: [],
+        command: statement === 'COMMIT' && options?.rollbackCommit ? 'ROLLBACK' : statement,
+        rowCount: null,
+        oid: 0,
+        fields: [],
+      };
     }),
     release,
   };
@@ -40,6 +47,18 @@ describe('PostgreSQL Data Graph transactions', () => {
 
     expect(statements).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'COMMIT']);
     expect(connect).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a COMMIT that reports ROLLBACK', async () => {
+    const { capability, release } = createHarness({ rollbackCommit: true });
+    const result = await Effect.runPromise(
+      capability.transaction(() => Effect.succeed('result')).pipe(Effect.either),
+    );
+    expect(result).toMatchObject({
+      _tag: 'Left',
+      left: { cause: { message: 'PostgreSQL returned ROLLBACK instead of COMMIT.' } },
+    });
     expect(release).toHaveBeenCalledOnce();
   });
 

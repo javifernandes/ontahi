@@ -152,12 +152,33 @@ it.skipIf(!native)('commits a business write and its retained Event together in 
               AND json_extract(occurrence, '$.payload.orderId') IN ('event-fails', 'event-fails-handled')
           )
           BEGIN SELECT RAISE(ABORT, 'forced Event publication failure'); END;
+          CREATE TRIGGER end_order_transaction BEFORE INSERT ON ontahi_event_occurrences
+          WHEN json_extract(NEW.occurrence, '$.payload.orderId') = 'event-ends-transaction'
+          BEGIN SELECT RAISE(ROLLBACK, 'forced outer transaction rollback'); END;
         `);
-        return async () => database.exec('DROP TRIGGER fail_order_event');
+        return async () =>
+          database.exec('DROP TRIGGER fail_order_event; DROP TRIGGER end_order_transaction');
       },
-      true,
+      'savepoint-and-outer-rollback',
     );
   }),
+);
+
+it.skipIf(!native)(
+  'inspects retained deliveries while a separate SQLite connection holds a writer lock',
+  () =>
+    withDatabase(async open => {
+      const writer = open();
+      const observer = createSqliteEntityTasks({ database: open(), retainedEvents: true });
+      writer.exec('BEGIN IMMEDIATE');
+      try {
+        await expect(
+          observer.eventRuntime!.deliveryInspection!.inspect('unknown', { limit: 1 }),
+        ).resolves.toEqual([]);
+      } finally {
+        writer.exec('ROLLBACK');
+      }
+    }),
 );
 
 it.skipIf(!native)('admits concurrent Durable Operations idempotently in SQLite', () =>

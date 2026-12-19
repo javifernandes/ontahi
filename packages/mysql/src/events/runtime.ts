@@ -164,7 +164,7 @@ const inTransaction = async <T>(
 const createWriterLock = (namespace: string) => ({
   acquire: async (connection: PoolConnection) => {
     const [rows] = await connection.query<RowDataPacket[]>(
-      'SELECT GET_LOCK(SHA2(?, 256), 10) AS acquired',
+      'SELECT GET_LOCK(SHA2(JSON_ARRAY(DATABASE(), ?), 256), 10) AS acquired',
       [namespace],
     );
     if (Number(rows[0]?.acquired) !== 1) {
@@ -172,7 +172,9 @@ const createWriterLock = (namespace: string) => ({
     }
   },
   release: async (connection: PoolConnection) => {
-    await connection.query('SELECT RELEASE_LOCK(SHA2(?, 256))', [namespace]);
+    await connection.query('SELECT RELEASE_LOCK(SHA2(JSON_ARRAY(DATABASE(), ?), 256))', [
+      namespace,
+    ]);
   },
 });
 

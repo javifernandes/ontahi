@@ -4,7 +4,7 @@ import { Effect } from 'effect';
 import { PostgresDataGraphError } from './runtime-error.js';
 
 export type PostgresTransactionClient = {
-  query: (statement: string) => Promise<unknown>;
+  query: (statement: string) => Promise<{ command: string }>;
   release: (error?: Error) => void;
 };
 
@@ -20,7 +20,12 @@ const executeTransactionStatement = (
   statement: 'BEGIN ISOLATION LEVEL READ COMMITTED' | 'COMMIT' | 'ROLLBACK',
 ) =>
   Effect.tryPromise({
-    try: () => client.query(statement),
+    try: async () => {
+      const { command } = await client.query(statement);
+      if (statement === 'COMMIT' && command !== 'COMMIT') {
+        throw new Error(`PostgreSQL returned ${command} instead of COMMIT.`);
+      }
+    },
     catch: cause =>
       transactionError(`PostgreSQL transaction ${statement.toLowerCase()} failed.`, cause),
   }).pipe(Effect.asVoid);

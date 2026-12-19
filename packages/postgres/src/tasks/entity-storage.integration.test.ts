@@ -110,14 +110,14 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
         await faultPool.query(`
           CREATE FUNCTION fail_order_event() RETURNS trigger LANGUAGE plpgsql AS $$
           BEGIN
-            IF EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = 'event-fails') THEN
+            IF EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = NEW.payload ->> 'orderId') THEN
               RAISE EXCEPTION 'forced Event publication failure';
             END IF;
             RETURN NEW;
           END
           $$;
           CREATE TRIGGER fail_order_event AFTER INSERT ON ontahi_event_occurrences
-          FOR EACH ROW WHEN (NEW.payload ->> 'orderId' = 'event-fails')
+          FOR EACH ROW WHEN (NEW.payload ->> 'orderId' IN ('event-fails', 'event-fails-handled'))
           EXECUTE FUNCTION fail_order_event();
         `);
         return async () => {
@@ -127,6 +127,7 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
           `);
         };
       },
+      'rollback',
     );
     await verifyEntityTaskAdmission(() => createPostgresEntityTasks({ pool: openPool() }));
     await verifyEntityTaskObservation(() => createPostgresEntityTasks({ pool: openPool() }));
