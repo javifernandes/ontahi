@@ -26,3 +26,180 @@ Resume the [browser SQLite pilot](../current/177a-sqlite-browser-data-graph.md) 
 [Graph Storage Topology and Partitioning](../research/142n-graph-storage-topology-and-partitioning.md)
 will use the shared contract to test whether composition can place Task Entities alongside
 domain Entities or give them a dedicated storage binding while preserving recovery semantics.
+
+## Execution Entity checkpoint
+
+The first persistence probe models a private `DurableOperationExecution` Entity. It carries
+the Operation ID, run identity, lifecycle state, the current executor and lease deadline,
+a fencing epoch, a checkpoint and a result. The Entity lives in the ordinary Data Graph
+storage. The runtime owns the transition rules and authorizes inspection separately.
+
+| Guarantee             | Entity transition                                                                                                                                                                                  |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exclusive admission   | The primary key, claimable state, expected epoch and expired deadline are predicates of one update. Zero changed rows means the caller did not acquire the execution.                              |
+| Recoverable ownership | A successful claim assigns an executor and deadline and advances the epoch. The returned row includes the previous checkpoint.                                                                     |
+| Fenced writes         | Checkpoint and completion updates require a running execution, a matching owner and epoch, and a live deadline. Reusing an executor identity after a restart still invalidates the previous epoch. |
+
+The [shared SQL contract](../../packages/sql/src/data-graph/durable-execution-transition.test-support.ts)
+runs through the ordinary Entity mutation API in
+[SQLite](../../packages/sqlite/src/data-graph/durable-execution-entity.integration.test.ts)
+and [PostgreSQL](../../packages/postgres/src/data-graph/durable-execution-entity.integration.test.ts).
+Each adapter uses two connections. Both contenders start with the same expected epoch.
+The test observes one winner, rejects completion at expiry, recovers the checkpoint,
+and rejects stale writes after recovery. SQLite retries transient writer contention.
+
+A **lease** is permission to advance a run until its deadline. The **fence** is the
+persisted epoch, advanced on every successful claim. The storage checks it when writing,
+so a delayed executor cannot advance a run after a replacement acquires it.
+
+The current API uses `mutateEntity(Execution).updateSelection(selection.toAst(), values)`.
+The selection targets a unique identity, and the mutation delta reports whether the
+transition applied. The caller supplies the expected epoch and a sampled time. The proof
+does not establish clock agreement between hosts or evaluate expiry against a clock at
+the instant the database applies the write.
+
+A future single-Entity transition API could accept a typed reference, a `when`
+predicate, and a `set` expression evaluated against the matched row. An explicit
+storage-clock expression could give expiry and renewal a common time source.
+That would be a new contract covering clock semantics and expression support across
+adapters. The current proof needs neither expression-valued assignments nor a new
+Task-specific storage API.
+
+Indexing, atomic run creation, idempotent admission, renewal, retained Events,
+and external effect reconciliation remain follow-up cases.
+
+### Exclusive work on a published Document
+
+The [shared reindexing probe](../../packages/sql/src/data-graph/document-index-lease.test-support.ts)
+invokes `ReindexDocument.reindex({ documentId })` on two runtime-bound Entity graphs.
+The Document stays published and the lease lives alongside the search projection.
+The first Operation suspends during index calculation. The second reports `busy`
+before expiry and acquires the replacement lease at expiry. While the second lease
+is still held, the first Operation resumes and reports `superseded`. The second
+publishes the projection and releases its lease in one guarded update.
+
+This layout makes the fence enforceable because the protected write targets the
+same row that holds the lease. A separate lease record and projection would need
+a transaction that makes the fence check and publication atomic. An external
+destination needs its own fence enforcement or a guarded publication boundary.
+
+`mutateEntity` builds the guarded storage commands under the named Operation.
+The computation runs between two writes. The tested caller uses the runtime-bound
+graph API. The shared clock and suspended index builders are fixtures.
+
+The execution-record probe uses the same conditional-write contract for a different
+resource. The lease protects an in-flight execution from competing executors and
+guards checkpoints and completion. The Document probe uses the lease to protect
+one projection without changing the Document lifecycle. The production durable
+executor still uses TaskStorage. Moving it to Entity-backed persistence requires
+porting its storage responsibilities, including renewal, waits and recovery.
+
+### Running a Durable Operation with an Entity-backed checkpoint
+
+The [shared runner probe](../../packages/sql/src/data-graph/entity-backed-durable-operation.test-support.ts)
+invokes `EntityBackedJob.prepareReport` as a Durable Operation on a composed app. The
+existing runner stores the execution source and checkpoint in a private
+`DurableOperationRun` Entity through a test TaskStorage adapter. SQLite stores
+the source as JSON text and PostgreSQL uses JSONB. Both use the same Entity fields
+and mutation predicates.
+
+Two hosts share this record. The first finishes `prepare` and persists a checkpoint
+before blocking in `finish`. After the lease expires, the second resumes at
+`finish` using the persisted draft. The first attempts its completion while the
+second owns the run and receives `task_worker_lease_lost`. The second commits the
+only result. The test controls lease time and claim scheduling and exercises the
+runner's normal checkpoint loop. Production TaskStorage bindings, discovery and
+renewal, waits and compatibility migration remain separate work.
+
+### TaskStorage capability audit
+
+Keep the TaskStorage interface as the runner boundary while moving persistence underneath it.
+The following inventory describes the [current contract](../../packages/core/src/runtime/server/tasks/types.ts)
+and distinguishes tested behavior from implementation candidates.
+
+| TaskStorage methods or worker responsibility                              | Existing Entity and storage primitives                                                                                                                                                                                             | Work remaining                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`, `loadSource`, `get`, `getSnapshot`                              | Create and read by a unique identity. Reuse the existing snapshot projection. The runner probe exercises creation and private source loading.                                                                                      | Preserve the `(taskId, runId)` identity and missing/duplicate failures. Exercise public snapshot projection without leaking the private checkpoint.                                                                                                                                                        |
+| `listRecent`, `listRecentForActor`, `listBySubject`                       | Filter, order and bound regular queries.                                                                                                                                                                                           | Give actor and subject filter keys typed fields and indexes. Preserve actor matching, optional status filters and the existing list projection.                                                                                                                                                            |
+| `update`, `attachRuntimeRef`, `updateIfStatus`                            | Apply the existing patch rules. Use a guarded single-row update with status and revision or with the worker's fence. The runner probe covers fenced checkpoint and completion writes.                                              | Protect read–merge–write against lost updates even within one lease. A revision guards the snapshot; an epoch guards ownership. Match expected runtime identity and preserve live/available lease semantics where consumers require them.                                                                  |
+| `beginExecution`                                                          | Read the execution ordinal and conditionally write the next value, using CAS and retry.                                                                                                                                            | Preserve a monotonic attempt ordinal under contention and the worker fence where present. The attempt ordinal counts attempts; it need not equal the lease epoch.                                                                                                                                          |
+| `claimInteraction`, `claimEvent`, `claimTimer`, `cancelEvent`             | Guard by run identity, waiting status and the exact pending wait identity. In the same update replace or clear the checkpoint and change status. Use typed wait kind and ID fields, or read the checkpoint and guard its revision. | Exercise concurrent responses and cancellation, stale IDs and the provider's lease policy. Consuming a retained Event and advancing the run can cross a second storage boundary. That transaction is part of the UnitOfWork investigation.                                                                 |
+| `listRunnableSubmissions`, `listRunnableTimers`, `listRunnableEventWaits` | Query typed scheduling fields such as runtime, task ID, status, wait kind, deadline and lease expiry. Order and bound candidate reads.                                                                                             | Preserve each provider's eligibility rules and query indexes. Treat selection as discovery and recheck eligibility in the claim. Tests must cover paging past candidates lost to another worker and recovery of provider submissions.                                                                      |
+| `admit`                                                                   | The database can enforce unique admission identities and the graph supports transactions. A separate admission Entity could point to the selected run and change with run creation in a single transaction.                        | This design is unproven. Define conflict retry and prove admission policy across competing transactions, terminal states and ambiguous effects. Existing SQLite uses an admission table and PostgreSQL uses partial uniqueness. The current generic create API has no portable conflict-selection command. |
+| `readTimerClock`                                                          | A host callback supplies a clock for the selected deployment. The probe uses injected time.                                                                                                                                        | PostgreSQL evaluates expiry and due times against database time. A time sample from the host is insufficient for parity when hosts disagree or claims queue. Preserve the provider clock path until an alternative is demonstrated.                                                                        |
+| `observeSnapshots`                                                        | Read current snapshots repeatedly and deduplicate as the SQLite store does.                                                                                                                                                        | PostgreSQL keeps retained, ordered transitions in a journal. Polling the latest Entity can skip intermediate states. Equivalent observation needs a journal captured with writes, a resume cursor and an initial snapshot boundary.                                                                        |
+| Worker claim, renewal and release                                         | Guard a known run by status, deadline and epoch; renew and release with the same fence. This is partly outside TaskStorage today.                                                                                                  | The probe covers claim and fenced writes. Production PostgreSQL also uses database time, `SKIP LOCKED`, heartbeats and release. Compare indexed candidate discovery plus compare-and-set against that behavior under contention before replacing the worker.                                               |
+
+**First migration cut.** Build an opt-in Entity-backed implementation of the existing
+TaskStorage contract for a scoped SQLite host with explicit checkpoints. Start with
+new runs and a known run reference. Implement create and load, snapshot and list
+projection, revision-guarded patching, and epoch-guarded claim, checkpoint and terminal
+writes. Exercise the normal application invocation, reopen the host against the same
+file, and have a second executor recover while the stale executor attempts completion.
+Use the existing runner and storage conformance cases applicable to the supported
+profile. Keep unsupported capability paths explicit and keep existing persisted runs
+on their current binding. Validate operation-level behavior on PostgreSQL with the
+shared fixture before considering a production provider switch.
+
+This is a storage substitution for a bounded profile. Defer automated queue discovery,
+admission, external-provider handoffs, cross-store waits and ordered observation to
+separate parity cases. Add a generic storage API only when a parity case exposes a
+missing guarantee that cannot be expressed with existing primitives or a provider
+binding.
+
+### Opt-in SQL bindings
+
+`createSqliteEntityTasks({ database })` returns the default Graph storage, a server-only
+execution Entity, the existing `TaskConfig` and a known-reference checkpoint driver.
+Mount its storage and execution Entity with the application's other Entities:
+
+```ts
+const durable = createSqliteEntityTasks({ database });
+const app = ontahi({
+  storage: durable.storage,
+  entities: [durable.entity, Job],
+  tasks: durable.tasks,
+});
+```
+
+The [shared adapter](../../packages/sql/src/tasks/entity-storage.ts) uses the existing
+Graph runtime for indexed queries, transaction-scoped reads and conditional writes.
+Every change advances a revision. A patch compares the revision it read and reloads
+and retries on a write conflict. A checkpoint or completion patch also checks the
+worker's owner, epoch and lease deadline. The epoch changes when another worker
+claims the execution. Comparing the revision in the write makes the read/merge/write
+safe with PostgreSQL's read-committed transactions, where a prior read alone cannot
+exclude a concurrent writer. SQLite also retains its serialized writer transaction.
+
+`createPostgresEntityTasks({ pool })` returns the same composition shape after
+initializing the schema. The bindings own table and index creation and map SQL data
+types. SQLite stores the execution source as JSON text. PostgreSQL uses JSONB and
+maps unique-key conflicts to the existing duplicate run failure. SQLite adds the
+revision column when reopening a database created by the earlier opt-in binding.
+
+Both profiles use an injected host clock and a fixed lease for a known run reference.
+This is not PostgreSQL worker parity: production PostgreSQL uses a database clock,
+lease renewal and queue discovery. The shared test controls time to prove stale-writer
+fencing after takeover, not lease expiry at the exact instant a database applies a
+write or correctness under clock skew.
+
+The [shared recovery test](../../packages/sql/src/tasks/entity-storage-restart.test-support.ts)
+opens a second application only after the first host commits its checkpoint.
+Both bindings run the TaskStorage persistence contract and the same recovery scenario.
+The PostgreSQL suite additionally checks concurrent creation and merged progress
+updates through independent pools. Existing TaskStorage bindings and their rows keep
+their current path. Automatic discovery, renewal, retained Event and timer execution,
+ordered observation and legacy row migration remain follow-up cases.
+
+### Naming at the boundary
+
+Use **Durable Operation Execution** for the user-visible execution of an Operation, with
+`DurableOperationExecutionRef` as a candidate name for its public handle. Keep
+`TaskRunRef` as the existing contract until a compatibility migration is designed.
+The public handle carries identity and supports observation. Persistence fields such
+as the owner, deadline and epoch remain private.
+
+The runtime already has directly defined Tasks through `defineTask`. Keep that vocabulary
+for the lower-level execution abstraction while evaluating which consumers still require
+it. The probe tests an execution record for a Durable Operation and leaves the general
+Task taxonomy open.

@@ -1,0 +1,330 @@
+import {
+  field,
+  mutateEntity,
+  query,
+  selection,
+  type DataGraphDefaultStorage,
+  type DataGraphExecutionRuntime,
+  type DataGraphTransactionCapability,
+  type EntityMutationCommandExecutionRuntime,
+  type InferEntityRecord,
+} from '@ontahi/core';
+import {
+  createInProcessTaskRuntime,
+  entity,
+  type AnyOntahiEntityDeclaration,
+  type TaskConfig,
+  type TaskDefinition,
+  type TaskFailure,
+  type TaskRunIdentity,
+  type TaskRunSource,
+  type TaskStorage,
+} from '@ontahi/core/runtime/server';
+import {
+  applyTaskRunSourcePatch,
+  createTaskStorageAdapter,
+  duplicateTaskRunFailure,
+  missingTaskRunFailure,
+  normalizeTaskTrigger,
+  type TaskRuntimeHostOptions,
+} from '@ontahi/core/runtime/server/tasks';
+import { Effect, Schedule } from 'effect';
+
+const Execution = entity({
+  name: 'OntahiTaskExecution',
+  exposure: 'server-only',
+  fields: {
+    id: field.id(),
+    createdAt: field.datetime(),
+    actorKind: field.nullable(field.string()),
+    actorId: field.nullable(field.string()),
+    subjectType: field.nullable(field.string()),
+    subjectId: field.nullable(field.string()),
+    status: field.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
+    owner: field.nullable(field.string()),
+    epoch: field.number(),
+    revision: field.number(),
+    leaseUntil: field.number(),
+    source: field.json<TaskRunSource>(),
+  },
+});
+
+type ExecutionRecord = InferEntityRecord<typeof Execution.fields>;
+const mutations = mutateEntity(Execution);
+const leaseLost: TaskFailure = {
+  reason: 'task_worker_lease_lost',
+  message: 'The worker no longer owns this run.',
+};
+
+const metadata = (source: TaskRunSource) => ({
+  status: source.status,
+  actorKind: source.trigger.actor?.kind ?? null,
+  actorId: source.trigger.actor?.id ?? null,
+  subjectType: source.subject?.type ?? null,
+  subjectId: source.subject?.id ?? null,
+});
+
+const byIdentity = (ref: TaskRunIdentity) =>
+  selection(Execution, row => row.id.eq(JSON.stringify([ref.taskId, ref.runId])));
+
+const asTaskFailure = (cause: Error | TaskFailure): TaskFailure =>
+  cause instanceof Error ? { reason: 'task_run_store_failed', message: cause.message } : cause;
+
+const writeConflict: TaskFailure = {
+  reason: 'task_run_write_conflict',
+  message: 'Another host changed the Task run during the update.',
+};
+
+const runPersistence = async <A>(work: Effect.Effect<A, Error | TaskFailure>) => {
+  const result = await Effect.runPromise(Effect.either(work));
+  if (result._tag === 'Left') throw asTaskFailure(result.left);
+  return result.right;
+};
+
+type GraphRuntime = DataGraphExecutionRuntime<Error> & EntityMutationCommandExecutionRuntime<Error>;
+type GraphStorage = DataGraphDefaultStorage<
+  GraphRuntime & DataGraphTransactionCapability<GraphRuntime, Error>
+>;
+
+export type EntityTaskBinding<TStorage extends GraphStorage> = {
+  storage: TStorage;
+  entity: AnyOntahiEntityDeclaration & { name: 'OntahiTaskExecution' };
+  tasks: TaskConfig & { storage: TaskStorage };
+  runCheckpoint: (ref: TaskRunIdentity) => Effect.Effect<boolean, TaskFailure>;
+};
+
+/** SQL adapter for explicit checkpoints, driven by known run identity. */
+export const createEntityTasks = <TStorage extends GraphStorage>({
+  storage,
+  leaseMs = 3_000,
+  now = Date.now,
+  isDuplicateRun = () => false,
+}: {
+  storage: TStorage;
+  leaseMs?: number;
+  now?: () => number;
+  isDuplicateRun?: (error: Error) => boolean;
+}): EntityTaskBinding<TStorage> => {
+  if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
+    throw new RangeError('Task lease duration must be a positive integer.');
+  const owner = globalThis.crypto.randomUUID();
+  const definitions = new Map<string, TaskDefinition<any, any>>();
+  let createExecutionContext: TaskRuntimeHostOptions['createExecutionContext'];
+
+  const read = (graph: GraphRuntime, ref: TaskRunIdentity) =>
+    graph.get(query(Execution).where(byIdentity(ref)), undefined);
+
+  const makeTaskStorage = (lease?: { id: string; epoch: number }) => {
+    const list = (target: ReturnType<typeof byIdentity> | undefined, limit: number) =>
+      runPersistence(
+        storage.createRuntime().run(
+          (target ? query(Execution).where(target) : query(Execution))
+            .orderBy(row => row.createdAt.desc())
+            .orderBy(row => row.id.asc())
+            .limit(limit),
+          undefined,
+        ),
+      ).then(records => records.map(row => row.source));
+
+    const patch = (
+      ref: TaskRunIdentity,
+      changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined,
+    ) =>
+      runPersistence(
+        storage
+          .createRuntime()
+          .transaction(graph =>
+            Effect.gen(function* () {
+              const record = yield* read(graph, ref);
+              if (!record) return yield* Effect.fail(missingTaskRunFailure(ref));
+              const currentTime = now();
+              if (
+                lease &&
+                (record.id !== lease.id ||
+                  record.owner !== owner ||
+                  record.epoch !== lease.epoch ||
+                  record.leaseUntil <= currentTime)
+              )
+                return yield* Effect.fail(leaseLost);
+              // A control-plane write must not replace an active worker's checkpoint.
+              if (!lease && record.leaseUntil > currentTime) return undefined;
+              const proposed = changes(record);
+              if (!proposed) return undefined;
+              const source = applyTaskRunSourcePatch(
+                record.source,
+                proposed,
+                new Date(currentTime).toISOString(),
+              );
+              // A second writer can change the row after the read in a READ COMMITTED transaction.
+              const parked = source.status !== 'running';
+              const delta = yield* graph.runEntityMutationCommand(
+                mutations.updateSelection(
+                  byIdentity(ref)
+                    .and(row => row.revision.eq(record.revision))
+                    .toAst(),
+                  {
+                    ...metadata(source),
+                    source,
+                    revision: record.revision + 1,
+                    ...(parked ? { owner: null, leaseUntil: 0 } : {}),
+                  },
+                ),
+              );
+              if (!delta.updated.length) return yield* Effect.fail(writeConflict);
+              return source;
+            }),
+          )
+          .pipe(
+            Effect.retry({
+              schedule: Schedule.recurs(8),
+              while: error => error === writeConflict,
+            }),
+          ),
+      );
+
+    return createTaskStorageAdapter({
+      create: input =>
+        runPersistence(
+          storage
+            .createRuntime()
+            .transaction(graph =>
+              Effect.gen(function* () {
+                if (yield* read(graph, input))
+                  return yield* Effect.fail(duplicateTaskRunFailure(input));
+                const createdAt = new Date(now()).toISOString();
+                const source: TaskRunSource = {
+                  ...input,
+                  input: input.input,
+                  status: 'queued',
+                  trigger: normalizeTaskTrigger(input.trigger),
+                  createdAt,
+                  updatedAt: createdAt,
+                };
+                yield* graph.runEntityMutationCommand(
+                  mutations.create({
+                    id: JSON.stringify([input.taskId, input.runId]),
+                    ...metadata(source),
+                    createdAt,
+                    owner: null,
+                    epoch: 0,
+                    revision: 0,
+                    leaseUntil: 0,
+                    source,
+                  }),
+                );
+                return source;
+              }),
+            )
+            .pipe(
+              Effect.mapError(error =>
+                error instanceof Error && isDuplicateRun(error)
+                  ? duplicateTaskRunFailure(input)
+                  : error,
+              ),
+            ),
+        ),
+      load: async ref => {
+        const record = await runPersistence(read(storage.createRuntime(), ref));
+        if (!record) throw missingTaskRunFailure(ref);
+        return record.source;
+      },
+      update: async (ref, changes) => {
+        const source = await patch(ref, () => changes);
+        if (!source) throw leaseLost;
+        return source;
+      },
+      claim: (ref, kind, waitId, checkpoint) =>
+        patch(ref, ({ source }) =>
+          source.status === 'waiting' && source.checkpoint?.[kind]?.id === waitId
+            ? { status: 'running', checkpoint }
+            : undefined,
+        ),
+      cancelEvent: (ref, waitId, status, error) =>
+        patch(ref, ({ source }) =>
+          source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
+            ? { status, error, checkpoint: undefined, completedAt: new Date(now()).toISOString() }
+            : undefined,
+        ),
+      listRecent: limit => list(undefined, limit),
+      listRecentForActor: (actor, limit) => {
+        const { id } = actor;
+        const target = selection(Execution, row => row.actorKind.eq(actor.kind));
+        return list(id === undefined ? target : target.and(row => row.actorId.eq(id)), limit);
+      },
+      listBySubject: ({ subject, statuses, limit }) => {
+        const target = selection(Execution, row => row.subjectType.eq(subject.type)).and(row =>
+          row.subjectId.eq(subject.id),
+        );
+        return list(statuses?.length ? target.and(row => row.status.in(statuses)) : target, limit);
+      },
+    });
+  };
+
+  const control = makeTaskStorage();
+  const tasks = {
+    storage: control,
+    executor: {
+      createRuntime: (_, options) => {
+        createExecutionContext = options?.createExecutionContext;
+        const runtime = createInProcessTaskRuntime({
+          storage: control,
+          deferExplicitExecution: true,
+          createExecutionContext,
+        });
+        return {
+          ...runtime,
+          register: task => {
+            definitions.set(task.id, task);
+            runtime.register?.(task);
+          },
+        };
+      },
+    },
+  } satisfies TaskConfig;
+
+  const runCheckpoint = (ref: TaskRunIdentity) =>
+    Effect.gen(function* () {
+      const task = definitions.get(ref.taskId);
+      if (!task?.execution) return false;
+      const lease = yield* storage
+        .createRuntime()
+        .transaction(graph =>
+          Effect.gen(function* () {
+            const record = yield* read(graph, ref);
+            if (
+              !record ||
+              !record.source.checkpoint ||
+              record.source.checkpoint.interaction ||
+              record.source.checkpoint.eventWait ||
+              record.source.checkpoint.timer
+            )
+              return undefined;
+            const currentTime = now();
+            if (record.leaseUntil > currentTime || !['queued', 'running'].includes(record.status))
+              return undefined;
+            const epoch = record.epoch + 1;
+            const delta = yield* graph.runEntityMutationCommand(
+              mutations.updateSelection(
+                byIdentity(ref)
+                  .and(row => row.revision.eq(record.revision))
+                  .and(row => row.leaseUntil.lte(currentTime))
+                  .toAst(),
+                { owner, epoch, revision: record.revision + 1, leaseUntil: currentTime + leaseMs },
+              ),
+            );
+            return delta.updated.length ? { id: record.id, epoch } : undefined;
+          }),
+        )
+        .pipe(Effect.mapError(asTaskFailure));
+      if (!lease) return false;
+      const worker = createInProcessTaskRuntime({
+        storage: makeTaskStorage(lease),
+        deferExplicitExecution: true,
+        createExecutionContext,
+      });
+      worker.register?.(task);
+      return yield* worker.runCheckpoint(ref);
+    });
+
+  return { storage, entity: Execution, tasks, runCheckpoint };
+};
