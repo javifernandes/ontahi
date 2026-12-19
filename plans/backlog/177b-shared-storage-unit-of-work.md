@@ -481,11 +481,28 @@ uses the same baseline, ordered pages, and gap rule behind its Effect stream.
 | Open observations and read after a cursor | Read the committed snapshot and sequence, then read ascending journal pages.                                                      | Same read shapes over HTTP. Core can share cursor progression, reconnect behavior and the gap failure independently of transport.                                                                              |
 | Accept an Event in a business transaction | The Operation runs its writes and Event acceptance inside a transaction supplied by the graph runtime.                            | A host-owned business RPC includes the Event write and fan-out in its database transaction. A portable helper can define Event acceptance semantics, while the RPC owns the business write and its privileges. |
 
-The next interface to evaluate is a worker persistence port with guarded commands and ordered
-observation reads. The runtime can continue to own execution policy and checkpoint projection.
-The direct and RPC implementations should run the same conformance cases for those primitives
-before the port becomes public. General interactive transactions stay a distinct capability
-for adapters that can provide a pinned database connection or equivalent execution boundary.
+#### Shared checkpoint persistence contract
+
+The experimental `CheckpointPersistence` contract names three worker-scoped commands.
+`claim(ref)` obtains a fence and, for a matching retained Event, moves the checkpoint and
+acknowledges the delivery in the same transaction. `renew(ref, lease)` extends only a live,
+matching fence. `write(ref, lease, changes)` updates the checkpoint or outcome under that
+fence. The acquired lease belongs to the adapter instance. A worker cannot use a previous
+epoch to write after another worker recovers the run. A write omits `checkpoint` to preserve
+it and sends `checkpoint: null` to clear it, including across JSON.
+
+The direct worker uses these methods on `createEntityTasks`, so the PostgreSQL integration
+runs the production transaction and mutation path. The PostgREST fixture implements the
+same type with HTTP calls. Its claim RPC wraps acquisition, delivery claim and settlement
+in a single database transaction. If settlement fails, it rolls back both claims as well as
+the checkpoint. The [shared scenario](../../packages/sql/src/tasks/checkpoint-persistence.test-support.ts)
+drives both implementations through renewal, takeover, stale writes, and Event settlement
+with fault injection. The HTTP fixture implements the checkpoint and completion writes
+exercised by the shared case.
+
+Keep observer cursor reads and application-owned atomic Event publication as separate
+capabilities. General interactive Graph transactions remain available to adapters that
+can provide a pinned connection or equivalent execution boundary.
 
 The RPCs and tables belong to the fixture. A supported binding still needs real subscription
 registration and backfill, retention management, runnable discovery, worker authorization,

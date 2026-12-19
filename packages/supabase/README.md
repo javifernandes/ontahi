@@ -92,8 +92,12 @@ failure, a single winner under concurrent retries, and RLS. It checks the stored
 payload against Core's existing Event resume contract. It also verifies rollback of an
 application write, occurrence and delivery in a single publication RPC. An independent
 observer reads committed transitions in cursor order and detects a gap in retained history.
-The RPCs belong to the test fixture. The released PostgREST adapter still uses its existing
-Task Storage RPC and a separately configured Event runtime.
+The RPC fixture also exercises the experimental `CheckpointPersistence` contract exported by
+`@ontahi/sql/tasks`. The PostgreSQL binding exposes it as `binding.checkpointPersistence`;
+the PostgREST fixture implements the same methods over HTTP. Both run the shared conformance
+scenario for lease renewal, fenced takeover, checkpoint recovery, and atomic Event settlement.
+The released PostgREST adapter still uses its existing Task Storage RPC and a separately
+configured Event runtime.
 
 ## Task run storage
 

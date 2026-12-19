@@ -7,7 +7,7 @@ create table rpc_task_fixture.executions (
   status text not null,
   revision integer not null,
   observation_sequence integer not null default 0,
-  checkpoint jsonb not null,
+  checkpoint jsonb,
   result jsonb,
   owner text,
   epoch integer not null default 0,
@@ -209,7 +209,7 @@ begin
      set owner = worker_id,
          epoch = case when expected_epoch is null then task.epoch + 1 else task.epoch end,
          lease_until = clock_timestamp() + interval '1 minute'
-   where task.id = execution_id and task.status in ('waiting', 'running')
+   where task.id = execution_id and task.status in ('queued', 'waiting', 'running')
      and (
        (expected_epoch is null and (task.lease_until is null or task.lease_until <= clock_timestamp()))
        or (task.owner = worker_id and task.epoch = expected_epoch and task.lease_until > clock_timestamp())
@@ -345,7 +345,81 @@ begin
 end;
 $$;
 
+-- The shared claim is one atomic action even when a waiting run consumes a delivery.
+create function public.ontahi_test_claim_checkpoint(execution_id text, worker_id text)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  lease jsonb;
+  execution rpc_task_fixture.executions%rowtype;
+  delivery jsonb;
+  settled jsonb;
+  epoch integer;
+  wait_id text;
+begin
+  lease := public.ontahi_test_lease_task(execution_id, worker_id, null);
+  if lease is null then return null; end if;
+  epoch := (lease ->> 'epoch')::integer;
+  select task.* into execution from rpc_task_fixture.executions as task where task.id = execution_id;
+  wait_id := execution.checkpoint #>> '{eventWait,id}';
+  if wait_id is not null then
+    delivery := public.ontahi_test_claim_task_event(execution_id, wait_id, worker_id, epoch);
+    if delivery is null then
+      update rpc_task_fixture.executions as task set owner = null, lease_until = null
+       where task.id = execution_id;
+      return null;
+    end if;
+    settled := public.ontahi_test_consume_task_event(
+      execution_id, wait_id, execution.revision,
+      delivery ->> 'deliveryId', delivery ->> 'claimId', worker_id, epoch
+    );
+    if settled is null then raise exception 'Event settlement lost its claim'; end if;
+  end if;
+  return jsonb_build_object('lease', jsonb_build_object('id', execution_id, 'epoch', epoch));
+end;
+$$;
+
+create function public.ontahi_test_write_checkpoint(
+  execution_id text, worker_id text, expected_epoch integer, changes jsonb
+)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  execution rpc_task_fixture.executions%rowtype;
+  next_status text := changes ->> 'status';
+begin
+  if changes - array['status', 'checkpoint', 'result'] <> '{}'::jsonb then
+    raise exception 'Unsupported checkpoint write in the PostgREST conformance fixture';
+  end if;
+  update rpc_task_fixture.executions as task
+     set status = coalesce(next_status, task.status),
+         revision = task.revision + 1,
+         checkpoint = case when changes ? 'checkpoint'
+                    then nullif(changes -> 'checkpoint', 'null'::jsonb)
+                    else task.checkpoint end,
+         result = coalesce(changes -> 'result', task.result),
+         owner = case when next_status = 'completed' then null else task.owner end,
+         lease_until = case when next_status = 'completed' then null else task.lease_until end
+   where task.id = execution_id and task.owner = worker_id and task.epoch = expected_epoch
+     and task.lease_until > clock_timestamp()
+   returning * into execution;
+  if not found then return null; end if;
+  return jsonb_build_object('status', execution.status, 'checkpoint', execution.checkpoint,
+                            'result', execution.result, 'updatedAt', clock_timestamp());
+end;
+$$;
+
 revoke all on function
+  public.ontahi_test_claim_checkpoint(text, text),
+  public.ontahi_test_write_checkpoint(text, text, integer, jsonb),
   public.ontahi_test_publish_order_event(text, jsonb),
   public.ontahi_test_observe_task(text, integer),
   public.ontahi_test_finish_task(text, text, integer, integer, jsonb),
@@ -354,6 +428,8 @@ revoke all on function
   public.ontahi_test_consume_task_event(text, text, integer, text, text, text, integer)
   from public;
 grant execute on function
+  public.ontahi_test_claim_checkpoint(text, text),
+  public.ontahi_test_write_checkpoint(text, text, integer, jsonb),
   public.ontahi_test_publish_order_event(text, jsonb),
   public.ontahi_test_observe_task(text, integer),
   public.ontahi_test_finish_task(text, text, integer, integer, jsonb),

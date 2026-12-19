@@ -17,6 +17,7 @@ import {
 } from 'testcontainers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { verifyPostgrestCheckpointPersistence } from './checkpoint-persistence.test-support.js';
 import { entityEventRpcFixtureSql } from './entity-event-rpc.test-support.js';
 import { supabaseTaskClaimRpcSql } from './task-claim-rpc-sql.js';
 import {
@@ -481,6 +482,14 @@ describe('Supabase Task Storage through PostgREST', () => {
     const lostCursor = await observe(0);
     expect(lostCursor.error).toMatchObject({
       message: 'Task observation cursor fell behind the retained history',
+    });
+  });
+
+  it('passes the shared checkpoint persistence conformance through PostgREST', async () => {
+    await verifyPostgrestCheckpointPersistence({
+      administrator,
+      first: new PostgrestClient(baseUrl),
+      second: new PostgrestClient(baseUrl),
     });
   });
 
