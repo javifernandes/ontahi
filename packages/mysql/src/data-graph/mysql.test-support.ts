@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createPool } from 'mysql2/promise';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
 
-export const startMysqlTestDatabase = async () => {
+export const startMysqlTestDatabase = async ({ isolated = false } = {}) => {
   let container: StartedTestContainer | undefined;
   let uri = process.env.ONTAHI_MYSQL_TEST_URL;
   if (!uri) {
@@ -24,6 +24,30 @@ export const startMysqlTestDatabase = async () => {
       .withStartupTimeout(120_000)
       .start();
     uri = `mysql://root:${password}@${container.getHost()}:${container.getMappedPort(3306)}/ontahi`;
+  }
+  if (isolated && !container) {
+    const database = `ontahi_test_${randomUUID().replaceAll('-', '')}`;
+    const admin = createPool(uri);
+    try {
+      await admin.query('CREATE DATABASE ??', [database]);
+    } catch (cause) {
+      await admin.end();
+      throw cause;
+    }
+    const url = new URL(uri);
+    url.pathname = `/${database}`;
+    const pool = createPool(url.toString());
+    return {
+      pool,
+      close: async () => {
+        try {
+          await pool.end();
+          await admin.query('DROP DATABASE ??', [database]);
+        } finally {
+          await admin.end();
+        }
+      },
+    };
   }
   const pool = createPool(uri);
   return {

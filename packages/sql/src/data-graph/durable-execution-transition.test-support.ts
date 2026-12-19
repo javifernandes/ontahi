@@ -78,7 +78,10 @@ export async function verifyDurableExecutionTransition(a: Execute, b: Execute) {
     if (outcome.status === 'rejected') throw outcome.reason;
     return outcome.value.updated.length;
   });
-  assert.deepEqual([first, second].sort(), [0, 1]);
+  assert.deepEqual(
+    [first, second].sort((left, right) => left - right),
+    [0, 1],
+  );
   const owner = first ? 'executor-a' : 'executor-b';
   const original = first ? a : b;
   const recovery = first ? b : a;

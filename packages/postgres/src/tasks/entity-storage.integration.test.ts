@@ -25,8 +25,12 @@ import { createPostgresEntityTasks } from './index.js';
 it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery', async () => {
   const container = await new PostgreSqlContainer('postgres:17-alpine').start();
   const pools: Pool[] = [];
+  const disconnected: Promise<void>[] = [];
   const openPool = () => {
     const pool = new Pool({ connectionString: container.getConnectionUri(), max: 2 });
+    pool.on('connect', client =>
+      disconnected.push(new Promise(resolve => client.once('end', resolve))),
+    );
     pools.push(pool);
     return pool;
   };
@@ -130,6 +134,7 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
   } finally {
     try {
       await Promise.all(pools.map(pool => pool.end()));
+      await Promise.all(disconnected);
     } finally {
       await container.stop();
     }

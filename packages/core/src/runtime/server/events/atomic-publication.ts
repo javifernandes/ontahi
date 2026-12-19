@@ -34,7 +34,7 @@ export const publishEventAtomically = (emission: EventEmission) =>
           'event_publication_failed',
           cause instanceof Error ? cause.message : 'Atomic Event publication failed.',
         ),
-    });
+    }).pipe(Effect.uninterruptible);
     const notify = acceptance.notifyCommitted;
     if (notify) deferDataGraphPostCommitWork(() => notify(occurrence));
     return occurrence;

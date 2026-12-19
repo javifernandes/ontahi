@@ -111,36 +111,44 @@ const createRuntime = (
 export const createMysqlTransactionRuntime = (
   client: PoolConnection,
   mappings: readonly MysqlEntityMapping[],
+  acceptance?: TransactionalEventAcceptance,
+  isActive: () => boolean = () => true,
 ): MysqlDataGraphRuntime => {
   const registry = createSqlMappingRegistry(mappings);
   const semaphore = Effect.unsafeMakeSemaphore(1);
-  const runMutation = <TResult>(work: () => Promise<TResult>) =>
+  const withSavepoint = async <TResult>(work: () => Promise<TResult>) => {
+    if (!isActive()) throw new MysqlDataGraphError('MySQL Data Graph transaction has ended.');
+    await client.query('SAVEPOINT ontahi_command');
+    try {
+      const result = await work();
+      await client.query('RELEASE SAVEPOINT ontahi_command');
+      return result;
+    } catch (cause) {
+      try {
+        await client.query('ROLLBACK TO SAVEPOINT ontahi_command');
+        await client.query('RELEASE SAVEPOINT ontahi_command');
+      } catch (error_) {
+        client.destroy();
+        throw new MysqlDataGraphError(
+          'MySQL command rollback failed; connection destroyed.',
+          'execution_failed',
+          { cause, rollbackCause: error_ },
+        );
+      }
+      throw cause;
+    }
+  };
+  const serialize = <TResult, TError>(
+    work: () => Promise<TResult>,
+    mapError: (cause: unknown) => TError,
+  ) =>
     Effect.tryPromise({
-      try: async () => {
-        await client.query('SAVEPOINT ontahi_command');
-        try {
-          const result = await work();
-          await client.query('RELEASE SAVEPOINT ontahi_command');
-          return result;
-        } catch (cause) {
-          try {
-            await client.query('ROLLBACK TO SAVEPOINT ontahi_command');
-            await client.query('RELEASE SAVEPOINT ontahi_command');
-          } catch (error_) {
-            client.destroy();
-            throw new MysqlDataGraphError(
-              'MySQL command rollback failed; connection destroyed.',
-              'execution_failed',
-              { cause, rollbackCause: error_ },
-            );
-          }
-          throw cause;
-        }
-      },
-      catch: mysqlError,
+      try: () => withSavepoint(work),
+      catch: mapError,
     }).pipe(Effect.uninterruptible, semaphore.withPermits(1));
+  const runMutation = <TResult>(work: () => Promise<TResult>) => serialize(work, mysqlError);
   const context = createMysqlRelationshipContext(client, mappings);
-  return createRuntime(
+  const scoped = createRuntime(
     client,
     mappings,
     {
@@ -163,6 +171,24 @@ export const createMysqlTransactionRuntime = (
     },
     semaphore,
   );
+  if (!acceptance) return scoped;
+  return Object.assign(scoped, {
+    [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
+      ...acceptance,
+      accept: async (emission: Parameters<TransactionalEventAcceptance['accept']>[0]) => {
+        const result = await Effect.runPromise(
+          Effect.either(
+            serialize(
+              () => acceptance.accept(emission),
+              cause => cause,
+            ),
+          ),
+        );
+        if (result._tag === 'Left') throw result.left;
+        return result.right;
+      },
+    },
+  });
 };
 
 export const createMysqlDataGraphRuntime = (
@@ -171,20 +197,13 @@ export const createMysqlDataGraphRuntime = (
   createSqlMappingRegistry(options.mappings);
   const transaction = createMysqlTransactionCapability(
     options.pool,
-    (client, isActive) => {
-      const scoped = createMysqlTransactionRuntime(client, options.mappings);
-      const acceptance = options.atomicEvents?.onConnection(client);
-      if (!acceptance) return scoped;
-      return Object.assign(scoped, {
-        [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
-          ...acceptance,
-          accept: async (emission: Parameters<TransactionalEventAcceptance['accept']>[0]) => {
-            if (!isActive()) throw new Error('MySQL Data Graph transaction has ended.');
-            return acceptance.accept(emission);
-          },
-        },
-      });
-    },
+    (client, isActive) =>
+      createMysqlTransactionRuntime(
+        client,
+        options.mappings,
+        options.atomicEvents?.onConnection(client),
+        isActive,
+      ),
     options.atomicEvents?.lock,
   );
   return Object.assign(

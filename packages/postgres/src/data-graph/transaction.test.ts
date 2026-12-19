@@ -1,4 +1,4 @@
-import { Cause, Effect, Either, Exit, Option } from 'effect';
+import { Cause, Deferred, Effect, Either, Exit, Fiber, Option } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createPostgresTransactionCapability } from './transaction.js';
@@ -55,6 +55,25 @@ describe('PostgreSQL Data Graph transactions', () => {
     if (Either.isLeft(result)) expect(result.left).toBe(rejection);
     expect(statements).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'ROLLBACK']);
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('rolls back before releasing the connection when interrupted', async () => {
+    const { capability, release, statements } = createHarness();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const running = yield* Effect.fork(
+          capability.transaction(() =>
+            Deferred.succeed(entered, undefined).pipe(Effect.zipRight(Effect.never)),
+          ),
+        );
+        yield* Deferred.await(entered);
+        const exit = yield* Fiber.interrupt(running);
+        expect(Exit.isInterrupted(exit)).toBe(true);
+        expect(statements).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'ROLLBACK']);
+        expect(release).toHaveBeenCalledOnce();
+      }),
+    );
   });
 
   it('rolls back defects and releases the checked-out connection', async () => {

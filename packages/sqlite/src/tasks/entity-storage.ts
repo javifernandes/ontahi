@@ -1,4 +1,5 @@
 import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql/tasks';
+import { Effect } from 'effect';
 
 import {
   createSqliteDataGraphStorage,
@@ -6,6 +7,7 @@ import {
   type SqliteDataGraphDatabase,
   type SqliteDataGraphStorage,
 } from '../data-graph/index.js';
+import { connectionLock } from '../data-graph/runtime.js';
 import type { SqliteEventDatabase } from '../events/database.js';
 import { createSqliteEventRuntime, createSqliteTaskWorkerEventRuntime } from '../events/runtime.js';
 
@@ -82,7 +84,11 @@ export const createSqliteEntityTasks = (
   }
   const retainedEvents = options.retainedEvents
     ? {
-        runtime: createSqliteEventRuntime({ database: options.database }),
+        runtime: createSqliteEventRuntime({
+          database: options.database,
+          serialize: work =>
+            Effect.runPromise(connectionLock(database).withPermits(1)(Effect.sync(work))),
+        }),
         scoped: createSqliteTaskWorkerEventRuntime(options.database),
       }
     : undefined;

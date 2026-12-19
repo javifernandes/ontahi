@@ -20,6 +20,7 @@ export const createAtomicOrderTable = `
 export async function verifyAtomicEventPublication(
   open: () => Binding | Promise<Binding>,
   failEventWrite: () => Promise<() => Promise<void>>,
+  verifyCaughtFailure = false,
 ) {
   const OrderPlaced = defineEvent({
     id: 'AtomicEntityOrderPlaced',
@@ -34,6 +35,22 @@ export async function verifyAtomicEventPublication(
     operations: ({ self, app, operation }) => {
       const orders = app.graph.defineEntity(self);
       return {
+        placeWithFallback: operation.atomic({
+          input: graphSchema.object({ id: field.id() }),
+          output: graphSchema.object({ id: field.id() }),
+          *run({ id }) {
+            yield* orders.insert({ id }).run();
+            const publication = yield* Effect.either(
+              publishEventAtomically(OrderPlaced.emit({ orderId: id })),
+            );
+            if (
+              publication._tag !== 'Left' ||
+              publication.left.reason !== 'event_publication_failed'
+            )
+              return yield* Effect.dieMessage('Expected a handled publication failure.');
+            return { id };
+          },
+        }),
         place: operation.atomic({
           input: graphSchema.object({ id: field.id(), reject: graphSchema.boolean() }),
           output: graphSchema.object({ id: field.id() }),
@@ -115,6 +132,14 @@ export async function verifyAtomicEventPublication(
           message: expect.stringContaining('forced Event publication failure'),
         },
       });
+      if (verifyCaughtFailure) {
+        await expect(
+          app.graph.entities.AtomicEventOrder.placeWithFallback({ id: 'event-fails-handled' }),
+        ).resolves.toMatchObject({ ok: true });
+        await expect(readOrder('event-fails-handled')).resolves.toEqual({
+          id: 'event-fails-handled',
+        });
+      }
     } finally {
       await restore();
     }

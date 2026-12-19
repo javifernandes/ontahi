@@ -229,11 +229,11 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
   let createExecutionContext: TaskRuntimeHostOptions['createExecutionContext'];
   let eventHost: TaskRuntimeHostOptions['events'];
 
+  const matchesLease = (record: ExecutionRecord, lease: LeaseIdentity) =>
+    record.id === lease.id && record.owner === owner && record.epoch === lease.epoch;
+
   const ownsLease = (record: ExecutionRecord, lease: LeaseIdentity, currentTime: number) =>
-    record.id === lease.id &&
-    record.owner === owner &&
-    record.epoch === lease.epoch &&
-    record.leaseUntil > currentTime;
+    matchesLease(record, lease) && record.leaseUntil > currentTime;
 
   const retryStorageConflict = <A>(work: Effect.Effect<A, Error | TaskFailure>) =>
     Effect.retry(work, {
@@ -289,12 +289,17 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     ref: TaskRunIdentity,
     changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined,
     lease?: LeaseIdentity,
+    heldByTransaction = false,
   ) =>
     Effect.gen(function* () {
       const record = yield* read(graph, ref);
       if (!record) return yield* Effect.fail(missingTaskRunFailure(ref));
       const currentTime = now();
-      if (lease && !ownsLease(record, lease, currentTime)) return yield* Effect.fail(leaseLost);
+      if (
+        lease &&
+        !(heldByTransaction ? matchesLease(record, lease) : ownsLease(record, lease, currentTime))
+      )
+        return yield* Effect.fail(leaseLost);
       // A control-plane write must not replace an active worker's checkpoint.
       if (!lease && record.leaseUntil > currentTime) return undefined;
       const proposed = changes(record);
@@ -440,6 +445,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
           read(storage.createRuntime(), ref).pipe(retryStorageConflict),
         );
         if (!record) throw missingTaskRunFailure(ref);
+        if (lease && !ownsLease(record, lease, now())) throw leaseLost;
         return record.source;
       },
       update: async (ref, changes) => {
@@ -597,7 +603,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       if (!events || !record.source.checkpoint?.eventWait) return { lease };
 
       const patch = (changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined) =>
-        patchOn(graph, ref, changes, lease).pipe(
+        patchOn(graph, ref, changes, lease, true).pipe(
           Effect.map(result => result && projectTaskSnapshot(result)),
           Effect.mapError(asTaskFailure),
         );
@@ -637,7 +643,19 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
           ),
         catch: toTaskFailure,
       });
-      if (snapshot?.status === 'running') return { lease };
+      if (snapshot?.status === 'running') {
+        // The claim holds the row lock through settlement. Start a fresh worker lease at handoff.
+        yield* graph.runEntityMutationCommand(
+          mutations.updateSelection(
+            byIdentity(ref)
+              .and(row => row.owner.eq(owner))
+              .and(row => row.epoch.eq(epoch))
+              .toAst(),
+            { leaseUntil: now() + leaseMs },
+          ),
+        );
+        return { lease };
+      }
       if (snapshot) return { lease: undefined };
 
       // This poll found no matching Event. Keep the retained subscription but release the run.

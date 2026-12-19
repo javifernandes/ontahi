@@ -163,6 +163,7 @@ export async function verifyDocumentIndexLease(
   await a.seed();
   const input = { documentId: id };
   const original = a.reindex(input);
+  let early: Promise<unknown> | undefined;
   let recovery: Promise<unknown> | undefined;
   try {
     // Fail promptly if an Operation returns before acquiring its lease.
@@ -175,11 +176,20 @@ export async function verifyDocumentIndexLease(
       ]);
     await waitForClaim(originalStarted.promise, original);
     now = 109;
-    assert.deepEqual(await b.reindex(input), {
-      kind: 'success',
-      ok: true,
-      value: { status: 'busy' },
-    });
+    early = b.reindex(input);
+    assert.deepEqual(
+      await Promise.race([
+        early,
+        recoveryStarted.promise.then(() =>
+          assert.fail('Recovery entered before the lease expired.'),
+        ),
+      ]),
+      {
+        kind: 'success',
+        ok: true,
+        value: { status: 'busy' },
+      },
+    );
     now = 110;
     recovery = b.reindex(input);
     await waitForClaim(recoveryStarted.promise, recovery);
@@ -210,6 +220,6 @@ export async function verifyDocumentIndexLease(
   } finally {
     resumeOriginal.resolve();
     resumeRecovery.resolve();
-    await Promise.allSettled([original, recovery]);
+    await Promise.allSettled([original, early, recovery]);
   }
 }

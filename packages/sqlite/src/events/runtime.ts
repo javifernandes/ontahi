@@ -29,7 +29,7 @@ const correlationJson = (
 
 const createEventRuntime = (
   database: SqliteEventDatabase,
-  transaction: <T>(work: () => T) => T,
+  transaction: <T>(work: () => T) => T | Promise<T>,
 ): EventRuntime => {
   const insertOccurrence = database.prepare(`
     INSERT INTO ontahi_event_occurrences (id, event_id, version, correlation, occurrence)
@@ -91,7 +91,7 @@ const createEventRuntime = (
       retryAfterMs = 0,
       failureReason = null,
     } = normalizeDurableEventDeliverySettlement(outcome);
-    transaction(() => {
+    await transaction(() => {
       const now = Date.now();
       const result = settleClaim.run(
         state,
@@ -160,7 +160,7 @@ const createEventRuntime = (
         requireIdentity(eventId, 'Durable Event id');
         requireVersion(eventVersion);
         const correlation = correlationJson(subscription.correlation);
-        transaction(() => {
+        await transaction(() => {
           const existing = findSubscription.get(id) as
             | { event_id: string; version: number; correlation: string; active: number }
             | undefined;
@@ -216,7 +216,7 @@ const createEventRuntime = (
       fail: (claim, { reason }) => settle(claim, { kind: 'failed', reason }),
       cancel: async subscriptionId => {
         requireIdentity(subscriptionId, 'Durable Event subscription id');
-        deactivateSubscription.run(subscriptionId);
+        await transaction(() => deactivateSubscription.run(subscriptionId));
       },
     },
     deliveryInspection: {
@@ -225,10 +225,11 @@ const createEventRuntime = (
           query,
           provider: 'SQLite',
           timestamp: value => new Date(Number(value)).toISOString(),
-          loadRows: async ({ states, limit }) => {
-            const stateFilter = states ? JSON.stringify(states) : null;
-            return database
-              .prepare(`
+          loadRows: async ({ states, limit }) =>
+            transaction(() => {
+              const stateFilter = states ? JSON.stringify(states) : null;
+              return database
+                .prepare(`
               SELECT delivery.id AS delivery_id, subscription_id, occurred.id AS occurrence_id,
                      event_id, version AS event_version, state, attempt, created_at, available_at,
                      lease_expires_at, acknowledged_at, failed_at, failure_reason
@@ -237,8 +238,8 @@ const createEventRuntime = (
               WHERE subscription_id = ?
                 AND (? IS NULL OR state IN (SELECT value FROM json_each(?)))
               ORDER BY created_at DESC, delivery_id DESC LIMIT ?`)
-              .all(subscriptionId, stateFilter, stateFilter, limit) as Record<string, unknown>[];
-          },
+                .all(subscriptionId, stateFilter, stateFilter, limit) as Record<string, unknown>[];
+            }),
         }),
     },
   };
@@ -246,13 +247,26 @@ const createEventRuntime = (
 
 export const createSqliteEventRuntime = ({
   database,
+  serialize = work => work(),
 }: {
   readonly database: SqliteEventDatabase;
+  readonly serialize?: <T>(work: () => T) => T | Promise<T>;
 }): EventRuntime => {
   initializeEventSchema(database);
-  return createEventRuntime(database, work => transact(database, work));
+  return createEventRuntime(database, work => serialize(() => transact(database, work)));
 };
 
 /** Uses the SQLite Graph transaction already holding this connection. */
 export const createSqliteTaskWorkerEventRuntime = (database: SqliteEventDatabase): EventRuntime =>
-  createEventRuntime(database, work => work());
+  createEventRuntime(database, work => {
+    database.exec('SAVEPOINT ontahi_event');
+    try {
+      const result = work();
+      database.exec('RELEASE SAVEPOINT ontahi_event');
+      return result;
+    } catch (cause) {
+      database.exec('ROLLBACK TO SAVEPOINT ontahi_event');
+      database.exec('RELEASE SAVEPOINT ontahi_event');
+      throw cause;
+    }
+  });

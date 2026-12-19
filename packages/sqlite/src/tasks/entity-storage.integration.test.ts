@@ -146,13 +146,16 @@ it.skipIf(!native)('commits a business write and its retained Event together in 
       () => createSqliteEntityTasks({ database: open(), retainedEvents: true }),
       async () => {
         database.exec(`
-          CREATE TRIGGER fail_order_event AFTER INSERT ON ontahi_event_occurrences
-          WHEN json_extract(NEW.occurrence, '$.payload.orderId') = 'event-fails'
-            AND EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = 'event-fails')
+          CREATE TRIGGER fail_order_event BEFORE INSERT ON ontahi_event_deliveries
+          WHEN EXISTS (
+            SELECT 1 FROM ontahi_event_occurrences WHERE sequence = NEW.occurrence_sequence
+              AND json_extract(occurrence, '$.payload.orderId') IN ('event-fails', 'event-fails-handled')
+          )
           BEGIN SELECT RAISE(ABORT, 'forced Event publication failure'); END;
         `);
         return async () => database.exec('DROP TRIGGER fail_order_event');
       },
+      true,
     );
   }),
 );

@@ -278,37 +278,32 @@ const createEventRuntime = (
     }
     const correlation = JSON.stringify(subscription.correlation ?? {});
     await write(async connection => {
-      await connection.query(
-        `INSERT INTO ${tables.subscriptions}
-          (subscription_id, event_id, event_version, correlation, active)
-         VALUES (?, ?, ?, CAST(? AS JSON), true)
-         ON DUPLICATE KEY UPDATE subscription_id = subscription_id`,
-        [subscription.id, subscription.eventId, subscription.eventVersion, correlation],
-      );
       const [existing] = await connection.query<RowDataPacket[]>(
-        `SELECT subscription_id
-         FROM ${tables.subscriptions}
-         WHERE subscription_id = ?
-           AND event_id = ?
-           AND event_version = ?
-           AND JSON_CONTAINS(correlation, CAST(? AS JSON))
-           AND JSON_CONTAINS(CAST(? AS JSON), correlation)`,
+        `SELECT active, (event_id = ? AND event_version = ?
+                         AND JSON_CONTAINS(correlation, CAST(? AS JSON))
+                         AND JSON_CONTAINS(CAST(? AS JSON), correlation)) AS is_match
+           FROM ${tables.subscriptions} WHERE subscription_id = ? FOR UPDATE`,
         [
-          subscription.id,
           subscription.eventId,
           subscription.eventVersion,
           correlation,
           correlation,
+          subscription.id,
         ],
       );
-      if (existing.length !== 1) {
+      const previous = existing[0];
+      if (previous && !previous.is_match) {
         throw new TypeError(
           `Durable Event subscription ${subscription.id} is already registered differently.`,
         );
       }
+      if (previous?.active) return;
       await connection.query(
-        `UPDATE ${tables.subscriptions} SET active = true WHERE subscription_id = ?`,
-        [subscription.id],
+        `INSERT INTO ${tables.subscriptions}
+          (subscription_id, event_id, event_version, correlation, active)
+         VALUES (?, ?, ?, CAST(? AS JSON), true)
+         ON DUPLICATE KEY UPDATE active = true`,
+        [subscription.id, subscription.eventId, subscription.eventVersion, correlation],
       );
       await connection.query(
         `INSERT INTO ${tables.deliveries} (delivery_id, subscription_id, occurrence_id)

@@ -189,40 +189,30 @@ const createEventRuntime = (
     }
     await transaction(async client => {
       await lockEventWriter(client, writerLockNamespace);
-      await client.query(
-        `INSERT INTO ${tables.subscriptions}
-          (subscription_id, event_id, event_version, correlation, active)
-         VALUES ($1, $2, $3, $4::jsonb, true)
-         ON CONFLICT (subscription_id) DO NOTHING`,
-        [
-          subscription.id,
-          subscription.eventId,
-          subscription.eventVersion,
-          JSON.stringify(subscription.correlation ?? {}),
-        ],
-      );
+      const values = [
+        subscription.id,
+        subscription.eventId,
+        subscription.eventVersion,
+        JSON.stringify(subscription.correlation ?? {}),
+      ];
       const existing = await client.query(
-        `SELECT subscription_id
-         FROM ${tables.subscriptions}
-         WHERE subscription_id = $1
-           AND event_id = $2
-           AND event_version = $3
-           AND correlation = $4::jsonb`,
-        [
-          subscription.id,
-          subscription.eventId,
-          subscription.eventVersion,
-          JSON.stringify(subscription.correlation ?? {}),
-        ],
+        `SELECT active, (event_id = $2 AND event_version = $3 AND correlation = $4::jsonb) AS matches
+          FROM ${tables.subscriptions} WHERE subscription_id = $1 FOR UPDATE`,
+        values,
       );
-      if (existing.rowCount !== 1) {
+      const previous = existing.rows[0];
+      if (previous && !previous.matches) {
         throw new TypeError(
           `Durable Event subscription ${subscription.id} is already registered differently.`,
         );
       }
+      if (previous?.active) return;
       await client.query(
-        `UPDATE ${tables.subscriptions} SET active = true WHERE subscription_id = $1`,
-        [subscription.id],
+        `INSERT INTO ${tables.subscriptions}
+          (subscription_id, event_id, event_version, correlation, active)
+         VALUES ($1, $2, $3, $4::jsonb, true)
+         ON CONFLICT (subscription_id) DO UPDATE SET active = true`,
+        values,
       );
       await client.query(
         `INSERT INTO ${tables.deliveries} (delivery_id, subscription_id, occurrence_id)

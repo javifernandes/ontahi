@@ -104,6 +104,8 @@ export async function verifyMysqlEntityTaskMigration(pool: Pool) {
               );
               if (
                 ['queued', 'running', 'waiting'].includes(source.status) ||
+                ((source.status === 'failed' || source.status === 'cancelled') &&
+                  source.error?.code === 'task_effect_outcome_ambiguous') ||
                 (admission.policy === 'skip-if-completed' && source.status === 'completed')
               )
                 return { created: false, source };
@@ -120,12 +122,14 @@ export async function verifyMysqlEntityTaskMigration(pool: Pool) {
       }),
   };
 
+  const activeLegacyWorkers = new Set<string>();
   const pilot = {
     legacy,
     target,
     async runLegacy(task, ref, signal, declarations) {
       const lease = await writer(async client => {
-        if (await lockNamespace(client, ref.taskId)) return undefined;
+        if ((await lockNamespace(client, ref.taskId)) || activeLegacyWorkers.has(ref.taskId))
+          return undefined;
         const storage = onConnection(client);
         const loaded = await run(Effect.either(storage.loadSource(ref)));
         if (loaded._tag === 'Left') {
@@ -154,32 +158,37 @@ export async function verifyMysqlEntityTaskMigration(pool: Pool) {
             runtime: leasedRuntime,
           }),
         );
+        activeLegacyWorkers.add(ref.taskId);
         return leasedRuntime.executionLease.token;
       });
       if (!lease) return false;
-      const worker = createInProcessTaskRuntime({
-        storage: legacy,
-        deferExplicitExecution: true,
-        events:
-          declarations && target.eventRuntime
-            ? { runtime: target.eventRuntime, declarations }
-            : undefined,
-      });
-      worker.register?.(task);
-      const result = await Effect.runPromiseExit(worker.runCheckpoint(ref), { signal });
-      if (Exit.isFailure(result)) {
-        if (signal.aborted) return false;
-        throw Cause.squash(result.cause);
-      }
-      await writer(async client => {
-        if (await lockNamespace(client, ref.taskId)) return;
-        const storage = onConnection(client);
-        const { runtime } = await run(storage.loadSource(ref));
-        if (runtime?.executionLease?.token === lease) {
-          await run(storage.update(ref, { runtime: { ...runtime, executionLease: undefined } }));
+      try {
+        const worker = createInProcessTaskRuntime({
+          storage: legacy,
+          deferExplicitExecution: true,
+          events:
+            declarations && target.eventRuntime
+              ? { runtime: target.eventRuntime, declarations }
+              : undefined,
+        });
+        worker.register?.(task);
+        const result = await Effect.runPromiseExit(worker.runCheckpoint(ref), { signal });
+        if (Exit.isFailure(result)) {
+          if (signal.aborted) return false;
+          throw Cause.squash(result.cause);
         }
-      });
-      return result.value;
+        await writer(async client => {
+          if (await lockNamespace(client, ref.taskId)) return;
+          const storage = onConnection(client);
+          const { runtime } = await run(storage.loadSource(ref));
+          if (runtime?.executionLease?.token === lease) {
+            await run(storage.update(ref, { runtime: { ...runtime, executionLease: undefined } }));
+          }
+        });
+        return result.value;
+      } finally {
+        activeLegacyWorkers.delete(ref.taskId);
+      }
     },
     async expireStoppedLease(ref) {
       const { runtime } = await run(legacy.loadSource(ref));
@@ -213,6 +222,8 @@ export async function verifyMysqlEntityTaskMigration(pool: Pool) {
     migrate: taskId =>
       writer(async client => {
         if (await lockNamespace(client, taskId)) return;
+        if (activeLegacyWorkers.has(taskId))
+          throw new Error('A live legacy lease prevents migration.');
         const [rows] = await client.query<(RowDataPacket & { run_id: string })[]>(
           'SELECT run_id FROM pilot_legacy_task_runs WHERE task_id = ? FOR UPDATE',
           [taskId],

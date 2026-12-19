@@ -235,7 +235,11 @@ export async function verifyEntityTaskTimer(open: OpenBinding) {
         throw new Error('Both contenders exited without entering the timer continuation.');
       }),
     ]);
-    const loser = await (winner === 'second' ? thirdAttempt : secondAttempt);
+    const loser = await run(
+      Effect.promise(() => (winner === 'second' ? thirdAttempt : secondAttempt)).pipe(
+        Effect.timeout('5 seconds'),
+      ),
+    );
     expect(Exit.isSuccess(loser) && loser.value === undefined).toBe(true);
     expect(continuations).toBe(1);
     const consumed = await run(first.tasks.storage.loadSource(ref));

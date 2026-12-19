@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { query } from '@ontahi/core';
 import { ontahi } from '@ontahi/core/runtime/server';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
@@ -28,10 +30,18 @@ import {
 import { createPostgresDataGraphStorage } from './storage.js';
 
 it('fences Entity transitions, document reindexing and durable checkpoint recovery', async () => {
-  const container = await new PostgreSqlContainer('postgres:17-alpine').start();
+  const external = process.env.ONTAHI_POSTGRES_TEST_URL || undefined;
+  const container = external
+    ? undefined
+    : await new PostgreSqlContainer('postgres:17-alpine').start();
+  const connectionString = external ?? container?.getConnectionUri();
+  const schema = `ontahi_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = external ? new Pool({ connectionString, max: 1 }) : undefined;
   try {
-    const first = new Pool({ connectionString: container.getConnectionUri(), max: 1 });
-    const second = new Pool({ connectionString: container.getConnectionUri(), max: 1 });
+    await admin?.query(`CREATE SCHEMA "${schema}"`);
+    const options = external ? `-c search_path=${schema}` : undefined;
+    const first = new Pool({ connectionString, options, max: 1 });
+    const second = new Pool({ connectionString, options, max: 1 });
     try {
       await first.query(
         createDurableExecutionTable +
@@ -92,6 +102,11 @@ it('fences Entity transitions, document reindexing and durable checkpoint recove
       await Promise.all([first.end(), second.end()]);
     }
   } finally {
-    await container.stop();
+    try {
+      await admin?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await admin?.end();
+      await container?.stop();
+    }
   }
 }, 60_000);

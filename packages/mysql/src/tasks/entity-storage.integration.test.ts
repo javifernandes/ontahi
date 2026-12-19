@@ -19,7 +19,7 @@ import { verifyMysqlEntityTaskMigration } from './entity-storage-migration.test-
 import { createMysqlEntityTasks } from './index.js';
 
 it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
-  const { pool, close } = await startMysqlTestDatabase();
+  const { pool, close } = await startMysqlTestDatabase({ isolated: true });
   try {
     const control = async () => {
       const binding = await createMysqlEntityTasks({ pool });
@@ -82,11 +82,14 @@ it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
       () => createMysqlEntityTasks({ pool, retainedEvents: true }),
       async () => {
         await pool.query(`
-          CREATE TRIGGER fail_order_event AFTER INSERT ON ontahi_event_occurrences
+          CREATE TRIGGER fail_order_event BEFORE INSERT ON ontahi_event_deliveries
           FOR EACH ROW
           BEGIN
-            IF JSON_UNQUOTE(JSON_EXTRACT(NEW.payload, '$.orderId')) = 'event-fails'
-              AND EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = 'event-fails') THEN
+            IF EXISTS (
+              SELECT 1 FROM ontahi_event_occurrences
+              WHERE occurrence_id = NEW.occurrence_id
+                AND payload->>'$.orderId' IN ('event-fails', 'event-fails-handled')
+            ) THEN
               SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced Event publication failure';
             END IF;
           END
@@ -95,6 +98,7 @@ it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
           await pool.query('DROP TRIGGER fail_order_event');
         };
       },
+      true,
     );
     await verifyEntityTaskAdmission(() => createMysqlEntityTasks({ pool }));
     await verifyEntityTaskObservation(() => createMysqlEntityTasks({ pool }));
