@@ -81,8 +81,17 @@ after acknowledging the retained delivery and verifies that the acknowledgement 
 checkpoint roll back together. A retry resumes the same execution and acknowledges the
 original delivery once. Public PostgREST reads still honor RLS and the API role cannot
 access the runtime schema. This is a fresh-store composition. The rollout from the
-existing PostgREST Task Storage and a PostgREST-native transaction boundary remain work
-for the adapter adoption plan.
+existing PostgREST Task Storage remains work for the adapter adoption plan.
+
+The [PostgREST-only settlement proof](src/tasks/task-run-store.postgrest.integration.test.ts)
+tests a separate route for hosts without a PostgreSQL connection. The worker acquires
+and renews an execution lease, then claims a retained delivery through PostgREST. A
+settlement RPC advances the checkpoint and acknowledges the delivery in one request.
+The test verifies fencing after lease expiry, rollback after a forced acknowledgement
+failure, a single winner under concurrent retries, and RLS. It checks the stored resume
+payload against Core's existing Event resume contract. The RPCs belong to the test
+fixture. The released PostgREST adapter still uses its existing Task Storage RPC and a
+separately configured Event runtime.
 
 ## Task run storage
 

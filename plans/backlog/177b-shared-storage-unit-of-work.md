@@ -438,8 +438,32 @@ the original delivery once. PostgREST still applies its own role and row-level p
 public reads and cannot address the runtime schema.
 
 The server connection is the transaction boundary for this composition. The existing
-Supabase/PostgREST adapter retains its per-request semantics. Continue 177b.1 with the
-PostgREST-only capability decision and keep migration of existing runs in 177b.2.
+Supabase/PostgREST adapter retains its per-request semantics. Migration of existing runs
+stays in 177b.2.
+
+#### 177b.1 Retained Event settlement over PostgREST
+
+The [PostgREST integration proof](../../packages/supabase/src/tasks/task-run-store.postgrest.integration.test.ts)
+starts with a waiting execution and a pending delivery. It verifies acquisition and renewal
+through HTTP, takeover after expiry, and fencing of the previous worker. Two requests compete
+for the delivery and only one claims it. An invoker-rights RPC advances the checkpoint and
+acknowledges that delivery under the current execution lease. A forced acknowledgement failure
+reverts both writes. A retry settles the original delivery with the same attempt and resume
+metadata. The test compares the persisted resume metadata with Core's
+`createTaskEventResume` contract and checks that RLS hides unrelated runs.
+
+The shared runtime already owns task dispatch, checkpoint semantics, Event resume metadata
+and observation semantics. SQL adapters with a checked-out connection can execute its guarded
+reads and writes inside a shared transaction callback. PostgREST needs a bounded command per
+atomic state change. Preserve the same observable semantics and conformance cases. Keep the
+SQL conditions, row locks, server time and invoker policies at the database boundary. Once
+publication and observation complete the proof, compare the resulting commands against the
+direct SQL binding before promoting a shared persistence interface.
+
+The RPCs and tables belong to the fixture. The supported binding still needs publication
+and subscription registration, ordered observation, runnable discovery, worker authorization and
+integration with the shared driver. Migration from the existing PostgREST TaskStorage remains in
+177b.2.
 
 ### Naming at the boundary
 
