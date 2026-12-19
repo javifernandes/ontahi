@@ -22,6 +22,8 @@ import {
 import type { SqliteDataGraphDatabase } from '../data-graph/index.js';
 import type { SqliteEventDatabase } from '../events/index.js';
 
+import { verifySqliteEntityTaskMigration } from './entity-storage-migration.test-support.js';
+
 import { createSqliteEntityTasks } from './index.js';
 
 type Database = SqliteDataGraphDatabase & SqliteEventDatabase & { close(): void };
@@ -165,4 +167,8 @@ it.skipIf(!native)('observes ordered SQLite task snapshots across hosts', () =>
   withDatabase(open =>
     verifyEntityTaskObservation(() => createSqliteEntityTasks({ database: open() })),
   ),
+);
+
+it.skipIf(!native)('moves a leased SQLite task namespace and preserves admission', () =>
+  withDatabase(verifySqliteEntityTaskMigration),
 );

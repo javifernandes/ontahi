@@ -351,6 +351,33 @@ execution. Provider-specific runtime handoffs, database-clock lease parity and
 performance under contention remain unverified. Additional adapters can reuse
 these contracts without changing how an application declares a Durable Operation.
 
+### Legacy binding cutover pilot
+
+The [shared cutover scenario](../../packages/sql/src/tasks/entity-storage-migration.test-support.ts)
+uses disposable databases. One Operation namespace moves in a native SQL
+transaction. The pilot preserves `(taskId, runId)`, stored inputs, checkpoints
+and results, and the current run for each admission key. SQLite copies the
+legacy admission pointers. PostgreSQL derives them from the legacy run rows,
+preferring the eligible run when a key has historical executions.
+
+The cutover first serializes with legacy writers. SQLite opens a writer
+transaction and PostgreSQL locks the legacy run table against competing writes.
+The pilot refuses a live lease, even when it already has a checkpoint. After
+the old worker stops and its lease is released or expired, the transaction copies
+the runs and admission mappings, retires the source rows, and enables a database
+fence against stale legacy starts in that namespace. A forced failure at source
+retirement rolls back the copied state and the fence together. Repeating a
+committed cutover is a no-op. The verification races the legacy and Entity
+drivers afterward: only the Entity driver can reclaim the moved run, without
+repeating its preparatory step. PostgreSQL uses its existing deferred worker;
+SQLite uses the existing TaskStorage conditional lease update and checkpoint runner.
+
+This pilot moves the source rows only in test databases. A deployment migration
+still needs a supported way to route the Operation namespace to the destination,
+quiesce workers whose leases are not tracked, and retain or archive observation
+history. Retained Event checkpoints with unsettled delivery state are outside the
+pilot. Existing bindings and schemas are untouched in production.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

@@ -18,6 +18,8 @@ import {
   verifyEntityTaskTimer,
 } from '../../../sql/src/tasks/entity-storage-waits.test-support.js';
 
+import { verifyPostgresEntityTaskMigration } from './entity-storage-migration.test-support.js';
+
 import { createPostgresEntityTasks } from './index.js';
 
 it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery', async () => {
@@ -124,6 +126,7 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
     );
     await verifyEntityTaskAdmission(() => createPostgresEntityTasks({ pool: openPool() }));
     await verifyEntityTaskObservation(() => createPostgresEntityTasks({ pool: openPool() }));
+    await verifyPostgresEntityTaskMigration(openPool());
   } finally {
     try {
       await Promise.all(pools.map(pool => pool.end()));
