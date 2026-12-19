@@ -11,6 +11,8 @@ import {
   createAtomicOrderTable,
   verifyAtomicEventPublication,
 } from '../../../sql/src/tasks/atomic-event-publication.test-support.js';
+import { verifyEntityTaskAdmission } from '../../../sql/src/tasks/entity-storage-admission.test-support.js';
+import { verifyEntityTaskObservation } from '../../../sql/src/tasks/entity-storage-observation.test-support.js';
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
 import {
   verifyEntityTaskInteraction,
@@ -54,7 +56,7 @@ it.skipIf(!native)('preserves the existing TaskStorage persistence contract', ()
   }),
 );
 
-it.skipIf(!native)('reopens runs created before the revision column', () =>
+it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
   withDatabase(async open => {
     const database = open();
     const original = createSqliteEntityTasks({ database });
@@ -62,7 +64,12 @@ it.skipIf(!native)('reopens runs created before the revision column', () =>
     const ref = { taskId: 'Migration.checkpoint', runId: 'existing' };
     const checkpoint = { version: 1 as const, state: { step: 'finish' } };
     await Effect.runPromise(original.tasks.storage.create({ ...ref, checkpoint }));
-    database.exec('ALTER TABLE ontahi_task_executions DROP COLUMN revision');
+    database.exec(`
+      DROP TABLE ontahi_task_execution_observations;
+      DROP TABLE ontahi_task_execution_admissions;
+      ALTER TABLE ontahi_task_executions DROP COLUMN observation_sequence;
+      ALTER TABLE ontahi_task_executions DROP COLUMN revision;
+    `);
 
     const reopened = createSqliteEntityTasks({ database: open() });
     ontahi({ storage: reopened.storage, entities: [reopened.entity], tasks: reopened.tasks });
@@ -146,4 +153,16 @@ it.skipIf(!native)('commits a business write and its retained Event together in 
       },
     );
   }),
+);
+
+it.skipIf(!native)('admits concurrent Durable Operations idempotently in SQLite', () =>
+  withDatabase(open =>
+    verifyEntityTaskAdmission(() => createSqliteEntityTasks({ database: open() })),
+  ),
+);
+
+it.skipIf(!native)('observes ordered SQLite task snapshots across hosts', () =>
+  withDatabase(open =>
+    verifyEntityTaskObservation(() => createSqliteEntityTasks({ database: open() })),
+  ),
 );

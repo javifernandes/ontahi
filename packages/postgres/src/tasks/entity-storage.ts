@@ -30,13 +30,23 @@ export const createPostgresEntityTasks = async ({
   await inTransaction(pool, async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('ontahi.task-executions.schema'))");
     await client.query(`
+    CREATE TABLE IF NOT EXISTS ontahi_task_execution_admissions (
+      id TEXT PRIMARY KEY, run_id TEXT NOT NULL, revision DOUBLE PRECISION NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS ontahi_task_executions (
       id TEXT PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL,
       actor_kind TEXT, actor_id TEXT, subject_type TEXT, subject_id TEXT,
       status TEXT NOT NULL, owner TEXT, epoch DOUBLE PRECISION NOT NULL,
-      revision DOUBLE PRECISION NOT NULL, lease_until DOUBLE PRECISION NOT NULL,
+      revision DOUBLE PRECISION NOT NULL, observation_sequence DOUBLE PRECISION NOT NULL DEFAULT 0,
+      lease_until DOUBLE PRECISION NOT NULL,
       timer_due_at_ms DOUBLE PRECISION,
       source JSONB NOT NULL
+    );
+    ALTER TABLE ontahi_task_executions ADD COLUMN IF NOT EXISTS observation_sequence DOUBLE PRECISION NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS ontahi_task_execution_observations (
+      id TEXT PRIMARY KEY, execution_id TEXT NOT NULL REFERENCES ontahi_task_executions(id) ON DELETE CASCADE,
+      sequence DOUBLE PRECISION NOT NULL, snapshot JSONB NOT NULL,
+      UNIQUE (execution_id, sequence)
     );
     ALTER TABLE ontahi_task_executions ADD COLUMN IF NOT EXISTS timer_due_at_ms DOUBLE PRECISION;
     UPDATE ontahi_task_executions

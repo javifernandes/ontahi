@@ -9,6 +9,8 @@ import {
   createAtomicOrderTable,
   verifyAtomicEventPublication,
 } from '../../../sql/src/tasks/atomic-event-publication.test-support.js';
+import { verifyEntityTaskAdmission } from '../../../sql/src/tasks/entity-storage-admission.test-support.js';
+import { verifyEntityTaskObservation } from '../../../sql/src/tasks/entity-storage-observation.test-support.js';
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
 import {
   verifyEntityTaskInteraction,
@@ -120,6 +122,8 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
         };
       },
     );
+    await verifyEntityTaskAdmission(() => createPostgresEntityTasks({ pool: openPool() }));
+    await verifyEntityTaskObservation(() => createPostgresEntityTasks({ pool: openPool() }));
   } finally {
     try {
       await Promise.all(pools.map(pool => pool.end()));

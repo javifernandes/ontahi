@@ -25,12 +25,21 @@ export const createSqliteEntityTasks = (
   database.exec('BEGIN IMMEDIATE');
   try {
     database.exec(`
+      CREATE TABLE IF NOT EXISTS ontahi_task_execution_admissions (
+        id TEXT PRIMARY KEY, run_id TEXT NOT NULL, revision INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS ontahi_task_executions (
         id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
         actor_kind TEXT, actor_id TEXT, subject_type TEXT, subject_id TEXT,
         status TEXT NOT NULL, owner TEXT, epoch INTEGER NOT NULL,
-        revision INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL, timer_due_at_ms INTEGER,
+        revision INTEGER NOT NULL DEFAULT 0, observation_sequence INTEGER NOT NULL DEFAULT 0,
+        lease_until INTEGER NOT NULL, timer_due_at_ms INTEGER,
         source TEXT NOT NULL CHECK (json_valid(source))
+      );
+      CREATE TABLE IF NOT EXISTS ontahi_task_execution_observations (
+        id TEXT PRIMARY KEY, execution_id TEXT NOT NULL REFERENCES ontahi_task_executions(id) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL, snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+        UNIQUE (execution_id, sequence)
       );
       CREATE INDEX IF NOT EXISTS ontahi_task_executions_runnable
         ON ontahi_task_executions (status, lease_until);
@@ -47,6 +56,11 @@ export const createSqliteEntityTasks = (
     if (!columns.some(column => column.name === 'revision')) {
       database.exec(
         'ALTER TABLE ontahi_task_executions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!columns.some(column => column.name === 'observation_sequence')) {
+      database.exec(
+        'ALTER TABLE ontahi_task_executions ADD COLUMN observation_sequence INTEGER NOT NULL DEFAULT 0',
       );
     }
     if (!columns.some(column => column.name === 'timer_due_at_ms')) {

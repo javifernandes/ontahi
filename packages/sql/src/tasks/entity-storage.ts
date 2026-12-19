@@ -17,8 +17,11 @@ import {
   type TaskConfig,
   type TaskDefinition,
   type TaskFailure,
+  type TaskRunCreateInput,
   type TaskRunIdentity,
   type TaskRunSource,
+  type TaskStartAdmission,
+  type TaskSnapshot,
   type TaskStorage,
 } from '@ontahi/core/runtime/server';
 import {
@@ -33,7 +36,7 @@ import {
   toTaskFailure,
   type TaskRuntimeHostOptions,
 } from '@ontahi/core/runtime/server/tasks';
-import { Effect, Schedule } from 'effect';
+import { Effect, Schedule, Stream } from 'effect';
 
 const Execution = entity({
   name: 'OntahiTaskExecution',
@@ -49,11 +52,69 @@ const Execution = entity({
     owner: field.nullable(field.string()),
     epoch: field.number(),
     revision: field.number(),
+    observationSequence: field.number(),
     leaseUntil: field.number(),
     timerDueAtMs: field.nullable(field.number()),
     source: field.json<TaskRunSource>(),
   },
 });
+
+const Admission = entity({
+  name: 'OntahiTaskExecutionAdmission',
+  exposure: 'server-only',
+  fields: {
+    id: field.id(),
+    runId: field.string(),
+    revision: field.number(),
+  },
+});
+const admissions = mutateEntity(Admission);
+
+const Observation = entity({
+  name: 'OntahiTaskExecutionObservation',
+  exposure: 'server-only',
+  fields: {
+    id: field.id(),
+    executionId: field.string(),
+    sequence: field.number(),
+    snapshot: field.json<TaskSnapshot>(),
+  },
+});
+const observations = mutateEntity(Observation);
+const observationRetention = 256;
+
+const observationsFor = (executionId: string) =>
+  selection(Observation, row => row.executionId.eq(executionId));
+
+const appendObservation = (graph: GraphRuntime, record: ExecutionRecord, source: TaskRunSource) =>
+  Effect.gen(function* () {
+    const sequence = record.observationSequence + 1;
+    yield* graph.runEntityMutationCommand(
+      observations.create({
+        id: JSON.stringify([record.id, sequence]),
+        executionId: record.id,
+        sequence,
+        snapshot: projectTaskSnapshot(source),
+      }),
+    );
+    if (sequence > observationRetention) {
+      yield* graph.runEntityMutationCommand(
+        observations.deleteSelection(
+          observationsFor(record.id)
+            .and(row => row.sequence.lte(sequence - observationRetention))
+            .toAst(),
+        ),
+      );
+    }
+  });
+
+const canReuseAdmission = (source: TaskRunSource, policy: TaskStartAdmission['policy']) =>
+  source.status === 'queued' ||
+  source.status === 'running' ||
+  source.status === 'waiting' ||
+  ((source.status === 'failed' || source.status === 'cancelled') &&
+    source.error?.code === 'task_effect_outcome_ambiguous') ||
+  (policy === 'skip-if-completed' && source.status === 'completed');
 
 type ExecutionRecord = InferEntityRecord<typeof Execution.fields>;
 type LeaseIdentity = { id: string; epoch: number };
@@ -181,6 +242,48 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         error === writeConflict || (error instanceof Error && isTransientConflict(error)),
     });
 
+  const observeSnapshots = (ref: TaskRunIdentity) =>
+    Stream.unwrap(
+      read(storage.createRuntime(), ref).pipe(
+        retryStorageConflict,
+        Effect.flatMap(record =>
+          record ? Effect.succeed(record) : Effect.fail(missingTaskRunFailure(ref)),
+        ),
+        Effect.mapError(asTaskFailure),
+        Effect.map(record => {
+          // The baseline and sequence come from the same committed row.
+          let cursor = record.observationSequence;
+          const updates = Effect.gen(function* () {
+            const rows = yield* storage
+              .createRuntime()
+              .run(
+                query(Observation)
+                  .where(observationsFor(record.id).and(row => row.sequence.gt(cursor)))
+                  .orderBy(row => row.sequence.asc())
+                  .limit(64),
+                undefined,
+              )
+              .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+            if (!rows.length) {
+              yield* Effect.sleep(100);
+              return [];
+            }
+            if (rows[0].sequence !== cursor + 1)
+              return yield* Effect.fail({
+                reason: 'task_observation_history_unavailable',
+                message: 'The observation cursor fell behind the retained Task snapshots.',
+              } satisfies TaskFailure);
+            cursor = rows[rows.length - 1].sequence;
+            return rows.map(row => row.snapshot);
+          });
+          return Stream.concat(
+            Stream.succeed(projectTaskSnapshot(record.source)),
+            Stream.repeatEffect(updates).pipe(Stream.flatMap(rows => Stream.fromIterable(rows))),
+          );
+        }),
+      ),
+    );
+
   const patchOn = (
     graph: GraphRuntime,
     ref: TaskRunIdentity,
@@ -212,12 +315,74 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
             ...metadata(source),
             source,
             revision: record.revision + 1,
+            observationSequence: record.observationSequence + 1,
             ...(parked ? { owner: null, leaseUntil: 0 } : {}),
           },
         ),
       );
       if (!delta.updated.length) return yield* Effect.fail(writeConflict);
+      yield* appendObservation(graph, record, source);
       return source;
+    });
+
+  const createOn = (graph: GraphRuntime, input: TaskRunCreateInput) =>
+    Effect.gen(function* () {
+      if (yield* read(graph, input)) return yield* Effect.fail(duplicateTaskRunFailure(input));
+      const createdAt = new Date(now()).toISOString();
+      const source: TaskRunSource = {
+        ...input,
+        input: input.input,
+        status: 'queued',
+        trigger: normalizeTaskTrigger(input.trigger),
+        createdAt,
+        updatedAt: createdAt,
+      };
+      yield* graph
+        .runEntityMutationCommand(
+          mutations.create({
+            id: JSON.stringify([input.taskId, input.runId]),
+            ...metadata(source),
+            createdAt,
+            owner: null,
+            epoch: 0,
+            revision: 0,
+            observationSequence: 0,
+            leaseUntil: 0,
+            source,
+          }),
+        )
+        .pipe(
+          Effect.mapError(error =>
+            isDuplicateRun(error) ? duplicateTaskRunFailure(input) : error,
+          ),
+        );
+      return source;
+    });
+
+  const admitOn = (graph: GraphRuntime, input: TaskRunCreateInput, admission: TaskStartAdmission) =>
+    Effect.gen(function* () {
+      const id = JSON.stringify([input.taskId, admission.policy, admission.key]);
+      const target = selection(Admission, row => row.id.eq(id));
+      const previous = yield* graph.get(query(Admission).where(target), undefined);
+      if (previous) {
+        const record = yield* read(graph, { taskId: input.taskId, runId: previous.runId });
+        if (record && canReuseAdmission(record.source, admission.policy))
+          return { source: record.source, created: false };
+        const delta = yield* graph.runEntityMutationCommand(
+          admissions.updateSelection(
+            target.and(row => row.revision.eq(previous.revision)).toAst(),
+            { runId: input.runId, revision: previous.revision + 1 },
+          ),
+        );
+        if (!delta.updated.length) return yield* Effect.fail(writeConflict);
+      } else {
+        yield* graph
+          .runEntityMutationCommand(admissions.create({ id, runId: input.runId, revision: 0 }))
+          .pipe(Effect.mapError(error => (isDuplicateRun(error) ? writeConflict : error)));
+      }
+      // If creating the run fails, the admission change rolls back with it.
+      const source = yield* createOn(graph, input);
+      return { source, created: true };
     });
 
   const makeTaskStorage = (lease?: WorkerLease) => {
@@ -255,47 +420,20 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       );
     };
 
-    return createTaskStorageAdapter({
+    const adapter = createTaskStorageAdapter({
       create: input =>
         runPersistence(
           storage
             .createRuntime()
-            .transaction(graph =>
-              Effect.gen(function* () {
-                if (yield* read(graph, input))
-                  return yield* Effect.fail(duplicateTaskRunFailure(input));
-                const createdAt = new Date(now()).toISOString();
-                const source: TaskRunSource = {
-                  ...input,
-                  input: input.input,
-                  status: 'queued',
-                  trigger: normalizeTaskTrigger(input.trigger),
-                  createdAt,
-                  updatedAt: createdAt,
-                };
-                yield* graph.runEntityMutationCommand(
-                  mutations.create({
-                    id: JSON.stringify([input.taskId, input.runId]),
-                    ...metadata(source),
-                    createdAt,
-                    owner: null,
-                    epoch: 0,
-                    revision: 0,
-                    leaseUntil: 0,
-                    source,
-                  }),
-                );
-                return source;
-              }),
-            )
-            .pipe(
-              retryStorageConflict,
-              Effect.mapError(error =>
-                error instanceof Error && isDuplicateRun(error)
-                  ? duplicateTaskRunFailure(input)
-                  : error,
-              ),
-            ),
+            .transaction(graph => createOn(graph, input))
+            .pipe(retryStorageConflict),
+        ),
+      admit: (input, admission) =>
+        runPersistence(
+          storage
+            .createRuntime()
+            .transaction(graph => admitOn(graph, input, admission))
+            .pipe(retryStorageConflict),
         ),
       load: async ref => {
         const record = await runPersistence(
@@ -334,6 +472,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         return list(statuses?.length ? target.and(row => row.status.in(statuses)) : target, limit);
       },
     });
+    return { ...adapter, observeSnapshots };
   };
 
   const control = makeTaskStorage();
@@ -446,11 +585,14 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
             epoch,
             revision: record.revision + 1,
             leaseUntil: currentTime + leaseMs,
-            ...(timer ? { source, ...metadata(source) } : {}),
+            ...(timer
+              ? { source, ...metadata(source), observationSequence: record.observationSequence + 1 }
+              : {}),
           },
         ),
       );
       if (!delta.updated.length) return undefined;
+      if (timer) yield* appendObservation(graph, record, source);
       const lease = { id: record.id, epoch };
       if (!events || !record.source.checkpoint?.eventWait) return { lease };
 
@@ -603,7 +745,11 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     });
 
   return {
-    storage,
+    storage: {
+      ...storage,
+      bindEntities: declarations =>
+        storage.bindEntities?.([...declarations, Admission, Observation]),
+    },
     entity: Execution,
     tasks,
     eventRuntime: retainedEvents?.runtime,

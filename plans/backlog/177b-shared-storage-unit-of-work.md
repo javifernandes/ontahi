@@ -111,7 +111,7 @@ only result. The test controls lease time and claim scheduling and exercises the
 runner's normal checkpoint loop. Production TaskStorage bindings, discovery and
 renewal, waits and compatibility migration remain separate work.
 
-### TaskStorage capability audit
+### Initial TaskStorage capability audit
 
 Keep the TaskStorage interface as the runner boundary while moving persistence underneath it.
 The following inventory describes the [current contract](../../packages/core/src/runtime/server/tasks/types.ts)
@@ -188,8 +188,8 @@ opens a second application only after the first host commits its checkpoint.
 Both bindings run the TaskStorage persistence contract and the same recovery scenario.
 The PostgreSQL suite additionally checks concurrent creation and merged progress
 updates through independent pools. Existing TaskStorage bindings and their rows keep
-their current path. Ordered observation, admission and legacy row migration
-remain follow-up cases.
+their current path. The opt-in profile now includes admission and ordered
+observation; legacy row migration remains a follow-up.
 
 ### Finding recoverable checkpoints
 
@@ -307,6 +307,49 @@ connection verifies the business state and delivery rows. A late subscription
 checks that failed Operations leave no occurrence to backfill. The test also
 rejects publication against an unpaired runtime and verifies post-commit visibility
 from a PostgreSQL live subscriber.
+
+### Idempotent admission
+
+The same TaskStorage admission contract now works on the SQLite and PostgreSQL
+Entity bindings. The adapter registers a private admission Entity in the default
+storage. Its unique identity is the Operation ID, admission policy and existing
+scoped key. It points at one execution. A transaction inserts or conditionally
+replaces that identity and creates the execution together. PostgreSQL retries a
+unique or revision conflict against the committed winner. SQLite also serializes
+writers. A rejected execution insert rolls back the admission change.
+
+The shared test invokes real Durable Operations from independent hosts. Both
+policies converge on one active execution; `skip-if-completed` returns the
+completed run and `reuse-running` can select a new one after completion. A failed
+or cancelled run with an ambiguous effect outcome remains associated with its
+key for reconciliation. This index only covers runs admitted by the Entity-backed
+binding. Legacy bindings still accept their own keys.
+
+### Ordered observation
+
+The adapter writes a projected Task snapshot into a private journal Entity in
+the same transaction as its public state transition. Lease claims and renewals
+can advance the concurrency revision without adding a snapshot. Each observed
+transition has a separate, consecutive observation sequence. The stream reads
+the initial snapshot and its cursor from one committed execution row, then
+polls later journal entries in order. This preserves intermediate states when
+several changes commit before the next poll.
+
+The journal retains the latest 256 transitions per execution. A live observer
+whose cursor falls behind that window receives
+`task_observation_history_unavailable`. Reconnecting starts from the current
+snapshot. The test pauses an observer on one host while another commits more
+than a page of progress and lifecycle changes, checks ordering and that private
+input and checkpoint are absent, then exercises retention and reconnection.
+
+### Remaining parity before switching bindings
+
+The remaining migration work includes preserving run references and admission keys
+from the existing stores and deciding which nonterminal runs can be transferred.
+A cutover has to avoid both bindings admitting the same key or driving the same
+execution. Provider-specific runtime handoffs, database-clock lease parity and
+performance under contention remain unverified. Additional adapters can reuse
+these contracts without changing how an application declares a Durable Operation.
 
 ### Naming at the boundary
 
