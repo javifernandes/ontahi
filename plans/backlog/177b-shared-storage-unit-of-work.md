@@ -420,6 +420,14 @@ its delivery during cutover. The destination acknowledges the original
 delivery once. This harness runs against test databases and assumes all source
 workers participate in its lease protocol.
 
+### Follow-through after the SQL checkpoint
+
+| Slice  | Goal                                                                                 | Closure                                                                                                                                                                                                                                                                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 177b.1 | Exercise the shared contract on remaining persistence adapters. Start with Supabase. | Each durable-capable adapter passes the shared admission, observation, recovery, fencing, waits and atomic Event tests. For Supabase, prove the required transaction boundary through the configured server-side connection or RPC path. For IndexedDB, prove recovery and fencing with separate browser hosts and a transaction spanning the required object stores. |
+| 177b.2 | Use the generic binding in every app and example that runs Durable Operations.       | Inventory each composition and migrate it, starting with Todo Express on SQL and Gratitude Journal on IndexedDB. Run the existing host and browser restart demos against the new binding. Verify an upgrade of existing runs per storage with preserved refs, admission keys and pending deliveries.                                                                  |
+| 177b.3 | Retire redundant Task persistence paths after adoption.                              | Check all callers, including external execution adapters such as LangGraph and Vercel Workflows. Validate that the configured Entity storage preserves execution identity and observable status where Ontahí owns those records. Document the supported rollout and compatibility window before retiring legacy bindings.                                             |
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with
