@@ -71,3 +71,12 @@ it.skipIf(!native)('reopens the SQLite default storage and fences late durable c
     ),
   ),
 );
+
+it.skipIf(!native)('renews a long SQLite run and recovers it after the worker stops', () =>
+  withDatabase(open =>
+    verifyEntityTaskStorageRestart(
+      options => createSqliteEntityTasks({ database: open(), ...options }),
+      'renewal',
+    ),
+  ),
+);

@@ -46,6 +46,10 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
     await verifyEntityTaskStorageRestart(options =>
       createPostgresEntityTasks({ pool: openPool(), ...options }),
     );
+    await verifyEntityTaskStorageRestart(
+      options => createPostgresEntityTasks({ pool: openPool(), ...options }),
+      'renewal',
+    );
   } finally {
     try {
       await Promise.all(pools.map(pool => pool.end()));

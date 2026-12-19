@@ -150,7 +150,8 @@ binding.
 ### Opt-in SQL bindings
 
 `createSqliteEntityTasks({ database })` returns the default Graph storage, a server-only
-execution Entity, the existing `TaskConfig` and a known-reference checkpoint driver.
+execution Entity, the existing `TaskConfig` and checkpoint drivers for known references
+and candidate discovery.
 Mount its storage and execution Entity with the application's other Entities:
 
 ```ts
@@ -177,19 +178,62 @@ types. SQLite stores the execution source as JSON text. PostgreSQL uses JSONB an
 maps unique-key conflicts to the existing duplicate run failure. SQLite adds the
 revision column when reopening a database created by the earlier opt-in binding.
 
-Both profiles use an injected host clock and a fixed lease for a known run reference.
-This is not PostgreSQL worker parity: production PostgreSQL uses a database clock,
-lease renewal and queue discovery. The shared test controls time to prove stale-writer
-fencing after takeover, not lease expiry at the exact instant a database applies a
-write or correctness under clock skew.
+Both profiles use an injected host clock. The one-shot drivers use a fixed lease,
+and the worker loop renews while the checkpoint is running. The existing production
+PostgreSQL worker uses database time. Database-time expiry and clock skew are outside
+this profile.
 
 The [shared recovery test](../../packages/sql/src/tasks/entity-storage-restart.test-support.ts)
 opens a second application only after the first host commits its checkpoint.
 Both bindings run the TaskStorage persistence contract and the same recovery scenario.
 The PostgreSQL suite additionally checks concurrent creation and merged progress
 updates through independent pools. Existing TaskStorage bindings and their rows keep
-their current path. Automatic discovery, renewal, retained Event and timer execution,
-ordered observation and legacy row migration remain follow-up cases.
+their current path. Retained Event and timer execution, ordered observation and
+legacy row migration remain follow-up cases.
+
+### Finding recoverable checkpoints
+
+`runNextCheckpoint()` scans queued runs and expired running runs in creation order.
+It reads bounded pages with a stable cursor and skips waits and operations that the
+host does not have registered. Candidate discovery has no authority to execute a
+run. The existing claim rechecks the row and compares its revision before advancing
+the epoch. A competing claim can win between the read and write, in which case the
+driver continues scanning. Each tick executes at most one checkpoint continuation
+and returns its run reference.
+
+The shared restart test includes more than a page of older runs belonging to an
+unregistered Operation. A second host opens storage after the first checkpoint
+was written, finds no eligible registered execution before expiration, then finds
+the correct execution without being given its reference. The first still receives
+the lost-lease failure if it tries to confirm late. The database filters lifecycle,
+lease eligibility and creation time. Registered Operation and checkpoint eligibility
+are checked in the adapter for this profile.
+
+### Worker loop and lease renewal
+
+A host can run the same opt-in worker against SQLite or PostgreSQL:
+
+```ts
+await Effect.runPromise(durable.runWorker({ pollIntervalMs: 100 }), {
+  signal: shutdown.signal,
+});
+```
+
+The worker polls when idle and drives one run at a time. While a checkpoint is
+active, it renews roughly every third of the lease duration. The renewal checks
+the run identity, owner, epoch and live deadline. It advances the storage
+revision without changing the epoch. Renewal and checkpoint writes are serialized
+within the attempt. SQLite retries transient writer contention at the transaction
+boundary. Losing the lease interrupts the attempt and returns the worker to
+polling. Other failures are surfaced to the host.
+
+Finishing or parking a run releases its lease with the checkpoint update.
+Interrupting the worker stops renewal and leaves the last deadline persisted,
+so another host waits for expiry and then advances the epoch on takeover.
+The shared integration scenario runs both workers, extends the first deadline
+twice, verifies that the contender cannot take over, interrupts the first worker
+and verifies recovery from the persisted checkpoint after the last deadline.
+The interruption simulates a crash; it does not kill a separate OS process.
 
 ### Naming at the boundary
 

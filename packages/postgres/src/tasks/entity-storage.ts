@@ -28,6 +28,8 @@ export const createPostgresEntityTasks = async ({
       revision DOUBLE PRECISION NOT NULL, lease_until DOUBLE PRECISION NOT NULL,
       source JSONB NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS ontahi_task_executions_runnable
+      ON ontahi_task_executions (status, lease_until);
     CREATE INDEX IF NOT EXISTS ontahi_task_executions_recent
       ON ontahi_task_executions (created_at DESC, id);
     CREATE INDEX IF NOT EXISTS ontahi_task_executions_actor
