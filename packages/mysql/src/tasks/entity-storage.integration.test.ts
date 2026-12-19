@@ -14,6 +14,8 @@ import {
 } from '../../../sql/src/tasks/entity-storage-waits.test-support.js';
 import { startMysqlTestDatabase } from '../data-graph/mysql.test-support.js';
 
+import { verifyMysqlEntityTaskMigration } from './entity-storage-migration.test-support.js';
+
 import { createMysqlEntityTasks } from './index.js';
 
 it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
@@ -96,6 +98,7 @@ it('runs the shared Entity-backed TaskStorage contract on MySQL', async () => {
     );
     await verifyEntityTaskAdmission(() => createMysqlEntityTasks({ pool }));
     await verifyEntityTaskObservation(() => createMysqlEntityTasks({ pool }));
+    await verifyMysqlEntityTaskMigration(pool);
   } finally {
     await close();
   }

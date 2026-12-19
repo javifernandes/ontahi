@@ -409,8 +409,16 @@ commit or rollback. This serializes graph write transactions on that profile,
 including ones that publish no Event. Live delivery follows commit. The
 Entity task state machine and fencing rules are shared.
 
-This binding starts with the Entity-backed schema. The legacy cutover pilot
-currently covers SQLite and PostgreSQL.
+The MySQL cutover exercises the same two migration fixtures as SQLite and
+PostgreSQL. Legacy MySQL TaskStorage provides the source run and checkpoint
+rows. The test harness supplies the admission mappings and a cooperative
+worker with persisted leases because the legacy binding lacks those features.
+InnoDB commits the copied runs, admission mappings, source retirement and
+namespace fence together. A trigger gates legacy inserts on the namespace row.
+The retained Event stays in the existing Event tables, and row locks guard
+its delivery during cutover. The destination acknowledges the original
+delivery once. This harness runs against test databases and assumes all source
+workers participate in its lease protocol.
 
 ### Naming at the boundary
 
