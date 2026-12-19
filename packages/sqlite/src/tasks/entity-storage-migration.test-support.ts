@@ -1,12 +1,16 @@
 import { createInProcessTaskRuntime, type TaskRunSource } from '@ontahi/core/runtime/server';
+import { taskEventWaitSubscriptionId } from '@ontahi/core/runtime/server/tasks';
 import { Cause, Effect, Exit } from 'effect';
 
 import {
   migratedEntityRun,
   validateLegacyTransfer,
   verifyEntityTaskMigration,
+  verifyEntityTaskWaitingEventMigration,
+  validateWaitingEventDeliveries,
 } from '../../../sql/src/tasks/entity-storage-migration.test-support.js';
 import type { SqliteDataGraphDatabase } from '../data-graph/index.js';
+import type { SqliteEventDatabase } from '../events/index.js';
 import { transact } from '../transaction.js';
 
 import {
@@ -15,47 +19,72 @@ import {
   type SqliteTaskDatabase,
 } from './index.js';
 
-type Database = SqliteDataGraphDatabase & SqliteTaskDatabase;
+type Database = SqliteDataGraphDatabase & SqliteTaskDatabase & SqliteEventDatabase;
 
 export const verifySqliteEntityTaskMigration = (open: () => Database) => {
   const legacy = createSqliteTaskStorage({ database: open() });
-  const target = createSqliteEntityTasks({ database: open() });
+  const target = createSqliteEntityTasks({ database: open(), retainedEvents: true });
   const database = open();
   const run = Effect.runPromise;
 
-  return verifyEntityTaskMigration({
+  return runSqliteMigrationPilots({
     legacy,
     target,
-    async runLegacy(task, ref, signal) {
+    async runLegacy(task, ref, signal, declarations) {
       const loaded = await run(Effect.either(legacy.loadSource(ref)));
       if (loaded._tag === 'Left') {
         if (loaded.left.reason === 'task_run_not_found') return false;
         throw loaded.left;
       }
       const { status, runtime } = loaded.right;
-      if (!runtime || (status !== 'queued' && status !== 'running')) return false;
+      if (
+        !runtime ||
+        (status !== 'queued' &&
+          status !== 'running' &&
+          !(status === 'waiting' && loaded.right.checkpoint?.eventWait && declarations))
+      )
+        return false;
+      const leaseRuntime = {
+        ...runtime,
+        executionLease: {
+          token: 'legacy-sqlite-worker',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
+      };
       const claimed = await run(
         legacy.updateIfStatus!(
           ref,
           status,
           {
-            status: 'running',
-            runtime: {
-              ...runtime,
-              executionLease: {
-                token: 'legacy-sqlite-worker',
-                expiresAt: new Date(Date.now() + 60_000).toISOString(),
-              },
-            },
+            status: status === 'waiting' ? 'waiting' : 'running',
+            runtime: leaseRuntime,
           },
           { runtime, leaseState: 'available' },
         ),
       );
       if (!claimed) return false;
-      const worker = createInProcessTaskRuntime({ storage: legacy, deferExplicitExecution: true });
+      const worker = createInProcessTaskRuntime({
+        storage: legacy,
+        deferExplicitExecution: true,
+        events:
+          declarations && target.eventRuntime
+            ? { runtime: target.eventRuntime, declarations }
+            : undefined,
+      });
       worker.register?.(task);
       const result = await Effect.runPromiseExit(worker.runCheckpoint(ref), { signal });
-      if (Exit.isSuccess(result)) return result.value;
+      if (Exit.isSuccess(result)) {
+        const snapshot = await run(legacy.getSnapshot(ref));
+        await run(
+          legacy.updateIfStatus!(
+            ref,
+            snapshot.status,
+            { runtime: { ...leaseRuntime, executionLease: undefined } },
+            { runtime: leaseRuntime, leaseState: 'live' },
+          ),
+        );
+        return result.value;
+      }
       if (signal.aborted) return false;
       throw Cause.squash(result.cause);
     },
@@ -104,6 +133,14 @@ export const verifySqliteEntityTaskMigration = (open: () => Database) => {
         const now = Date.now();
         for (const source of sources) {
           validateLegacyTransfer(source, now);
+          const wait = source.checkpoint?.eventWait;
+          if (wait)
+            validateWaitingEventDeliveries(
+              database
+                .prepare('SELECT state FROM ontahi_event_deliveries WHERE subscription_id = ?')
+                .all(taskEventWaitSubscriptionId(source, wait.id)) as { state: string }[],
+            );
+
           if (source.status === 'running' && !source.runtime?.executionLease)
             throw new Error('Cannot establish ownership of an unleased running SQLite Task.');
         }
@@ -142,4 +179,9 @@ export const verifySqliteEntityTaskMigration = (open: () => Database) => {
         database.prepare('DELETE FROM ontahi_task_runs WHERE task_id = ?').run(taskId);
       }),
   });
+};
+
+const runSqliteMigrationPilots = async (pilot: Parameters<typeof verifyEntityTaskMigration>[0]) => {
+  await verifyEntityTaskMigration(pilot);
+  await verifyEntityTaskWaitingEventMigration(pilot);
 };

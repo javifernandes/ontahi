@@ -361,7 +361,7 @@ legacy admission pointers. PostgreSQL derives them from the legacy run rows,
 preferring the eligible run when a key has historical executions.
 
 The cutover first serializes with legacy writers. SQLite opens a writer
-transaction and PostgreSQL locks the legacy run table against competing writes.
+transaction and PostgreSQL locks the legacy run table against competing writes and row locks.
 The pilot refuses a live lease, even when it already has a checkpoint. After
 the old worker stops and its lease is released or expired, the transaction copies
 the runs and admission mappings, retires the source rows, and enables a database
@@ -375,8 +375,23 @@ SQLite uses the existing TaskStorage conditional lease update and checkpoint run
 This pilot moves the source rows only in test databases. A deployment migration
 still needs a supported way to route the Operation namespace to the destination,
 quiesce workers whose leases are not tracked, and retain or archive observation
-history. Retained Event checkpoints with unsettled delivery state are outside the
-pilot. Existing bindings and schemas are untouched in production.
+history. Existing bindings and schemas are untouched in production.
+
+#### Cutover with a pending retained Event
+
+The same pilot can now move a waiting run when both bindings use the same retained
+Event store. It preserves the run identity, wait ID, correlation and admission key.
+The existing subscription and delivery rows stay in place. The cutover guards the
+source Task lease and refuses a wait with an in-flight or settled delivery, or a
+checkpoint that already represents an Event continuation.
+
+In the shared test the legacy worker parks the run and registers its subscription.
+A correlated Event arrives before migration. A failed source retirement rolls back
+the move and leaves the original delivery pending. After a successful cutover only
+the Entity worker claims the run and applies the existing atomic Event-consumption
+path. The original delivery ID reaches acknowledged state at attempt one and the
+continuation runs once, with the same occurrence ID. A separate claimed delivery
+verifies that the pilot refuses to transfer an in-flight acknowledgement.
 
 ### Naming at the boundary
 

@@ -1,14 +1,20 @@
+import { graphSchema } from '@ontahi/core';
 import {
+  defineEvent,
   defineTask,
   defineTaskExecution,
   defineTaskExecutionStep,
   ontahi,
+  type AnyEventDeclaration,
   type TaskDefinition,
   type TaskRunIdentity,
   type TaskRunSource,
   type TaskStorage,
 } from '@ontahi/core/runtime/server';
-import { deferredTaskRuntimeName } from '@ontahi/core/runtime/server/tasks';
+import {
+  deferredTaskRuntimeName,
+  taskEventWaitSubscriptionId,
+} from '@ontahi/core/runtime/server/tasks';
 import { Deferred, Effect } from 'effect';
 import { expect } from 'vitest';
 
@@ -19,7 +25,12 @@ type PilotTask = TaskDefinition<undefined, string>;
 type Pilot = {
   legacy: TaskStorage;
   target: Binding;
-  runLegacy: (task: PilotTask, ref: TaskRunIdentity, signal: AbortSignal) => Promise<boolean>;
+  runLegacy: (
+    task: PilotTask,
+    ref: TaskRunIdentity,
+    signal: AbortSignal,
+    events?: readonly AnyEventDeclaration[],
+  ) => Promise<boolean>;
   migrate: (taskId: string) => Promise<void>;
   failLegacyRetirement: () => Promise<() => Promise<void>>;
   expireStoppedLease?: (ref: TaskRunIdentity) => Promise<void>;
@@ -58,13 +69,22 @@ export const validateLegacyTransfer = (
     if (
       source.runtime?.name !== deferredTaskRuntimeName ||
       !source.checkpoint ||
-      source.checkpoint.eventWait ||
-      source.checkpoint.eventResume
+      (source.checkpoint.eventWait && source.status !== 'waiting') ||
+      source.checkpoint.eventOccurrence ||
+      source.checkpoint.eventResume ||
+      source.checkpoint.eventSettled
     )
       throw new Error(
-        'The migration pilot only transfers explicit SQL checkpoints without Event delivery state.',
+        'The migration pilot cannot transfer this checkpoint or a consumed Event continuation.',
       );
   }
+};
+
+export const validateWaitingEventDeliveries = (deliveries: readonly { state: string }[]) => {
+  if (deliveries.some(({ state }) => state !== 'pending'))
+    throw new Error(
+      'Migration requires pending Event deliveries without an in-flight or settled claim.',
+    );
 };
 
 export async function verifyEntityTaskMigration(pilot: Pilot) {
@@ -220,5 +240,175 @@ export async function verifyEntityTaskMigration(pilot: Pilot) {
     ...active,
     status: 'completed',
     result: 'retained draft',
+  });
+}
+
+export async function verifyEntityTaskWaitingEventMigration(pilot: Pilot) {
+  const run = Effect.runPromise;
+  const Ready = defineEvent({
+    id: 'MigrationReportReady',
+    version: 1,
+    description: 'A retained callback across a Task binding cutover.',
+    payload: graphSchema.object({ report: graphSchema.string() }),
+  });
+  const eventDeclarations = [Ready];
+  let resumed = 0;
+  const task = defineTask<undefined, string>({
+    id: 'Migration.awaitReport',
+    execution: defineTaskExecution<undefined, { step: 'wait' }, string>({
+      initial: () => ({ step: 'wait' }),
+      steps: {
+        wait: defineTaskExecutionStep({
+          run: ({ state, event }) =>
+            Effect.sync(() => {
+              if (event) {
+                resumed += 1;
+                return { kind: 'complete', result: event.occurrenceId };
+              }
+              return {
+                kind: 'event',
+                state,
+                event: {
+                  id: 'report-ready',
+                  declaration: Ready,
+                  correlation: { requestId: 'report' },
+                },
+              };
+            }),
+        }),
+      },
+    }),
+    run: () => Effect.dieMessage('Expected explicit Event wait.'),
+  });
+
+  const { legacy, target } = pilot;
+  const legacyAdmit = legacy.admit;
+  const targetAdmit = target.tasks.storage.admit;
+  const runtime = target.eventRuntime;
+  if (!legacyAdmit || !targetAdmit || !runtime?.durableDelivery || !runtime.deliveryInspection)
+    throw new Error('Expected admission and shared retained Event storage.');
+  const { durableDelivery, deliveryInspection } = runtime;
+  const ref = { taskId: task.id, runId: 'original-event-wait' };
+  const admission = { key: 'report-wait', policy: 'skip-if-completed' } as const;
+  const controller = new AbortController();
+  await run(
+    legacyAdmit(
+      {
+        ...ref,
+        runtime: { name: deferredTaskRuntimeName },
+        checkpoint: { version: 1, state: { step: 'wait' } },
+      },
+      admission,
+    ),
+  );
+  await expect(pilot.runLegacy(task, ref, controller.signal, eventDeclarations)).resolves.toBe(
+    true,
+  );
+  // Let the previous worker register the wait before the Event arrives.
+  await expect(pilot.runLegacy(task, ref, controller.signal, eventDeclarations)).resolves.toBe(
+    false,
+  );
+  const source = await run(legacy.loadSource(ref));
+  expect(source).toMatchObject({
+    status: 'waiting',
+    checkpoint: { eventWait: { id: 'report-ready', correlation: { requestId: 'report' } } },
+  });
+
+  const app = ontahi({
+    storage: target.storage,
+    entities: [target.entity],
+    tasks: target.tasks,
+    events: eventDeclarations,
+    eventRuntime: runtime,
+  });
+  app.app.task.register(task);
+  const subscription = taskEventWaitSubscriptionId(ref, 'report-ready');
+  const heldTask = { ...task, id: 'Migration.awaitClaimedReport' };
+  const heldRef = { taskId: heldTask.id, runId: 'legacy-claimed-delivery' };
+  await run(
+    legacy.create({
+      ...heldRef,
+      runtime: { name: deferredTaskRuntimeName },
+      checkpoint: { version: 1, state: { step: 'wait' } },
+    }),
+  );
+  await expect(
+    pilot.runLegacy(heldTask, heldRef, controller.signal, eventDeclarations),
+  ).resolves.toBe(true);
+  await expect(
+    pilot.runLegacy(heldTask, heldRef, controller.signal, eventDeclarations),
+  ).resolves.toBe(false);
+  const heldSubscription = taskEventWaitSubscriptionId(heldRef, 'report-ready');
+
+  const occurrence = await runtime.accept({
+    ...Ready.emit({ report: 'original' }),
+    correlation: { requestId: 'report' },
+  });
+  const heldClaim = await durableDelivery.claim(heldSubscription, {
+    consumerId: 'legacy-event-consumer',
+    leaseMs: 60_000,
+  });
+  if (!heldClaim) throw new Error('Expected a separate in-flight Event delivery.');
+  try {
+    await expect(pilot.migrate(heldRef.taskId)).rejects.toThrow(
+      'without an in-flight or settled claim',
+    );
+    await expect(run(legacy.getSnapshot(heldRef))).resolves.toMatchObject({ status: 'waiting' });
+    await expect(
+      run(Effect.either(target.tasks.storage.getSnapshot(heldRef))),
+    ).resolves.toMatchObject({
+      _tag: 'Left',
+      left: { reason: 'task_run_not_found' },
+    });
+    await expect(
+      deliveryInspection.inspect(heldSubscription, { limit: 10 }),
+    ).resolves.toMatchObject([{ state: 'claimed', occurrenceId: occurrence.occurrenceId }]);
+  } finally {
+    await durableDelivery.release(heldClaim);
+  }
+  const deliveries = () => deliveryInspection.inspect(subscription, { limit: 10 });
+  const pending = await deliveries();
+  expect(pending).toMatchObject([
+    { occurrenceId: occurrence.occurrenceId, state: 'pending', attempt: 0 },
+  ]);
+  await expect(run(target.runCheckpoint(ref))).resolves.toBe(false);
+
+  const restore = await pilot.failLegacyRetirement();
+  try {
+    await expect(pilot.migrate(ref.taskId)).rejects.toThrow('forced migration rollback');
+    await expect(run(legacy.loadSource(ref))).resolves.toEqual(source);
+    await expect(deliveries()).resolves.toEqual(pending);
+  } finally {
+    await restore();
+  }
+
+  await pilot.migrate(ref.taskId);
+  const migrated = await run(target.tasks.storage.loadSource(ref));
+  expect(migrated).toMatchObject({ ...ref, status: 'waiting', checkpoint: source.checkpoint });
+  await expect(deliveries()).resolves.toEqual(pending);
+  await expect(run(targetAdmit({ ...ref, runId: 'duplicate' }, admission))).resolves.toMatchObject({
+    source: ref,
+    created: false,
+  });
+
+  const claims = await Promise.all([
+    pilot.runLegacy(task, ref, controller.signal, eventDeclarations),
+    run(target.runNextCheckpoint()),
+  ]);
+  expect(claims).toEqual([false, ref]);
+  await expect(run(target.runNextCheckpoint())).resolves.toBeUndefined();
+  expect(resumed).toBe(1);
+  await expect(deliveries()).resolves.toMatchObject([
+    {
+      deliveryId: pending[0].deliveryId,
+      occurrenceId: occurrence.occurrenceId,
+      state: 'acknowledged',
+      attempt: 1,
+    },
+  ]);
+  await expect(run(target.tasks.storage.getSnapshot(ref))).resolves.toMatchObject({
+    ...ref,
+    status: 'completed',
+    result: occurrence.occurrenceId,
   });
 }

@@ -1,3 +1,4 @@
+import { taskEventWaitSubscriptionId } from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
 import type { Pool } from 'pg';
 
@@ -5,6 +6,8 @@ import {
   migratedEntityRun,
   validateLegacyTransfer,
   verifyEntityTaskMigration,
+  verifyEntityTaskWaitingEventMigration,
+  validateWaitingEventDeliveries,
 } from '../../../sql/src/tasks/entity-storage-migration.test-support.js';
 import { inTransaction } from '../events/runtime.js';
 
@@ -22,13 +25,20 @@ export async function verifyPostgresEntityTaskMigration(pool: Pool) {
   const legacyTable = `"${resolvePostgresTaskTableName(tables)}"`;
   for (const statement of createPostgresTaskSchemaSql(tables)) await pool.query(statement);
   const legacy = createPostgresTaskStorage({ pool, tables });
-  const target = await createPostgresEntityTasks({ pool });
+  const target = await createPostgresEntityTasks({ pool, retainedEvents: true });
 
-  await verifyEntityTaskMigration({
+  const pilot = {
     legacy,
     target,
-    runLegacy: async (task, _ref, signal) =>
-      Boolean(await createPostgresTaskWorker({ pool, tables, tasks: [task] }).runOnce(signal)),
+    runLegacy: async (task, _ref, signal, declarations) =>
+      Boolean(
+        await createPostgresTaskWorker({
+          pool,
+          tables,
+          tasks: [task],
+          events: declarations ? { declarations } : undefined,
+        }).runOnce(signal),
+      ),
     failLegacyRetirement: async () => {
       await pool.query(`
         CREATE FUNCTION fail_pilot_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -55,7 +65,7 @@ export async function verifyPostgresEntityTaskMigration(pool: Pool) {
     migrate: taskId =>
       inTransaction(pool, async client => {
         // Block legacy claims and admissions while moving the namespace and publishing its fence.
-        await client.query(`LOCK TABLE ${legacyTable} IN SHARE ROW EXCLUSIVE MODE`);
+        await client.query(`LOCK TABLE ${legacyTable} IN EXCLUSIVE MODE`);
         await client.query(`
         CREATE TABLE IF NOT EXISTS task_migration_fences (task_id TEXT PRIMARY KEY);
         CREATE OR REPLACE FUNCTION reject_legacy_task_after_migration() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -96,6 +106,14 @@ export async function verifyPostgresEntityTaskMigration(pool: Pool) {
             row.storage_time.getTime(),
             row.worker_lease_until?.getTime(),
           );
+          const wait = source.checkpoint?.eventWait;
+          if (wait) {
+            const deliveries = await client.query<{ state: string }>(
+              'SELECT state FROM ontahi_event_deliveries WHERE subscription_id = $1 FOR UPDATE',
+              [taskEventWaitSubscriptionId(source, wait.id)],
+            );
+            validateWaitingEventDeliveries(deliveries.rows);
+          }
           sources.push(source);
         }
         await client.query('INSERT INTO task_migration_fences (task_id) VALUES ($1)', [taskId]);
@@ -143,5 +161,7 @@ export async function verifyPostgresEntityTaskMigration(pool: Pool) {
           );
         await client.query(`DELETE FROM ${legacyTable} WHERE task_id = $1`, [taskId]);
       }),
-  });
+  } satisfies Parameters<typeof verifyEntityTaskMigration>[0];
+  await verifyEntityTaskMigration(pilot);
+  await verifyEntityTaskWaitingEventMigration(pilot);
 }
