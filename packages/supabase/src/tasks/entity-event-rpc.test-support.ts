@@ -1,4 +1,4 @@
-// Test-only RPCs for execution leases, delivery claims, and atomic settlement.
+// Test-only RPCs for the transaction and observation boundaries of durable executions.
 export const entityEventRpcFixtureSql = `
 create schema rpc_task_fixture;
 
@@ -6,11 +6,22 @@ create table rpc_task_fixture.executions (
   id text primary key,
   status text not null,
   revision integer not null,
+  observation_sequence integer not null default 0,
   checkpoint jsonb not null,
+  result jsonb,
   owner text,
   epoch integer not null default 0,
   lease_until timestamptz,
   worker_visible boolean not null
+);
+
+create table rpc_task_fixture.orders (id text primary key);
+create table rpc_task_fixture.occurrences (id text primary key, event jsonb not null);
+create table rpc_task_fixture.observations (
+  execution_id text not null references rpc_task_fixture.executions(id),
+  sequence integer not null,
+  snapshot jsonb not null,
+  primary key (execution_id, sequence)
 );
 
 create table rpc_task_fixture.deliveries (
@@ -19,7 +30,7 @@ create table rpc_task_fixture.deliveries (
   wait_id text not null,
   subscription_id text not null,
   state text not null,
-  occurrence jsonb not null,
+  occurrence_id text not null references rpc_task_fixture.occurrences(id),
   claim_id text,
   consumer_id text,
   lease_until timestamptz,
@@ -36,8 +47,17 @@ create policy worker_delivery on rpc_task_fixture.deliveries for all to task_use
     select 1 from rpc_task_fixture.executions as execution
      where execution.id = execution_id
   ));
+alter table rpc_task_fixture.observations enable row level security;
+create policy worker_observation on rpc_task_fixture.observations for all to task_user
+  using (exists (
+    select 1 from rpc_task_fixture.executions as execution
+     where execution.id = execution_id
+  ));
 grant usage on schema rpc_task_fixture to task_user;
-grant select, update on all tables in schema rpc_task_fixture to task_user;
+grant select on all tables in schema rpc_task_fixture to task_user;
+grant update on rpc_task_fixture.executions, rpc_task_fixture.deliveries to task_user;
+grant insert on rpc_task_fixture.orders, rpc_task_fixture.occurrences,
+  rpc_task_fixture.deliveries, rpc_task_fixture.observations to task_user;
 
 create function rpc_task_fixture.matches_wait(pending jsonb, occurrence jsonb)
 returns boolean
@@ -55,6 +75,122 @@ as $$
 $$;
 revoke all on function rpc_task_fixture.matches_wait(jsonb, jsonb) from public;
 grant execute on function rpc_task_fixture.matches_wait(jsonb, jsonb) to task_user;
+
+create function public.ontahi_test_publish_order_event(order_id text, event jsonb)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  event_id text := event ->> 'occurrenceId';
+begin
+  insert into rpc_task_fixture.orders (id) values (order_id);
+  insert into rpc_task_fixture.occurrences (id, event) values (event_id, event);
+
+  -- The waiting runs stand in for already registered subscriptions in this fixture.
+  insert into rpc_task_fixture.deliveries
+    (id, execution_id, wait_id, subscription_id, state, occurrence_id, attempt)
+  select 'delivery:' || task.id || ':' || event_id,
+         task.id, task.checkpoint #>> '{eventWait,id}', 'subscription:' || task.id,
+         'pending', event_id, 0
+    from rpc_task_fixture.executions as task
+   where task.status = 'waiting' and rpc_task_fixture.matches_wait(task.checkpoint -> 'eventWait', event);
+
+  return jsonb_build_object('orderId', order_id, 'occurrenceId', event_id);
+end;
+$$;
+
+create function rpc_task_fixture.snapshot(task rpc_task_fixture.executions)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'executionId', task.id, 'status', task.status, 'result', task.result
+  ));
+$$;
+
+create function rpc_task_fixture.append_observation()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if rpc_task_fixture.snapshot(new) is distinct from rpc_task_fixture.snapshot(old) then
+    new.observation_sequence := old.observation_sequence + 1;
+    insert into rpc_task_fixture.observations (execution_id, sequence, snapshot)
+      values (new.id, new.observation_sequence, rpc_task_fixture.snapshot(new));
+  end if;
+  return new;
+end;
+$$;
+
+create trigger append_observation before update on rpc_task_fixture.executions
+for each row execute function rpc_task_fixture.append_observation();
+
+revoke all on function rpc_task_fixture.snapshot(rpc_task_fixture.executions),
+  rpc_task_fixture.append_observation() from public;
+grant execute on function rpc_task_fixture.snapshot(rpc_task_fixture.executions),
+  rpc_task_fixture.append_observation() to task_user;
+
+create function public.ontahi_test_observe_task(execution_id text, after_sequence integer)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = ''
+as $$
+declare
+  execution rpc_task_fixture.executions%rowtype;
+  page jsonb;
+begin
+  select task.* into execution from rpc_task_fixture.executions as task where task.id = execution_id;
+  if not found then return null; end if;
+  if after_sequence is null then
+    return jsonb_build_object(
+      'sequence', execution.observation_sequence, 'snapshot', rpc_task_fixture.snapshot(execution)
+    );
+  end if;
+  select coalesce(jsonb_agg(to_jsonb(entry) order by entry.sequence), '[]'::jsonb) into page
+    from (
+      select observation.sequence, observation.snapshot
+        from rpc_task_fixture.observations as observation
+       where observation.execution_id = execution.id and observation.sequence > after_sequence
+       order by observation.sequence
+       limit 1
+    ) as entry;
+  if after_sequence < execution.observation_sequence and
+     ((page -> 0 ->> 'sequence')::integer is distinct from after_sequence + 1) then
+    raise exception 'Task observation cursor fell behind the retained history';
+  end if;
+  return page;
+end;
+$$;
+
+create function public.ontahi_test_finish_task(
+  execution_id text, worker_id text, expected_epoch integer, expected_revision integer, result jsonb
+)
+returns boolean
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+begin
+  update rpc_task_fixture.executions as task
+     set status = 'completed', result = ontahi_test_finish_task.result,
+         revision = task.revision + 1, owner = null, lease_until = null
+   where task.id = execution_id and task.status = 'running'
+     and task.owner = worker_id and task.epoch = expected_epoch
+     and task.revision = expected_revision and task.lease_until > clock_timestamp();
+  return found;
+end;
+$$;
 
 create function public.ontahi_test_lease_task(
   execution_id text, worker_id text, expected_epoch integer
@@ -111,13 +247,14 @@ begin
   pending := execution.checkpoint -> 'eventWait';
   select candidate.* into delivery
     from rpc_task_fixture.deliveries as candidate
+    join rpc_task_fixture.occurrences as event on event.id = candidate.occurrence_id
    where candidate.execution_id = execution.id and candidate.wait_id = pending ->> 'id'
      and (candidate.state = 'pending'
           or (candidate.state = 'claimed' and candidate.lease_until <= clock_timestamp()))
-     and rpc_task_fixture.matches_wait(pending, candidate.occurrence)
+     and rpc_task_fixture.matches_wait(pending, event.event)
    order by candidate.id
    limit 1
-   for update;
+   for update of candidate;
   if not found then return null; end if;
 
   update rpc_task_fixture.deliveries as candidate
@@ -147,6 +284,7 @@ declare
   execution rpc_task_fixture.executions%rowtype;
   delivery rpc_task_fixture.deliveries%rowtype;
   pending jsonb;
+  occurrence jsonb;
   resumed jsonb;
 begin
   -- All consumers lock the execution first. A retry observes the new revision.
@@ -168,23 +306,25 @@ begin
      and claimed.state = 'claimed'
      and claimed.claim_id = ontahi_test_consume_task_event.claim_id
      and claimed.consumer_id = ontahi_test_consume_task_event.consumer_id
-     and rpc_task_fixture.matches_wait(pending, claimed.occurrence)
    for update;
   if not found or delivery.lease_until is null or delivery.lease_until <= clock_timestamp()
     then return null;
   end if;
 
+  select event.event into occurrence
+    from rpc_task_fixture.occurrences as event where event.id = delivery.occurrence_id;
+  if not rpc_task_fixture.matches_wait(pending, occurrence) then return null; end if;
   resumed := jsonb_build_object(
     'version', 1,
     'state', execution.checkpoint -> 'state',
-    'eventOccurrence', delivery.occurrence,
+    'eventOccurrence', occurrence,
     'eventSettled', true,
     'eventResume', jsonb_build_object(
       'kind', 'event', 'waitId', pending ->> 'id',
-      'eventId', delivery.occurrence ->> 'eventId',
-      'eventVersion', delivery.occurrence -> 'eventVersion',
-      'occurrenceId', delivery.occurrence ->> 'occurrenceId',
-      'occurredAt', delivery.occurrence ->> 'occurredAt',
+      'eventId', occurrence ->> 'eventId',
+      'eventVersion', occurrence -> 'eventVersion',
+      'occurrenceId', occurrence ->> 'occurrenceId',
+      'occurredAt', occurrence ->> 'occurredAt',
       'deliveryId', delivery.id, 'subscriptionId', delivery.subscription_id,
       'attempt', delivery.attempt, 'claimId', delivery.claim_id,
       'consumerId', delivery.consumer_id, 'leaseExpiresAt', delivery.lease_until
@@ -206,11 +346,17 @@ end;
 $$;
 
 revoke all on function
+  public.ontahi_test_publish_order_event(text, jsonb),
+  public.ontahi_test_observe_task(text, integer),
+  public.ontahi_test_finish_task(text, text, integer, integer, jsonb),
   public.ontahi_test_lease_task(text, text, integer),
   public.ontahi_test_claim_task_event(text, text, text, integer),
   public.ontahi_test_consume_task_event(text, text, integer, text, text, text, integer)
   from public;
 grant execute on function
+  public.ontahi_test_publish_order_event(text, jsonb),
+  public.ontahi_test_observe_task(text, integer),
+  public.ontahi_test_finish_task(text, text, integer, integer, jsonb),
   public.ontahi_test_lease_task(text, text, integer),
   public.ontahi_test_claim_task_event(text, text, text, integer),
   public.ontahi_test_consume_task_event(text, text, integer, text, text, text, integer)

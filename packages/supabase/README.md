@@ -89,9 +89,11 @@ and renews an execution lease, then claims a retained delivery through PostgREST
 settlement RPC advances the checkpoint and acknowledges the delivery in one request.
 The test verifies fencing after lease expiry, rollback after a forced acknowledgement
 failure, a single winner under concurrent retries, and RLS. It checks the stored resume
-payload against Core's existing Event resume contract. The RPCs belong to the test
-fixture. The released PostgREST adapter still uses its existing Task Storage RPC and a
-separately configured Event runtime.
+payload against Core's existing Event resume contract. It also verifies rollback of an
+application write, occurrence and delivery in a single publication RPC. An independent
+observer reads committed transitions in cursor order and detects a gap in retained history.
+The RPCs belong to the test fixture. The released PostgREST adapter still uses its existing
+Task Storage RPC and a separately configured Event runtime.
 
 ## Task run storage
 

@@ -460,10 +460,37 @@ SQL conditions, row locks, server time and invoker policies at the database boun
 publication and observation complete the proof, compare the resulting commands against the
 direct SQL binding before promoting a shared persistence interface.
 
-The RPCs and tables belong to the fixture. The supported binding still needs publication
-and subscription registration, ordered observation, runnable discovery, worker authorization and
-integration with the shared driver. Migration from the existing PostgREST TaskStorage remains in
-177b.2.
+#### 177b.1 Publication and observation over PostgREST
+
+The same proof starts with a waiting run and publishes a retained Event together with an
+application write in one invoker-rights RPC. It uses waiting runs as existing subscriptions.
+A trigger fails delivery insertion after the order and occurrence were inserted. Neither row
+survives. A successful retry creates one visible delivery and the hidden run receives none.
+The proof then consumes the Event and completes the execution through its current lease.
+
+The observer opens with a committed snapshot and its cursor, then reads pages in sequence
+order. A settlement that rolls back leaves no observation row. A reader can retry a page
+from the same cursor, catch up on two committed transitions, and detect a missing retained
+sequence. The fixture uses single-entry pages to exercise the cursor boundary. Direct SQL
+uses the same baseline, ordered pages, and gap rule behind its Effect stream.
+
+| Shared primitive                          | Direct SQL binding                                                                                                                | PostgREST boundary                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Acquire or renew execution ownership      | Guarded Entity update using status, lease deadline, owner and epoch.                                                              | RPC evaluates the same predicates using database time. The host owns the worker's authorization.                                                                                                               |
+| Persist a checkpoint or settle a wait     | Apply the transition under the current lease. Changes to the delivery, checkpoint and observation use the checked-out connection. | One command per transition with explicit execution revision and fencing values. SQL owns the locks and atomic writes.                                                                                          |
+| Open observations and read after a cursor | Read the committed snapshot and sequence, then read ascending journal pages.                                                      | Same read shapes over HTTP. Core can share cursor progression, reconnect behavior and the gap failure independently of transport.                                                                              |
+| Accept an Event in a business transaction | The Operation runs its writes and Event acceptance inside a transaction supplied by the graph runtime.                            | A host-owned business RPC includes the Event write and fan-out in its database transaction. A portable helper can define Event acceptance semantics, while the RPC owns the business write and its privileges. |
+
+The next interface to evaluate is a worker persistence port with guarded commands and ordered
+observation reads. The runtime can continue to own execution policy and checkpoint projection.
+The direct and RPC implementations should run the same conformance cases for those primitives
+before the port becomes public. General interactive transactions stay a distinct capability
+for adapters that can provide a pinned database connection or equivalent execution boundary.
+
+The RPCs and tables belong to the fixture. A supported binding still needs real subscription
+registration and backfill, retention management, runnable discovery, worker authorization,
+and integration with the shared worker and observation drivers. Migrating existing PostgREST
+TaskStorage data remains in 177b.2.
 
 ### Naming at the boundary
 

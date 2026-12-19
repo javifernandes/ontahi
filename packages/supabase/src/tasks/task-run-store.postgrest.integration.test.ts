@@ -178,7 +178,7 @@ describe('Supabase Task Storage through PostgREST', () => {
     ).resolves.toMatchObject({ reason: 'task_run_not_found' });
   });
 
-  it('fences worker leases and atomically settles a retained Event through PostgREST', async () => {
+  it('publishes, settles and observes a fenced execution through PostgREST', async () => {
     const checkpoint = {
       version: 1,
       state: { step: 'finish', draft: 'durable draft' },
@@ -206,17 +206,69 @@ describe('Supabase Task Storage through PostgREST', () => {
          ('hidden-run', 'waiting', 7, $1, false)`,
       [checkpoint],
     );
-    await administrator.query(
-      `insert into rpc_task_fixture.deliveries
-        (id, execution_id, wait_id, subscription_id, state, occurrence, attempt)
-       values
-        ('original-delivery', 'original-run', 'ready', 'original-subscription', 'pending', $1, 0),
-        ('hidden-delivery', 'hidden-run', 'ready', 'hidden-subscription', 'pending', $1, 0)`,
-      [occurrence],
-    );
-
     const first = new PostgrestClient(baseUrl);
     const second = new PostgrestClient(baseUrl);
+    const deliveryId = 'delivery:original-run:original-event';
+    const publication = { order_id: 'report-order', event: occurrence };
+    const publish = () => first.rpc('ontahi_test_publish_order_event', publication);
+    const publishedRows = async () =>
+      (
+        await administrator.query(
+          `select
+         exists (select 1 from rpc_task_fixture.orders where id = 'report-order') as order_written,
+         exists (select 1 from rpc_task_fixture.occurrences where id = 'original-event') as event_written,
+         (select array_agg(id order by id) from rpc_task_fixture.deliveries
+           where occurrence_id = 'original-event') as deliveries`,
+        )
+      ).rows[0];
+
+    await administrator.query(`
+      create function rpc_task_fixture.reject_publication() returns trigger
+      language plpgsql set search_path = '' as $$
+      begin
+        if exists (select 1 from rpc_task_fixture.orders where id = 'report-order')
+           and exists (select 1 from rpc_task_fixture.occurrences where id = new.occurrence_id) then
+          raise exception 'forced delivery failure after business write and Event acceptance';
+        end if;
+        return new;
+      end;
+      $$;
+      create trigger reject_publication before insert on rpc_task_fixture.deliveries
+      for each row execute function rpc_task_fixture.reject_publication();
+    `);
+    try {
+      const failure = await publish();
+      expect(failure.error).toMatchObject({
+        message: 'forced delivery failure after business write and Event acceptance',
+      });
+      expect(await publishedRows()).toEqual({
+        order_written: false,
+        event_written: false,
+        deliveries: null,
+      });
+    } finally {
+      await administrator.query('drop trigger reject_publication on rpc_task_fixture.deliveries');
+    }
+    await expect(publish()).resolves.toMatchObject({
+      error: null,
+      data: { orderId: 'report-order', occurrenceId: 'original-event' },
+    });
+    expect(await publishedRows()).toEqual({
+      order_written: true,
+      event_written: true,
+      deliveries: [deliveryId],
+    });
+
+    const observe = (afterSequence: number | null, executionId = 'original-run') =>
+      second.rpc('ontahi_test_observe_task', {
+        execution_id: executionId,
+        after_sequence: afterSequence,
+      });
+    await expect(observe(null)).resolves.toMatchObject({
+      error: null,
+      data: { sequence: 0, snapshot: { executionId: 'original-run', status: 'waiting' } },
+    });
+    await expect(observe(null, 'hidden-run')).resolves.toMatchObject({ error: null, data: null });
     const lease = (
       client: PostgrestClient,
       workerId: string,
@@ -272,7 +324,7 @@ describe('Supabase Task Storage through PostgREST', () => {
       expect.arrayContaining([
         null,
         expect.objectContaining({
-          deliveryId: 'original-delivery',
+          deliveryId,
           attempt: 1,
           claimId: expect.any(String),
         }),
@@ -351,6 +403,7 @@ describe('Supabase Task Storage through PostgREST', () => {
         message: 'forced Event acknowledgement failure after checkpoint advance',
       });
       expect(await read()).toEqual(before);
+      await expect(observe(0)).resolves.toMatchObject({ error: null, data: [] });
     } finally {
       await administrator.query(
         'drop trigger reject_acknowledgement on rpc_task_fixture.deliveries',
@@ -377,8 +430,8 @@ describe('Supabase Task Storage through PostgREST', () => {
           leaseExpiresAt: claimed.leaseUntil,
           delivery: {
             kind: 'event-delivery',
-            deliveryId: 'original-delivery',
-            subscriptionId: 'original-subscription',
+            deliveryId,
+            subscriptionId: 'subscription:original-run',
             attempt: 1,
             occurrence,
           },
@@ -392,6 +445,43 @@ describe('Supabase Task Storage through PostgREST', () => {
     expect(after.checkpoint).not.toHaveProperty('eventWait');
     await expect(consume(second)).resolves.toMatchObject({ error: null, data: null });
     expect(await read()).toEqual(after);
+
+    await expect(
+      first.rpc('ontahi_test_finish_task', {
+        execution_id: 'original-run',
+        worker_id: 'second',
+        expected_epoch: 2,
+        expected_revision: 8,
+        result: { report: 'finished' },
+      }),
+    ).resolves.toMatchObject({ error: null, data: true });
+
+    const running = { sequence: 1, snapshot: { executionId: 'original-run', status: 'running' } };
+    const completed = {
+      sequence: 2,
+      snapshot: {
+        executionId: 'original-run',
+        status: 'completed',
+        result: { report: 'finished' },
+      },
+    };
+    const firstPage = await observe(0);
+    expect(firstPage.error).toBeNull();
+    expect(firstPage.data).toEqual([running]);
+    await expect(observe(0)).resolves.toMatchObject({ error: null, data: [running] });
+    const secondPage = await observe(running.sequence);
+    expect(secondPage.error).toBeNull();
+    expect(secondPage.data).toEqual([completed]);
+    await expect(observe(completed.sequence)).resolves.toMatchObject({ error: null, data: [] });
+    await expect(observe(null)).resolves.toMatchObject({ error: null, data: completed });
+
+    await administrator.query(
+      "delete from rpc_task_fixture.observations where execution_id = 'original-run' and sequence = 1",
+    );
+    const lostCursor = await observe(0);
+    expect(lostCursor.error).toMatchObject({
+      message: 'Task observation cursor fell behind the retained history',
+    });
   });
 
   it('rejects unsupported RPC protocol versions and cancellation states', async () => {
