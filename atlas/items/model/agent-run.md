@@ -52,3 +52,20 @@ become durable application state by default.
 A runtime's completed status does not prove that every tool call succeeded or that the
 application's acceptance criteria were satisfied. Agent Run therefore keeps runtime terminal
 evidence distinct from application acceptance evidence.
+
+## Concurrency and input intent
+
+An Agent Runtime adapter is reusable infrastructure, not one exclusive agent. It may start several
+Agent Runs concurrently, each with its own opaque locator, conversation context, environment, and
+authority. Reusing an agent definition shares configuration only. An adapter must expose a lack of
+session isolation or concurrent-run support rather than multiplex unrelated work through one
+context.
+
+Input to a run distinguishes queued continuation from active-turn steering. Queueing waits for the
+current root turn to settle; steering intentionally changes work already in progress. Forking is a
+new Agent Run and locator. Applications select these policies, while Ontahí preserves their intent
+and reports unsupported behavior without approximation.
+
+Provider-session concurrency does not decide access to shared application resources. Task Runtime
+admission, concurrency keys, or Resource leases may serialize runs that target the same mutable
+resource even when their runtime environments are isolated.

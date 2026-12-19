@@ -70,6 +70,12 @@ invented zeroes.
    call succeeded or that application acceptance criteria were met.
 7. **Monitoring projection** presents lifecycle and bounded evidence. Full provider traces, token
    deltas, prompts, credentials, and private reasoning do not become application state by default.
+8. **Runtime adapter** is a reusable integration boundary, not an exclusive agent process. It may
+   start several isolated runtime sessions concurrently.
+9. **Agent definition** is reusable configuration such as model, instructions, and tools. Sharing
+   it does not imply shared conversation state, environment, authority, or Agent Run identity.
+10. **Input intent** distinguishes queued continuation, active-turn steering, and isolated fork.
+    Adapters must not collapse these behaviors into an ambiguous `send` operation.
 
 ## Scope
 
@@ -91,6 +97,8 @@ invented zeroes.
    runtime before promoting a public package API.
 9. Use Atlas as consumer evidence while keeping Plan, board, Pull Request, CI, and evidence-binding
    vocabulary out of Ontahí packages.
+10. Define concurrency and admission semantics separately for adapter capacity, provider session
+    turns, subagent work, and application resources.
 
 ## Non-Goals
 
@@ -118,6 +126,8 @@ type AgentRuntimeCapabilities = {
   recoverHistory: boolean;
   recoverPendingAction: boolean;
   artifacts: boolean;
+  concurrentRuns: boolean;
+  inputIntents: readonly ('queue' | 'steer')[];
 };
 
 type AgentRuntime = {
@@ -129,13 +139,28 @@ type AgentRuntime = {
 type AgentRuntimeRun = {
   locator: JsonValue;
   events: AsyncIterable<AgentRuntimeEvent>;
-  send?(input: AgentRunInput): Promise<'accepted' | 'uncertain'>;
+  send?(input: AgentRunInput & { intent: 'queue' | 'steer' }): Promise<'accepted' | 'uncertain'>;
   cancel?(): Promise<'accepted' | 'uncertain'>;
 };
 ```
 
 `locator` is serializable server-only adapter state. Public protocol projections expose Ontahí run
 identity, normalized lifecycle and authorized evidence, never the locator or credentials.
+
+Starting two runs through one `AgentRuntime` does not imply that they share context. Each start must
+return an independently owned locator unless the caller explicitly continues an existing run. A
+runtime lacking concurrent or isolated sessions exposes that restriction through capabilities and
+admission; it must not multiplex unrelated work through one shared context.
+
+Only one root turn may be active in some provider sessions. Input delivered during that turn may
+steer it rather than create a later turn, while other providers may queue or reject it. Ontahí
+therefore preserves `queue` and `steer` as different requested intents. A fork is a new Task/Agent
+Run and locator, not another input mode on the existing run.
+
+Runtime concurrency is distinct from application-resource concurrency. Independent sandboxes can
+still contend for the same repository branch, database row, deployment, device, or external side
+effect. Durable admission should compose application-supplied concurrency keys or resource leases
+instead of teaching the generic adapter about Git or Atlas Plans.
 
 ### Lifecycle mapping
 
@@ -182,6 +207,9 @@ progress, which belong to a reusable Agent projection, and which remain Atlas ap
 - [x] Record the Atlas OpenAI-hosted smoke proof and its lifecycle distinctions.
 - [ ] Add post-terminal Turn retrieval to reconcile best-effort usage and measured latency.
 - [ ] Exercise one follow-up turn, one action-required outcome, cancellation, and interrupted stream.
+- [ ] Start two concurrent OpenAI-hosted runs and verify distinct session, turn, environment, and
+      conversation identity.
+- [ ] Exercise queued continuation separately from explicit active-turn steering.
 - [ ] Compare the resulting contract with Plan 178's `AssistantEngineTurn` and existing Task Run
       observation before adding a public API.
 
@@ -191,6 +219,8 @@ progress, which belong to a reusable Agent projection, and which remain Atlas ap
 - [ ] Translate provider progress, action-required, terminal outcome, and usage into existing Task
       runtime contracts.
 - [ ] Prove reconnect and post-terminal reconciliation without replaying accepted work.
+- [ ] Prove admission can limit a shared application resource without forcing unrelated runs to
+      share one runtime session.
 - [ ] Show the same run through Runtime Protocol and Devtools using bounded evidence.
 - [ ] Verify provider-neutral telemetry span parentage, latency, and terminal outcomes.
 
@@ -215,6 +245,8 @@ progress, which belong to a reusable Agent projection, and which remain Atlas ap
 - [ ] At least two runtimes exercise the promoted seam.
 - [ ] Atlas can render its product-specific board from the generic observation without importing
       Atlas concepts into Ontahí.
+- [ ] Concurrent runs do not share provider context or locators, and same-session input preserves
+      explicit queue versus steer intent.
 
 ## Decisions
 
@@ -227,6 +259,12 @@ progress, which belong to a reusable Agent projection, and which remain Atlas ap
    recovery, supervision, or evidence.
 6. Keep Plan 178 focused on participant-facing Assistant conversations. Background delegated work
    may use its engine lessons and Interaction contracts without becoming a Conversation.
+7. A runtime adapter is reusable across concurrent Agent Runs; isolation belongs to each run's
+   locator and environment, not to constructing one adapter instance per agent.
+8. Preserve queue, steer, and fork as distinct intents. Applications choose defaults; adapters
+   report unsupported semantics rather than approximating them silently.
+9. Govern provider quotas and shared application resources independently. Runtime-session
+   isolation does not eliminate contention over external effects.
 
 ## Open Questions
 
@@ -239,9 +277,25 @@ progress, which belong to a reusable Agent projection, and which remain Atlas ap
 5. How should a runtime completion be evaluated against application acceptance criteria without
    making evaluation provider-specific?
 6. Which artifact references can be portable without imposing a universal storage system?
+7. Should generic admission reuse Task Runtime concurrency keys, Resource authority leases, or a
+   smaller composition of both?
+8. Which concurrency limits are discoverable provider capabilities versus host policy and dynamic
+   quota evidence?
 
 ## Closure / Evolution
 
 Not closed. Atlas Plan 166 is the first adoption proof. The next checkpoint is post-terminal usage
 reconciliation plus one action-required or continuation case before implementing an Ontahí package
 surface.
+
+### 2026-12-18 — concurrency and session isolation checkpoint
+
+Atlas's product exploration exposed an important boundary: one runtime adapter can start many
+Agent Runs, while each independent run owns a distinct provider session, context, and environment.
+Concurrent runs therefore do not steer or interrupt each other. Steering is a same-session,
+active-root-turn behavior; a queued continuation and a new isolated fork are different intents.
+
+Ontahí must model provider capacity, per-session turn serialization, and contention over application
+resources as separate concerns. Provider rate limits or host budgets may queue otherwise isolated
+runs. Application-supplied concurrency keys or leases may serialize work targeting one mutable
+resource without coupling the generic contract to repositories or another product domain.
