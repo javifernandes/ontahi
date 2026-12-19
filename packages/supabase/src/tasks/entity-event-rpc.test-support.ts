@@ -1,9 +1,14 @@
+import { deferredTaskRuntimeName } from '@ontahi/core/runtime/server/tasks';
+
 // Test-only RPCs for the transaction and observation boundaries of durable executions.
 export const entityEventRpcFixtureSql = `
 create schema rpc_task_fixture;
 
 create table rpc_task_fixture.executions (
   id text primary key,
+  task_id text,
+  run_id text,
+  attributes jsonb not null default '{}'::jsonb,
   status text not null,
   revision integer not null,
   observation_sequence integer not null default 0,
@@ -383,6 +388,69 @@ begin
 end;
 $$;
 
+create function rpc_task_fixture.checkpoint_source(task rpc_task_fixture.executions)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select task.attributes || jsonb_build_object(
+    'taskId', task.task_id, 'runId', task.run_id,
+    'status', task.status, 'checkpoint', task.checkpoint, 'result', task.result,
+    'runtime', jsonb_build_object('name', '${deferredTaskRuntimeName}'),
+    'trigger', jsonb_build_object('cause', 'system'),
+    'updatedAt', statement_timestamp()
+  );
+$$;
+
+create function public.ontahi_test_load_checkpoint(
+  execution_id text, worker_id text, expected_epoch integer
+)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select rpc_task_fixture.checkpoint_source(task)
+    from rpc_task_fixture.executions as task
+   where task.id = execution_id and task.owner = worker_id
+     and task.epoch = expected_epoch and task.lease_until > statement_timestamp();
+$$;
+
+create function public.ontahi_test_list_checkpoint_runs(task_ids text[], page_size integer)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object('taskId', candidate.task_id, 'runId', candidate.run_id)
+    order by candidate.id), '[]'::jsonb)
+    from (
+      select task.id, task.task_id, task.run_id
+        from rpc_task_fixture.executions as task
+       where task.task_id = any(task_ids) and (task.lease_until is null or task.lease_until <= statement_timestamp())
+         and (task.status in ('queued', 'running') or (
+           task.status = 'waiting' and task.checkpoint ? 'eventWait' and exists (
+             select 1 from rpc_task_fixture.deliveries as delivery
+             join rpc_task_fixture.occurrences as event on event.id = delivery.occurrence_id
+            where delivery.execution_id = task.id
+              and delivery.wait_id = task.checkpoint #>> '{eventWait,id}'
+              and rpc_task_fixture.matches_wait(task.checkpoint -> 'eventWait', event.event)
+              and (delivery.state = 'pending'
+                   or (delivery.state = 'claimed' and delivery.lease_until <= statement_timestamp()))
+           )
+         ))
+       order by task.id
+       limit least(greatest(page_size, 0), 64)
+    ) as candidate;
+$$;
+
+revoke all on function rpc_task_fixture.checkpoint_source(rpc_task_fixture.executions) from public;
+grant execute on function rpc_task_fixture.checkpoint_source(rpc_task_fixture.executions) to task_user;
+
 create function public.ontahi_test_write_checkpoint(
   execution_id text, worker_id text, expected_epoch integer, changes jsonb
 )
@@ -396,7 +464,8 @@ declare
   execution rpc_task_fixture.executions%rowtype;
   next_status text := changes ->> 'status';
 begin
-  if changes - array['status', 'checkpoint', 'result'] <> '{}'::jsonb then
+  if changes - array['status', 'checkpoint', 'result', 'progress', 'startedAt',
+                     'completedAt', 'error', 'executionMetadata'] <> '{}'::jsonb then
     raise exception 'Unsupported checkpoint write in the PostgREST conformance fixture';
   end if;
   update rpc_task_fixture.executions as task
@@ -406,19 +475,21 @@ begin
                     then nullif(changes -> 'checkpoint', 'null'::jsonb)
                     else task.checkpoint end,
          result = coalesce(changes -> 'result', task.result),
-         owner = case when next_status = 'completed' then null else task.owner end,
-         lease_until = case when next_status = 'completed' then null else task.lease_until end
+         attributes = task.attributes || (changes - array['status', 'checkpoint', 'result']),
+         owner = case when next_status in ('completed', 'waiting', 'failed', 'cancelled') then null else task.owner end,
+         lease_until = case when next_status in ('completed', 'waiting', 'failed', 'cancelled') then null else task.lease_until end
    where task.id = execution_id and task.owner = worker_id and task.epoch = expected_epoch
      and task.lease_until > clock_timestamp()
    returning * into execution;
   if not found then return null; end if;
-  return jsonb_build_object('status', execution.status, 'checkpoint', execution.checkpoint,
-                            'result', execution.result, 'updatedAt', clock_timestamp());
+  return rpc_task_fixture.checkpoint_source(execution);
 end;
 $$;
 
 revoke all on function
   public.ontahi_test_claim_checkpoint(text, text),
+  public.ontahi_test_load_checkpoint(text, text, integer),
+  public.ontahi_test_list_checkpoint_runs(text[], integer),
   public.ontahi_test_write_checkpoint(text, text, integer, jsonb),
   public.ontahi_test_publish_order_event(text, jsonb),
   public.ontahi_test_observe_task(text, integer),
@@ -429,6 +500,8 @@ revoke all on function
   from public;
 grant execute on function
   public.ontahi_test_claim_checkpoint(text, text),
+  public.ontahi_test_load_checkpoint(text, text, integer),
+  public.ontahi_test_list_checkpoint_runs(text[], integer),
   public.ontahi_test_write_checkpoint(text, text, integer, jsonb),
   public.ontahi_test_publish_order_event(text, jsonb),
   public.ontahi_test_observe_task(text, integer),

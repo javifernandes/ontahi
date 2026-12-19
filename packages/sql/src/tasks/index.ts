@@ -4,3 +4,4 @@ export type {
   CheckpointLease,
   CheckpointPersistence,
 } from './checkpoint-persistence.js';
+export { runFencedCheckpoint, type CheckpointAttempt } from './checkpoint-driver.js';

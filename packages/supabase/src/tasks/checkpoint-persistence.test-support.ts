@@ -1,77 +1,23 @@
-import type { TaskRunSource } from '@ontahi/core/runtime/server';
-import { deferredTaskRuntimeName } from '@ontahi/core/runtime/server/tasks';
 import type { PostgrestClient } from '@supabase/postgrest-js';
-import { Effect } from 'effect';
 import type { Client } from 'pg';
 import { expect } from 'vitest';
 
-import type {
-  CheckpointLease,
-  CheckpointPersistence,
-} from '../../../sql/src/tasks/checkpoint-persistence.js';
 import {
   checkpointRef,
   verifyCheckpointPersistence,
 } from '../../../sql/src/tasks/checkpoint-persistence.test-support.js';
 
-const lost = { reason: 'task_worker_lease_lost', message: 'The worker no longer owns this run.' };
-const runtime = { name: deferredTaskRuntimeName };
-const id = ({ taskId, runId }: ReturnType<typeof checkpointRef>) => JSON.stringify([taskId, runId]);
+import { createSupabaseCheckpointWorker } from './checkpoint-worker.js';
 
-const createRpcCheckpointPersistence = (
-  client: PostgrestClient,
-  workerId: string,
-): CheckpointPersistence => {
-  const rpc = <T>(name: string, command: Record<string, unknown>) =>
-    Effect.tryPromise({
-      try: async () => {
-        const { data, error } = await client.rpc(name, command);
-        if (error) throw new Error(error.message);
-        return data as T | null;
-      },
-      catch: cause => ({
-        reason: 'task_run_store_failed',
-        message: cause instanceof Error ? cause.message : String(cause),
-      }),
-    });
-
-  return {
-    claim: ref =>
-      rpc<{ lease: CheckpointLease }>('ontahi_test_claim_checkpoint', {
-        execution_id: id(ref),
-        worker_id: workerId,
-      }).pipe(Effect.map(result => result ?? undefined)),
-    renew: (ref, lease) =>
-      rpc('ontahi_test_lease_task', {
-        execution_id: id(ref),
-        worker_id: workerId,
-        expected_epoch: lease.epoch,
-      }).pipe(Effect.flatMap(result => (result ? Effect.void : Effect.fail(lost)))),
-    write: (ref, lease, changes) =>
-      rpc<Pick<TaskRunSource, 'status' | 'checkpoint' | 'result' | 'updatedAt'>>(
-        'ontahi_test_write_checkpoint',
-        {
-          execution_id: id(ref),
-          worker_id: workerId,
-          expected_epoch: lease.epoch,
-          changes,
-        },
-      ).pipe(
-        Effect.flatMap(result =>
-          result
-            ? Effect.succeed({
-                ...result,
-                checkpoint: result.checkpoint ?? undefined,
-                ...ref,
-                input: undefined,
-                trigger: { cause: 'system' },
-                runtime,
-              })
-            : Effect.fail(lost),
-        ),
-      ),
-  };
+export const checkpointRpcNames = {
+  claim: 'ontahi_test_claim_checkpoint',
+  load: 'ontahi_test_load_checkpoint',
+  renew: 'ontahi_test_lease_task',
+  write: 'ontahi_test_write_checkpoint',
+  listRunnable: 'ontahi_test_list_checkpoint_runs',
 };
+
+const id = ({ taskId, runId }: ReturnType<typeof checkpointRef>) => JSON.stringify([taskId, runId]);
 
 export const verifyPostgrestCheckpointPersistence = async ({
   administrator,
@@ -87,13 +33,23 @@ export const verifyPostgrestCheckpointPersistence = async ({
   let originalDeadline: Date;
 
   await verifyCheckpointPersistence({
-    first: createRpcCheckpointPersistence(first, 'contract-first'),
-    second: createRpcCheckpointPersistence(second, 'contract-second'),
+    first: createSupabaseCheckpointWorker({
+      tasks: [],
+      client: first,
+      workerId: 'contract-first',
+      rpcNames: checkpointRpcNames,
+    }).checkpointPersistence,
+    second: createSupabaseCheckpointWorker({
+      tasks: [],
+      client: second,
+      workerId: 'contract-second',
+      rpcNames: checkpointRpcNames,
+    }).checkpointPersistence,
     async seed(ref, checkpoint) {
       await administrator.query(
-        `insert into rpc_task_fixture.executions (id, status, revision, checkpoint, worker_visible)
-         values ($1, $2, 0, $3, true)`,
-        [id(ref), checkpoint.eventWait ? 'waiting' : 'queued', checkpoint],
+        `insert into rpc_task_fixture.executions (id, status, revision, checkpoint, worker_visible, task_id, run_id)
+         values ($1, $2, 0, $3, true, $4, $5)`,
+        [id(ref), checkpoint.eventWait ? 'waiting' : 'queued', checkpoint, ref.taskId, ref.runId],
       );
     },
     async moveBeforeRenewal() {

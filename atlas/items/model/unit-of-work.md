@@ -130,6 +130,11 @@ the server runtime advances the Entity checkpoint and acknowledges the retained 
 transaction under a dedicated role. Public Graph requests continue through PostgREST under
 its own role and row-level policies.
 
+The [PostgREST-only checkpoint worker](../../../plans/backlog/177b-shared-storage-unit-of-work.md#shared-checkpoint-persistence-contract)
+uses the same fenced execution driver as the direct SQL worker. Its claim RPC owns the
+transaction that settles a pending Event and advances the checkpoint. Subsequent
+checkpoint loads and writes validate the lease on the server.
+
 Child UnitOfWorks own fresh Ref-resolution stores. A transaction therefore cannot leak values read
 through its scoped runtime into the restored parent after commit or rollback. Durable workflow
 steps and browser/client normalized caches remain separate future boundaries; the server store is

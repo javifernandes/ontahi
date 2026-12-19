@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  defineTask,
+  defineTaskExecution,
+  defineTaskExecutionStep,
+} from '@ontahi/core/runtime/server';
+import {
   createTaskEventResume,
   verifyTaskStorageConformance,
 } from '@ontahi/core/runtime/server/tasks';
@@ -17,7 +22,11 @@ import {
 } from 'testcontainers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { verifyPostgrestCheckpointPersistence } from './checkpoint-persistence.test-support.js';
+import {
+  checkpointRpcNames,
+  verifyPostgrestCheckpointPersistence,
+} from './checkpoint-persistence.test-support.js';
+import { createSupabaseCheckpointWorker } from './checkpoint-worker.js';
 import { entityEventRpcFixtureSql } from './entity-event-rpc.test-support.js';
 import { supabaseTaskClaimRpcSql } from './task-claim-rpc-sql.js';
 import {
@@ -491,6 +500,111 @@ describe('Supabase Task Storage through PostgREST', () => {
       first: new PostgrestClient(baseUrl),
       second: new PostgrestClient(baseUrl),
     });
+  });
+
+  it('runs queued checkpoints and retained Event continuations with the Supabase worker', async () => {
+    let preparations = 0;
+    const task = defineTask<undefined, string>({
+      id: 'SupabaseWorker.prepareReport',
+      run: () => Effect.dieMessage('Expected explicit checkpoint steps.'),
+      execution: defineTaskExecution<
+        undefined,
+        { step: 'prepare' } | { step: 'finish'; draft: string },
+        string
+      >({
+        initial: () => ({ step: 'prepare' }),
+        steps: {
+          prepare: defineTaskExecutionStep({
+            run: () =>
+              Effect.sync(() => {
+                preparations += 1;
+                return {
+                  kind: 'continue' as const,
+                  state: { step: 'finish' as const, draft: 'persisted draft' },
+                };
+              }),
+          }),
+          finish: defineTaskExecutionStep({
+            run: ({ state, event }) =>
+              state.step === 'finish'
+                ? Effect.succeed({ kind: 'complete', result: event?.occurrenceId ?? state.draft })
+                : Effect.dieMessage('Expected persisted draft.'),
+          }),
+        },
+      }),
+    });
+    const queued = { taskId: task.id, runId: 'queued' };
+    const waiting = { taskId: task.id, runId: 'waiting' };
+    for (const ref of [queued, waiting]) {
+      const isWaiting = ref === waiting;
+      await administrator.query(
+        `insert into rpc_task_fixture.executions
+         (id, task_id, run_id, status, revision, checkpoint, worker_visible)
+         values ($1, $2, $3, $4, 0, $5, true)`,
+        [
+          JSON.stringify([ref.taskId, ref.runId]),
+          ref.taskId,
+          ref.runId,
+          isWaiting ? 'waiting' : 'queued',
+          isWaiting
+            ? {
+                version: 1,
+                state: { step: 'finish', draft: 'retained draft' },
+                eventWait: { id: 'ready', eventId: 'WorkerReportReady', eventVersion: 1 },
+              }
+            : { version: 1, state: { step: 'prepare' } },
+        ],
+      );
+    }
+    const firstClient = new PostgrestClient(baseUrl);
+    const secondClient = new PostgrestClient(baseUrl);
+    const first = createSupabaseCheckpointWorker({
+      client: firstClient,
+      workerId: 'worker-a',
+      rpcNames: checkpointRpcNames,
+      tasks: [task],
+    });
+    const second = createSupabaseCheckpointWorker({
+      client: secondClient,
+      workerId: 'worker-b',
+      rpcNames: checkpointRpcNames,
+      tasks: [task],
+    });
+    const run = Effect.runPromise;
+    const results = await Promise.all([run(first.runOnce()), run(second.runOnce())]);
+    expect(results.filter(Boolean)).toEqual([queued]);
+    expect(preparations).toBe(1);
+    await expect(run(first.runOnce())).resolves.toBeUndefined();
+
+    const occurrenceId = 'worker-original-event';
+    const published = await firstClient.rpc('ontahi_test_publish_order_event', {
+      order_id: 'worker-order',
+      event: {
+        kind: 'event-occurrence',
+        occurrenceId,
+        eventId: 'WorkerReportReady',
+        eventVersion: 1,
+        occurredAt: '2026-10-15T00:00:00.000Z',
+        payload: {},
+      },
+    });
+    expect(published.error).toBeNull();
+
+    const resumed = await Promise.all([run(first.runOnce()), run(second.runOnce())]);
+    expect(resumed.filter(Boolean)).toEqual([waiting]);
+    const states = await administrator.query(
+      'select run_id, status, checkpoint, result from rpc_task_fixture.executions where task_id = $1 order by run_id',
+      [task.id],
+    );
+    expect(states.rows).toEqual([
+      { run_id: 'queued', status: 'completed', checkpoint: null, result: 'persisted draft' },
+      { run_id: 'waiting', status: 'completed', checkpoint: null, result: occurrenceId },
+    ]);
+    const delivered = await administrator.query(
+      'select state, attempt from rpc_task_fixture.deliveries where occurrence_id = $1',
+      [occurrenceId],
+    );
+    expect(delivered.rows).toEqual([{ state: 'acknowledged', attempt: 1 }]);
   });
 
   it('rejects unsupported RPC protocol versions and cancellation states', async () => {

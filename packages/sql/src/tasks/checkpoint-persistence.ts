@@ -14,6 +14,8 @@ export type CheckpointChanges = Omit<Partial<TaskRunSource>, 'checkpoint'> & {
 export type CheckpointPersistence = {
   // A claim can settle a pending Event. In that case the checkpoint and delivery commit together.
   claim(ref: TaskRunIdentity): Effect.Effect<{ lease?: CheckpointLease } | undefined, TaskFailure>;
+  /** Load the current source only while this worker still owns the lease. */
+  load(ref: TaskRunIdentity, lease: CheckpointLease): Effect.Effect<TaskRunSource, TaskFailure>;
   renew(ref: TaskRunIdentity, lease: CheckpointLease): Effect.Effect<void, TaskFailure>;
   write(
     ref: TaskRunIdentity,

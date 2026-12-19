@@ -56,8 +56,10 @@ export async function verifyCheckpointPersistence(scenario: CheckpointConformanc
   if (!recovered) throw new Error('Second worker did not recover the run.');
   expect(recovered.epoch).toBe(initial.epoch + 1);
   expect(await scenario.read(fencing)).toMatchObject({ status: 'running', checkpoint: draft });
+  await expect(run(second.load(fencing, recovered))).resolves.toMatchObject({ checkpoint: draft });
   for (const stale of [
     first.renew(fencing, initial),
+    first.load(fencing, initial),
     first.write(fencing, initial, { status: 'completed', result: 'stale write' }),
   ]) {
     expect(await run(Effect.either(stale))).toMatchObject({

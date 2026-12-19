@@ -51,6 +51,7 @@
   },
   "dependencies": {
     "@ontahi/core": "workspace:*",
+    "@ontahi/sql": "workspace:*",
     "effect": "^3.21.0"
   },
   "devDependencies": {

@@ -504,10 +504,18 @@ Keep observer cursor reads and application-owned atomic Event publication as sep
 capabilities. General interactive Graph transactions remain available to adapters that
 can provide a pinned connection or equivalent execution boundary.
 
-The RPCs and tables belong to the fixture. A supported binding still needs real subscription
-registration and backfill, retention management, runnable discovery, worker authorization,
-and integration with the shared worker and observation drivers. Migrating existing PostgREST
-TaskStorage data remains in 177b.2.
+The Supabase worker now uses `CheckpointPersistence` over PostgREST and shares the fenced
+execution and heartbeat driver with direct SQL. The conformance scenario calls the same
+persistence instance used by that worker. A separate end-to-end case uses two worker
+instances to discover and finish a queued run and resume a retained Event once, without a
+PostgreSQL client in either worker. Fenced reads before each step prevent an old worker
+from dispatching another step after takeover.
+
+The host supplies the RPCs and the authorization that binds worker identities to its
+database roles. The test fixture supplies an executable reference for that contract.
+Admission, subscription registration and backfill, retention, complete discovery
+pagination, timer and Interaction control, and a supported rollout remain follow-ups.
+Migrating existing PostgREST TaskStorage data remains in 177b.2.
 
 ### Naming at the boundary
 

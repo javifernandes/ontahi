@@ -96,8 +96,44 @@ The RPC fixture also exercises the experimental `CheckpointPersistence` contract
 `@ontahi/sql/tasks`. The PostgreSQL binding exposes it as `binding.checkpointPersistence`;
 the PostgREST fixture implements the same methods over HTTP. Both run the shared conformance
 scenario for lease renewal, fenced takeover, checkpoint recovery, and atomic Event settlement.
-The released PostgREST adapter still uses its existing Task Storage RPC and a separately
-configured Event runtime.
+The PostgREST-only worker can use a host-installed implementation of those RPCs directly:
+
+```ts
+import { createSupabaseCheckpointWorker } from '@ontahi/supabase/tasks';
+import { Effect } from 'effect';
+
+const worker = createSupabaseCheckpointWorker({
+  client: workerClient,
+  workerId,
+  tasks: [PrepareReport],
+  renewalIntervalMs: 1_000,
+});
+
+await Effect.runPromise(worker.runWorker({ pollIntervalMs: 1_000 }), { signal });
+```
+
+Use a trusted worker session and a distinct identity per live worker. Keep the renewal interval
+shorter than the database lease. The host owns RPC installation, grants, RLS, run admission, and
+Event publication. The worker supports executing already-admitted explicit checkpoints and
+resuming Events settled by the claim RPC. A Task that parks on a new Event also needs the host's
+Event declarations and durable Event runtime. This worker currently leaves timers, interaction
+responses and discovery pagination outside its PostgREST slice.
+
+The default RPC names and response contract are:
+
+| RPC                           | Accepted input and response                                                                                                                                                                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ontahi_list_checkpoint_runs` | `task_ids` and `page_size`. Return eligible Task refs as `{ taskId, runId }[]`.                                                                                                                                                                   |
+| `ontahi_claim_checkpoint`     | `execution_id` and `worker_id`. Return `null` for no work, `{ lease: null }` for a settled wait with no continuation, or `{ lease: { id, epoch } }`. Settle a matching retained Event in the same transaction as acquiring and advancing its run. |
+| `ontahi_load_checkpoint`      | The execution and worker identity, plus `expected_epoch`. Return the current `TaskRunSource` under that fence or `null` if ownership was lost.                                                                                                    |
+| `ontahi_renew_checkpoint`     | The same fence. Return `{ epoch }` for successful renewal, or `null` if ownership was lost.                                                                                                                                                       |
+| `ontahi_write_checkpoint`     | The same fence and `changes`. Return the committed `TaskRunSource` or `null` if ownership was lost. Omit `checkpoint` to preserve it, and use `null` to clear it.                                                                                 |
+
+`execution_id` is the JSON encoding of `[taskId, runId]`. Hosts can override the names
+with `rpcNames`. The [integration fixture](src/tasks/entity-event-rpc.test-support.ts)
+illustrates the RPC behavior against disposable tables. Adapt it to the application's
+schema and worker permissions before deployment. The legacy `createSupabaseTaskStorage`
+continues to use its own Task Storage RPC.
 
 ## Task run storage
 
