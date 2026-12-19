@@ -1,12 +1,15 @@
-import { field } from '@ontahi/core';
+import { field, graphSchema } from '@ontahi/core';
 import {
   createSystemTaskTrigger,
+  defineEvent,
   defineTaskExecution,
   defineTaskExecutionStep,
   entity,
   ontahi,
+  type AnyEventDeclaration,
   type AnyOntahiEntityDeclaration,
 } from '@ontahi/core/runtime/server';
+import { taskEventWaitSubscriptionId } from '@ontahi/core/runtime/server/tasks';
 import { Cause, Deferred, Effect, Exit } from 'effect';
 import { expect } from 'vitest';
 
@@ -18,12 +21,19 @@ type OpenBinding = (options: { leaseMs: number; now: () => number }) => Binding 
 const run = Effect.runPromise;
 const actor = { kind: 'system' } as const;
 
-const mount = async (open: OpenBinding, now: () => number, Job: AnyOntahiEntityDeclaration) => {
+const mount = async (
+  open: OpenBinding,
+  now: () => number,
+  Job: AnyOntahiEntityDeclaration,
+  events: readonly AnyEventDeclaration[] = [],
+) => {
   const backend = await open({ leaseMs: 10, now });
   const app = ontahi({
     storage: backend.storage,
     entities: [backend.entity, Job],
     tasks: backend.tasks,
+    eventRuntime: backend.eventRuntime,
+    events,
   });
   const start = async (operationId: string) => {
     const operation = app.resolveOperation(operationId);
@@ -258,4 +268,133 @@ export async function verifyEntityTaskTimer(open: OpenBinding) {
     await run(Deferred.succeed(release, undefined));
     await Promise.allSettled([secondAttempt, thirdAttempt]);
   }
+}
+
+export async function verifyEntityTaskRetainedEvent(
+  open: OpenBinding,
+  failAfterAcknowledgement: () => Promise<() => Promise<void>>,
+) {
+  const Ready = defineEvent({
+    id: 'EntityTaskReportReady',
+    version: 1,
+    description: 'A retained report callback.',
+    payload: graphSchema.object({ report: graphSchema.string() }),
+  });
+  let continuations = 0;
+  let seeCommittedConsumption: () => Promise<void> = async () => {
+    throw new Error('Missing transaction observer');
+  };
+  type State = { step: 'wait'; draft: string };
+  const Job = entity({
+    name: 'EntityTaskRetainedEvent',
+    fields: { id: field.id() },
+    operations: ({ operation }) => ({
+      waitForReport: operation({
+        durable: {
+          runtime: 'in-process',
+          trigger: createSystemTaskTrigger({ actor }),
+          execution: defineTaskExecution<object, State, string>({
+            initial: () => ({ step: 'wait', draft: 'draft' }),
+            steps: {
+              wait: defineTaskExecutionStep({
+                run: ({ state, event }) =>
+                  Effect.promise(async () => {
+                    if (event) {
+                      const { payload } = event;
+                      if (
+                        typeof payload !== 'object' ||
+                        !payload ||
+                        !('report' in payload) ||
+                        typeof payload.report !== 'string'
+                      )
+                        throw new Error('Invalid retained report');
+                      await seeCommittedConsumption();
+                      continuations += 1;
+                      return {
+                        kind: 'complete',
+                        result: `${state.draft}: ${payload.report}`,
+                      };
+                    }
+                    return {
+                      kind: 'event',
+                      state,
+                      event: {
+                        id: 'report-wait',
+                        declaration: Ready,
+                        correlation: { requestId: 'report-1' },
+                      },
+                    };
+                  }),
+              }),
+            },
+          }),
+        },
+        run: () => Effect.dieMessage('Expected checkpoint execution'),
+      }),
+    }),
+  });
+
+  const first = await mount(open, () => 100, Job, [Ready]);
+  const ref = await first.start('EntityTaskRetainedEvent.waitForReport');
+  await expect(run(first.runNextCheckpoint())).resolves.toEqual(ref);
+  const waiting = await run(first.tasks.storage.loadSource(ref));
+  expect(waiting).toMatchObject({
+    status: 'waiting',
+    checkpoint: { eventWait: { id: 'report-wait' } },
+  });
+  await expect(run(first.runNextCheckpoint())).resolves.toBeUndefined();
+
+  const runtime = first.eventRuntime;
+  if (!runtime?.deliveryInspection)
+    throw new Error('Expected a retained Event runtime with inspection.');
+  const occurrence = await runtime.accept({
+    ...Ready.emit({ report: 'approved' }),
+    correlation: { requestId: 'report-1' },
+  });
+  const subscription = taskEventWaitSubscriptionId(ref, 'report-wait');
+  const inspect = () => runtime.deliveryInspection!.inspect(subscription, { limit: 10 });
+  seeCommittedConsumption = async () => {
+    await expect(run(first.tasks.storage.loadSource(ref))).resolves.toMatchObject({
+      status: 'running',
+      checkpoint: { eventSettled: true, eventResume: { occurrenceId: occurrence.occurrenceId } },
+    });
+    await expect(inspect()).resolves.toMatchObject([
+      { occurrenceId: occurrence.occurrenceId, state: 'acknowledged', attempt: 1 },
+    ]);
+  };
+  await expect(inspect()).resolves.toMatchObject([
+    { occurrenceId: occurrence.occurrenceId, state: 'pending', attempt: 0 },
+  ]);
+
+  const second = await mount(open, () => 101, Job, [Ready]);
+  const removeFailure = await failAfterAcknowledgement();
+  try {
+    const failed = await run(Effect.either(second.runNextCheckpoint()));
+    expect(failed).toMatchObject({
+      _tag: 'Left',
+      left: { cause: expect.stringContaining('forced event consumption rollback') },
+    });
+    expect(await run(first.tasks.storage.loadSource(ref))).toEqual(waiting);
+    await expect(inspect()).resolves.toMatchObject([
+      { occurrenceId: occurrence.occurrenceId, state: 'pending', attempt: 0 },
+    ]);
+    expect(continuations).toBe(0);
+  } finally {
+    await removeFailure();
+  }
+
+  const third = await mount(open, () => 101, Job, [Ready]);
+  const outcomes = await Promise.all([
+    run(second.runNextCheckpoint()),
+    run(third.runNextCheckpoint()),
+  ]);
+  expect(outcomes.filter(Boolean)).toEqual([ref]);
+  await expect(first.app.getTaskSnapshot(ref)).resolves.toMatchObject({
+    status: 'completed',
+    result: 'draft: approved',
+  });
+  await expect(inspect()).resolves.toMatchObject([
+    { occurrenceId: occurrence.occurrenceId, state: 'acknowledged', attempt: 1 },
+  ]);
+  expect(continuations).toBe(1);
 }

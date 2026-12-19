@@ -1,22 +1,31 @@
+import { toTaskFailure } from '@ontahi/core/runtime/server/tasks';
 import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql';
+import { Effect } from 'effect';
 import type { Pool } from 'pg';
 
 import { PostgresDataGraphError } from '../data-graph/runtime-error.js';
 import {
-  createPostgresDataGraphStorage,
+  preparePostgresDataGraphStorage,
   type PostgresDataGraphStorage,
 } from '../data-graph/storage.js';
-import { inTransaction } from '../events/runtime.js';
+import {
+  createPostgresEventRuntime,
+  createTaskWorkerEventRuntime,
+  inTransaction,
+} from '../events/runtime.js';
+import { createPostgresEventSchemaSql } from '../events/schema.js';
 
 /** Opt-in PostgreSQL persistence for explicit checkpoints, driven by known run identity. */
 export const createPostgresEntityTasks = async ({
   pool,
   leaseMs,
   now,
+  retainedEvents = false,
 }: {
   pool: Pick<Pool, 'connect' | 'query'>;
   leaseMs?: number;
   now?: () => number;
+  retainedEvents?: boolean;
 }): Promise<EntityTaskBinding<PostgresDataGraphStorage>> => {
   await inTransaction(pool, async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('ontahi.task-executions.schema'))");
@@ -45,9 +54,34 @@ export const createPostgresEntityTasks = async ({
     CREATE INDEX IF NOT EXISTS ontahi_task_executions_subject
       ON ontahi_task_executions (subject_type, subject_id, created_at DESC, id);
     `);
+    if (retainedEvents) {
+      for (const statement of createPostgresEventSchemaSql()) {
+        await client.query(statement.replace(/^CREATE (TABLE|INDEX) /, 'CREATE $1 IF NOT EXISTS '));
+      }
+    }
   });
+  const { storage, runtimeOnConnection } = preparePostgresDataGraphStorage({ pool });
   return createEntityTasks({
-    storage: createPostgresDataGraphStorage({ pool }),
+    storage,
+    retainedEvents: retainedEvents
+      ? {
+          runtime: createPostgresEventRuntime({ pool }),
+          transaction: work =>
+            Effect.tryPromise({
+              try: () =>
+                inTransaction(pool, async client => {
+                  const result = await Effect.runPromise(
+                    Effect.either(
+                      work(runtimeOnConnection(client), createTaskWorkerEventRuntime(client, {})),
+                    ),
+                  );
+                  if (result._tag === 'Left') throw result.left;
+                  return result.right;
+                }),
+              catch: cause => (cause instanceof Error ? cause : toTaskFailure(cause)),
+            }),
+        }
+      : undefined,
     leaseMs,
     now,
     isDuplicateRun: error =>

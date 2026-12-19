@@ -10,13 +10,15 @@ import { expect, it } from 'vitest';
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
 import {
   verifyEntityTaskInteraction,
+  verifyEntityTaskRetainedEvent,
   verifyEntityTaskTimer,
 } from '../../../sql/src/tasks/entity-storage-waits.test-support.js';
 import type { SqliteDataGraphDatabase } from '../data-graph/index.js';
+import type { SqliteEventDatabase } from '../events/index.js';
 
 import { createSqliteEntityTasks } from './index.js';
 
-type Database = SqliteDataGraphDatabase & { close(): void };
+type Database = SqliteDataGraphDatabase & SqliteEventDatabase & { close(): void };
 const native = process.getBuiltinModule('node:sqlite') as
   | { DatabaseSync: new (filename: string) => Database }
   | undefined;
@@ -99,4 +101,26 @@ it.skipIf(!native)(
     withDatabase(open =>
       verifyEntityTaskTimer(options => createSqliteEntityTasks({ database: open(), ...options })),
     ),
+);
+
+it.skipIf(!native)('commits a SQLite retained Event acknowledgement with its task checkpoint', () =>
+  withDatabase(open => {
+    const faultDatabase = open();
+    return verifyEntityTaskRetainedEvent(
+      options => createSqliteEntityTasks({ database: open(), retainedEvents: true, ...options }),
+      async () => {
+        faultDatabase.exec(`
+          CREATE TRIGGER fail_event_consumption BEFORE UPDATE OF active ON ontahi_event_subscriptions
+          WHEN NEW.active = 0 AND EXISTS (
+            SELECT 1 FROM ontahi_event_deliveries WHERE subscription_id = NEW.id AND state = 'acknowledged'
+          ) AND EXISTS (
+            SELECT 1 FROM ontahi_task_executions
+             WHERE status = 'running' AND json_extract(source, '$.checkpoint.eventSettled') = 1
+          )
+          BEGIN SELECT RAISE(ABORT, 'forced event consumption rollback'); END;
+        `);
+        return async () => faultDatabase.exec('DROP TRIGGER fail_event_consumption');
+      },
+    );
+  }),
 );

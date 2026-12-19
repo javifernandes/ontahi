@@ -6,17 +6,22 @@ import {
   type SqliteDataGraphDatabase,
   type SqliteDataGraphStorage,
 } from '../data-graph/index.js';
+import type { SqliteEventDatabase } from '../events/database.js';
+import { createSqliteEventRuntime, createSqliteTaskWorkerEventRuntime } from '../events/runtime.js';
 
-/** Opt-in SQLite persistence for explicit checkpoints, driven by known run identity. */
-export const createSqliteEntityTasks = ({
-  database,
-  leaseMs,
-  now,
-}: {
-  database: SqliteDataGraphDatabase;
+type Options = {
   leaseMs?: number;
   now?: () => number;
-}): EntityTaskBinding<SqliteDataGraphStorage> => {
+} & (
+  | { database: SqliteDataGraphDatabase; retainedEvents?: false }
+  | { database: SqliteDataGraphDatabase & SqliteEventDatabase; retainedEvents: true }
+);
+
+/** Opt-in SQLite persistence for explicit checkpoints, driven by known run identity. */
+export const createSqliteEntityTasks = (
+  options: Options,
+): EntityTaskBinding<SqliteDataGraphStorage> => {
+  const { database, leaseMs, now } = options;
   database.exec('BEGIN IMMEDIATE');
   try {
     database.exec(`
@@ -61,8 +66,20 @@ export const createSqliteEntityTasks = ({
     database.exec('ROLLBACK');
     throw error;
   }
+  const storage = createSqliteDataGraphStorage({ database });
+  const retainedEvents = options.retainedEvents
+    ? {
+        runtime: createSqliteEventRuntime({ database: options.database }),
+        scoped: createSqliteTaskWorkerEventRuntime(options.database),
+      }
+    : undefined;
   return createEntityTasks({
-    storage: createSqliteDataGraphStorage({ database }),
+    storage,
+    retainedEvents: retainedEvents && {
+      runtime: retainedEvents.runtime,
+      transaction: work =>
+        storage.createRuntime().transaction(graph => work(graph, retainedEvents.scoped)),
+    },
     leaseMs,
     now,
     isTransientConflict: error => {

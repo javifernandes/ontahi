@@ -13,6 +13,7 @@ import {
   createInProcessTaskRuntime,
   entity,
   type AnyOntahiEntityDeclaration,
+  type EventRuntime,
   type TaskConfig,
   type TaskDefinition,
   type TaskFailure,
@@ -27,6 +28,9 @@ import {
   duplicateTaskRunFailure,
   missingTaskRunFailure,
   normalizeTaskTrigger,
+  pollTaskEventWait,
+  projectTaskSnapshot,
+  toTaskFailure,
   type TaskRuntimeHostOptions,
 } from '@ontahi/core/runtime/server/tasks';
 import { Effect, Schedule } from 'effect';
@@ -52,7 +56,8 @@ const Execution = entity({
 });
 
 type ExecutionRecord = InferEntityRecord<typeof Execution.fields>;
-type WorkerLease = { id: string; epoch: number; settled: boolean; lock: Effect.Semaphore };
+type LeaseIdentity = { id: string; epoch: number };
+type WorkerLease = LeaseIdentity & { settled: boolean; lock: Effect.Semaphore };
 const mutations = mutateEntity(Execution);
 const leaseLost: TaskFailure = {
   reason: 'task_worker_lease_lost',
@@ -71,14 +76,14 @@ const metadata = (source: TaskRunSource) => ({
 const byIdentity = (ref: TaskRunIdentity) =>
   selection(Execution, row => row.id.eq(JSON.stringify([ref.taskId, ref.runId])));
 
-const canClaim = ({ checkpoint, runtime, status }: TaskRunSource, currentTime: number) => {
-  if (
-    runtime?.name !== deferredTaskRuntimeName ||
-    !checkpoint ||
-    checkpoint.interaction ||
-    checkpoint.eventWait
-  )
+const canClaim = (
+  { checkpoint, runtime, status }: TaskRunSource,
+  currentTime: number,
+  events = false,
+) => {
+  if (runtime?.name !== deferredTaskRuntimeName || !checkpoint || checkpoint.interaction)
     return false;
+  if (checkpoint.eventWait) return events && status === 'waiting';
   return checkpoint.timer
     ? status === 'waiting' && checkpoint.timer.dueAtMs <= currentTime
     : status === 'queued' || status === 'running';
@@ -129,6 +134,7 @@ export type EntityTaskBinding<TStorage extends GraphStorage> = {
   storage: TStorage;
   entity: AnyOntahiEntityDeclaration & { name: 'OntahiTaskExecution' };
   tasks: TaskConfig & { storage: TaskStorage };
+  eventRuntime?: EventRuntime;
   runCheckpoint: (ref: TaskRunIdentity) => Effect.Effect<boolean, TaskFailure>;
   runNextCheckpoint: () => Effect.Effect<TaskRunIdentity | undefined, TaskFailure>;
   runWorker: (options?: { pollIntervalMs?: number }) => Effect.Effect<never, TaskFailure>;
@@ -141,20 +147,28 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
   now = Date.now,
   isDuplicateRun = () => false,
   isTransientConflict = () => false,
+  retainedEvents,
 }: {
   storage: TStorage;
   leaseMs?: number;
   now?: () => number;
   isDuplicateRun?: (error: Error) => boolean;
   isTransientConflict?: (error: Error) => boolean;
+  retainedEvents?: {
+    runtime: EventRuntime;
+    transaction: <A>(
+      work: (graph: GraphRuntime, events: EventRuntime) => Effect.Effect<A, Error | TaskFailure>,
+    ) => Effect.Effect<A, Error | TaskFailure>;
+  };
 }): EntityTaskBinding<TStorage> => {
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
     throw new RangeError('Task lease duration must be a positive integer.');
   const owner = globalThis.crypto.randomUUID();
   const definitions = new Map<string, TaskDefinition<any, any>>();
   let createExecutionContext: TaskRuntimeHostOptions['createExecutionContext'];
+  let eventHost: TaskRuntimeHostOptions['events'];
 
-  const ownsLease = (record: ExecutionRecord, lease: WorkerLease, currentTime: number) =>
+  const ownsLease = (record: ExecutionRecord, lease: LeaseIdentity, currentTime: number) =>
     record.id === lease.id &&
     record.owner === owner &&
     record.epoch === lease.epoch &&
@@ -165,6 +179,45 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       schedule: Schedule.spaced(5).pipe(Schedule.intersect(Schedule.recurs(8))),
       while: error =>
         error === writeConflict || (error instanceof Error && isTransientConflict(error)),
+    });
+
+  const patchOn = (
+    graph: GraphRuntime,
+    ref: TaskRunIdentity,
+    changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined,
+    lease?: LeaseIdentity,
+  ) =>
+    Effect.gen(function* () {
+      const record = yield* read(graph, ref);
+      if (!record) return yield* Effect.fail(missingTaskRunFailure(ref));
+      const currentTime = now();
+      if (lease && !ownsLease(record, lease, currentTime)) return yield* Effect.fail(leaseLost);
+      // A control-plane write must not replace an active worker's checkpoint.
+      if (!lease && record.leaseUntil > currentTime) return undefined;
+      const proposed = changes(record);
+      if (!proposed) return undefined;
+      const source = applyTaskRunSourcePatch(
+        record.source,
+        proposed,
+        new Date(currentTime).toISOString(),
+      );
+      // A second writer can change the row after the read in a READ COMMITTED transaction.
+      const parked = source.status !== 'running';
+      const delta = yield* graph.runEntityMutationCommand(
+        mutations.updateSelection(
+          byIdentity(ref)
+            .and(row => row.revision.eq(record.revision))
+            .toAst(),
+          {
+            ...metadata(source),
+            source,
+            revision: record.revision + 1,
+            ...(parked ? { owner: null, leaseUntil: 0 } : {}),
+          },
+        ),
+      );
+      if (!delta.updated.length) return yield* Effect.fail(writeConflict);
+      return source;
     });
 
   const makeTaskStorage = (lease?: WorkerLease) => {
@@ -185,41 +238,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     ) => {
       const write = storage
         .createRuntime()
-        .transaction(graph =>
-          Effect.gen(function* () {
-            const record = yield* read(graph, ref);
-            if (!record) return yield* Effect.fail(missingTaskRunFailure(ref));
-            const currentTime = now();
-            if (lease && !ownsLease(record, lease, currentTime))
-              return yield* Effect.fail(leaseLost);
-            // A control-plane write must not replace an active worker's checkpoint.
-            if (!lease && record.leaseUntil > currentTime) return undefined;
-            const proposed = changes(record);
-            if (!proposed) return undefined;
-            const source = applyTaskRunSourcePatch(
-              record.source,
-              proposed,
-              new Date(currentTime).toISOString(),
-            );
-            // A second writer can change the row after the read in a READ COMMITTED transaction.
-            const parked = source.status !== 'running';
-            const delta = yield* graph.runEntityMutationCommand(
-              mutations.updateSelection(
-                byIdentity(ref)
-                  .and(row => row.revision.eq(record.revision))
-                  .toAst(),
-                {
-                  ...metadata(source),
-                  source,
-                  revision: record.revision + 1,
-                  ...(parked ? { owner: null, leaseUntil: 0 } : {}),
-                },
-              ),
-            );
-            if (!delta.updated.length) return yield* Effect.fail(writeConflict);
-            return source;
-          }),
-        )
+        .transaction(graph => patchOn(graph, ref, changes, lease))
         .pipe(retryStorageConflict);
 
       if (!lease) return runPersistence(write);
@@ -323,6 +342,10 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     executor: {
       createRuntime: (_, options) => {
         createExecutionContext = options?.createExecutionContext;
+        eventHost =
+          retainedEvents && options?.events
+            ? { runtime: retainedEvents.runtime, declarations: options.events.declarations }
+            : undefined;
         const runtime = createInProcessTaskRuntime({
           storage: control,
           deferExplicitExecution: true,
@@ -381,64 +404,131 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       }
     });
 
+  const acquire = (graph: GraphRuntime, ref: TaskRunIdentity, events?: EventRuntime) =>
+    Effect.gen(function* () {
+      const record = yield* read(graph, ref);
+      const currentTime = now();
+      if (
+        !record ||
+        record.leaseUntil > currentTime ||
+        !canClaim(record.source, currentTime, Boolean(events))
+      )
+        return undefined;
+      const epoch = record.epoch + 1;
+      const checkpoint = record.source.checkpoint;
+      const timer = checkpoint?.timer;
+      // Consume the timer and acquire its continuation in the same write.
+      const source =
+        checkpoint && timer
+          ? applyTaskRunSourcePatch(
+              record.source,
+              {
+                status: 'running',
+                checkpoint: {
+                  ...checkpoint,
+                  version: 1,
+                  state: checkpoint.state,
+                  timer: undefined,
+                  timerResume: true,
+                },
+              },
+              new Date(currentTime).toISOString(),
+            )
+          : record.source;
+      const delta = yield* graph.runEntityMutationCommand(
+        mutations.updateSelection(
+          byIdentity(ref)
+            .and(row => row.revision.eq(record.revision))
+            .and(row => row.leaseUntil.lte(currentTime))
+            .toAst(),
+          {
+            owner,
+            epoch,
+            revision: record.revision + 1,
+            leaseUntil: currentTime + leaseMs,
+            ...(timer ? { source, ...metadata(source) } : {}),
+          },
+        ),
+      );
+      if (!delta.updated.length) return undefined;
+      const lease = { id: record.id, epoch };
+      if (!events || !record.source.checkpoint?.eventWait) return { lease };
+
+      const patch = (changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined) =>
+        patchOn(graph, ref, changes, lease).pipe(
+          Effect.map(result => result && projectTaskSnapshot(result)),
+          Effect.mapError(asTaskFailure),
+        );
+      const snapshot = yield* Effect.tryPromise({
+        try: () =>
+          pollTaskEventWait(
+            {
+              claimEvent: (_, waitId, checkpoint) =>
+                patch(({ source }) =>
+                  source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
+                    ? { status: 'running', checkpoint }
+                    : undefined,
+                ),
+              cancelEvent: (_, waitId, status, error) =>
+                patch(({ source }) =>
+                  source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
+                    ? {
+                        status,
+                        error,
+                        checkpoint: undefined,
+                        completedAt: new Date(now()).toISOString(),
+                      }
+                    : undefined,
+                ),
+              loadSource: () =>
+                read(graph, ref).pipe(
+                  Effect.flatMap(row =>
+                    row ? Effect.succeed(row.source) : Effect.fail(missingTaskRunFailure(ref)),
+                  ),
+                  Effect.mapError(asTaskFailure),
+                ),
+            },
+            record.source,
+            events,
+            async () => now(),
+            { settleInTransaction: true },
+          ),
+        catch: toTaskFailure,
+      });
+      if (snapshot?.status === 'running') return { lease };
+      if (snapshot) return { lease: undefined };
+
+      // This poll found no matching Event. Keep the retained subscription but release the run.
+      yield* graph.runEntityMutationCommand(
+        mutations.updateSelection(byIdentity(ref).toAst(), {
+          owner: null,
+          leaseUntil: 0,
+          revision: record.revision + 2,
+        }),
+      );
+      return undefined;
+    });
+
   const driveCheckpoint = (ref: TaskRunIdentity, renew: boolean) =>
     Effect.gen(function* () {
       const task = definitions.get(ref.taskId);
       if (!task?.execution) return false;
-      const lease = yield* storage
-        .createRuntime()
-        .transaction(graph =>
-          Effect.gen(function* () {
-            const record = yield* read(graph, ref);
-            const currentTime = now();
-            if (!record || record.leaseUntil > currentTime || !canClaim(record.source, currentTime))
-              return undefined;
-            const epoch = record.epoch + 1;
-            const checkpoint = record.source.checkpoint;
-            const timer = checkpoint?.timer;
-            // Consume the timer and acquire its continuation in the same write.
-            const source =
-              checkpoint && timer
-                ? applyTaskRunSourcePatch(
-                    record.source,
-                    {
-                      status: 'running',
-                      checkpoint: {
-                        ...checkpoint,
-                        version: 1,
-                        state: checkpoint.state,
-                        timer: undefined,
-                        timerResume: true,
-                      },
-                    },
-                    new Date(currentTime).toISOString(),
-                  )
-                : record.source;
-            const delta = yield* graph.runEntityMutationCommand(
-              mutations.updateSelection(
-                byIdentity(ref)
-                  .and(row => row.revision.eq(record.revision))
-                  .and(row => row.leaseUntil.lte(currentTime))
-                  .toAst(),
-                {
-                  owner,
-                  epoch,
-                  revision: record.revision + 1,
-                  leaseUntil: currentTime + leaseMs,
-                  ...(timer ? { source, ...metadata(source) } : {}),
-                },
-              ),
-            );
-            return delta.updated.length ? { id: record.id, epoch } : undefined;
-          }),
-        )
-        .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
-      if (!lease) return false;
+      const claim = yield* (
+        retainedEvents && eventHost
+          ? retainedEvents
+              .transaction((graph, events) => acquire(graph, ref, events))
+              .pipe(Effect.uninterruptible)
+          : storage.createRuntime().transaction(graph => acquire(graph, ref))
+      ).pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+      if (!claim) return false;
+      const { lease } = claim;
+      if (!lease) return true;
       const attempt = { ...lease, settled: false, lock: yield* Effect.makeSemaphore(1) };
       const worker = createInProcessTaskRuntime({
         storage: makeTaskStorage(attempt),
         deferExplicitExecution: true,
         supportsDurableTimers: true,
+        events: eventHost,
         createExecutionContext,
       });
       worker.register?.(task);
@@ -454,7 +544,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         row.timerDueAtMs.lte(cutoff),
       );
       const eligible = selection(Execution, row => row.status.in(['queued', 'running']))
-        .or(dueTimers)
+        .or(eventHost ? selection(Execution, row => row.status.eq('waiting')) : dueTimers)
         .and(row => row.leaseUntil.lte(cutoff))
         .and(row => row.createdAt.lte(new Date(cutoff).toISOString()));
       const pageSize = 32;
@@ -482,7 +572,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
           )
           .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
         for (const { source } of candidates) {
-          if (!canClaim(source, cutoff)) continue;
+          if (!canClaim(source, cutoff, Boolean(eventHost))) continue;
           const ref = { taskId: source.taskId, runId: source.runId };
           if (yield* driveCheckpoint(ref, renew)) return ref;
         }
@@ -516,6 +606,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     storage,
     entity: Execution,
     tasks,
+    eventRuntime: retainedEvents?.runtime,
     runCheckpoint: ref => driveCheckpoint(ref, false),
     runNextCheckpoint: () => driveNextCheckpoint(false),
     runWorker,

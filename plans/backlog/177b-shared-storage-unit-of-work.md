@@ -188,8 +188,8 @@ opens a second application only after the first host commits its checkpoint.
 Both bindings run the TaskStorage persistence contract and the same recovery scenario.
 The PostgreSQL suite additionally checks concurrent creation and merged progress
 updates through independent pools. Existing TaskStorage bindings and their rows keep
-their current path. Retained Event execution, ordered observation and legacy row
-migration remain follow-up cases.
+their current path. Ordered observation, admission and legacy row migration
+remain follow-up cases.
 
 ### Finding recoverable checkpoints
 
@@ -253,9 +253,29 @@ the winner after consuming the timer, and recovers the continuation after lease 
 without parking the original timer again. Both SQLite and PostgreSQL use the same test
 and continue to use the host clock.
 
-Retained Events can make the continuation depend on a delivery record in another store.
-Proving that the checkpoint and the relevant delivery state commit or roll back together
-is a separate UnitOfWork case.
+### Retained Event consumption in one transaction
+
+Opt in with `retainedEvents: true` on either SQL binding. Mount the returned Event
+runtime as `eventRuntime` and register the Event declarations on the application.
+The worker claims the waiting execution, updates its checkpoint with the occurrence,
+acknowledges the delivery and deactivates the subscription in one transaction. It runs
+the continuation only after commit. The committed checkpoint records that delivery
+settlement already happened, so a worker recovering it can continue without settling
+the delivery again.
+
+SQLite shares the Graph writer transaction with a scoped Event runtime on its
+connection. PostgreSQL binds both runtimes to the same checked-out client and
+transaction. Standalone Event runtimes continue to own their existing transaction
+boundaries. This proof covers consumption and checkpoint advancement. Publishing an
+Event atomically with an unrelated application graph write remains separate.
+
+The [shared rollback test](../../packages/sql/src/tasks/entity-storage-waits.test-support.ts)
+forces a database failure at subscription deactivation, after the execution update
+and delivery acknowledgement have both run. On another connection the execution
+still waits, the delivery is pending and its attempt count is unchanged. After the
+fault is removed, competing hosts consume it once. The continuation reads the
+committed checkpoint and acknowledged delivery from the other connection before
+it completes.
 
 ### Naming at the boundary
 

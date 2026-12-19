@@ -27,12 +27,10 @@ const correlationJson = (
   correlation: Parameters<DurableEventDeliveryCapability['register']>[0]['correlation'],
 ) => stringifyCanonicalJson(cloneJson(correlation ?? {}));
 
-export const createSqliteEventRuntime = ({
-  database,
-}: {
-  readonly database: SqliteEventDatabase;
-}): EventRuntime => {
-  initializeEventSchema(database);
+const createEventRuntime = (
+  database: SqliteEventDatabase,
+  transaction: <T>(work: () => T) => T,
+): EventRuntime => {
   const insertOccurrence = database.prepare(`
     INSERT INTO ontahi_event_occurrences (id, event_id, version, correlation, occurrence)
     VALUES (?, ?, ?, ?, ?)`);
@@ -93,7 +91,7 @@ export const createSqliteEventRuntime = ({
       retryAfterMs = 0,
       failureReason = null,
     } = normalizeDurableEventDeliverySettlement(outcome);
-    transact(database, () => {
+    transaction(() => {
       const now = Date.now();
       const result = settleClaim.run(
         state,
@@ -127,7 +125,7 @@ export const createSqliteEventRuntime = ({
       overflowBehavior: 'spill',
     },
     accept: async emission =>
-      transact(database, () => {
+      transaction(() => {
         const now = Date.now();
         const { eventId, eventVersion, payload, causation, correlation } = emission;
         requireIdentity(eventId, 'Durable Event id');
@@ -162,7 +160,7 @@ export const createSqliteEventRuntime = ({
         requireIdentity(eventId, 'Durable Event id');
         requireVersion(eventVersion);
         const correlation = correlationJson(subscription.correlation);
-        transact(database, () => {
+        transaction(() => {
           const existing = findSubscription.get(id) as
             | { event_id: string; version: number; correlation: string; active: number }
             | undefined;
@@ -189,7 +187,7 @@ export const createSqliteEventRuntime = ({
         requireIdentity(consumerId, 'Durable Event consumer id');
         if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
           throw new TypeError('Durable Event claim lease must be a positive safe integer.');
-        return transact(database, () => {
+        return transaction(() => {
           const now = Date.now();
           const candidate = findCandidate.get(subscriptionId, now, now) as
             | { id: string; attempt: number; occurrence: string }
@@ -245,3 +243,16 @@ export const createSqliteEventRuntime = ({
     },
   };
 };
+
+export const createSqliteEventRuntime = ({
+  database,
+}: {
+  readonly database: SqliteEventDatabase;
+}): EventRuntime => {
+  initializeEventSchema(database);
+  return createEventRuntime(database, work => transact(database, work));
+};
+
+/** Uses the SQLite Graph transaction already holding this connection. */
+export const createSqliteTaskWorkerEventRuntime = (database: SqliteEventDatabase): EventRuntime =>
+  createEventRuntime(database, work => work());
