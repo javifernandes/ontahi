@@ -1,5 +1,41 @@
 # @ontahi/core
 
+## 1.0.0-alpha.36
+
+### Minor Changes
+
+- 33ea801: Compose mounted execution targets with explicit Operation placements and defaults through a
+  transport-neutral topology API.
+- f21fc47: Infer singleton topology targets and graph storage bindings, and display connected runtimes with their shared storage in Devtools.
+- 2673160: Derive topology inspection targets and Operation placements from declarative composition while the host supplies authorized runtime observations.
+- 33ea801: Add a transport-neutral resolver for explicit Operation placement in trusted runtime composition.
+- 17d91be: Reflect authorized storage nodes and graph persistence bindings in runtime topology snapshots and Devtools.
+- 2673160: Include known client connections in authorized topology snapshots and render a selectable connection diagram in Devtools.
+- 612c0a8: Add an authorized, read-only Runtime Protocol topology query and an opt-in Topology view in Devtools.
+
+### Patch Changes
+
+- 344eb30: Share the logical Task retry and backoff policy with browser checkpoint hosts.
+- cc665b8: Expose shared operation declaration, ref materialization, and UnitOfWork primitives for runtime hosts.
+- 344eb30: Expose browser-safe Event declaration and Task Event wait helpers to runtime hosts.
+- 61fc32a: Export the canonical relationship fact validator so browser snapshot storage can validate persisted links.
+
+  Reuse the entity mutation lifecycle across runtimes so browser relationship writes honor declared deletion policies.
+
+- 344eb30: Share external-reference Task effect reconciliation with browser hosts and allow runtime Activity to reflect supported Task capabilities.
+- 344eb30: Expose Task interaction materialization and response validation to browser runtime hosts.
+- c91f340: Expose the Task snapshot projection and contract types to browser runtime hosts.
+
+  Add a persisted publication marker to browser Task runtime references so cancellation and lease
+  takeover respect publication already in progress.
+
+- 4a076a5: Expose the browser-safe Task Storage adapter and record helpers for runtime hosts.
+- 2042d07: Expose the portable Task checkpoint step and the shared Effect context and runtime telemetry helpers through the Operation host entry point.
+- f2e6dcf: Allow authorized Runtime Protocol hosts to return optional placement evidence with an Operation response.
+- 233416a: Add a read-only Runtime Protocol activity snapshot and optional Devtools display for immediate
+  Operations tracked by a shared runtime.
+- c708828: Compare nested Task Event correlation objects independently of JSON key order.
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes
