@@ -428,6 +428,19 @@ workers participate in its lease protocol.
 | 177b.2 | Use the generic binding in every app and example that runs Durable Operations.       | Inventory each composition and migrate it, starting with Todo Express on SQL and Gratitude Journal on IndexedDB. Run the existing host and browser restart demos against the new binding. Verify an upgrade of existing runs per storage with preserved refs, admission keys and pending deliveries.                                                                  |
 | 177b.3 | Retire redundant Task persistence paths after adoption.                              | Check all callers, including external execution adapters such as LangGraph and Vercel Workflows. Validate that the configured Entity storage preserves execution identity and observable status where Ontahí owns those records. Document the supported rollout and compatibility window before retiring legacy bindings.                                             |
 
+#### 177b.1 Supabase server connection
+
+The [PostgreSQL and PostgREST proof](../../packages/postgres/src/tasks/entity-storage.postgrest.integration.test.ts)
+reuses the Entity binding over a private PostgreSQL schema in the same database. A dedicated
+server role executes the shared retained Event contract. A forced error after acknowledgement
+rolls back the checkpoint and delivery together. A second binding takes over and consumes
+the original delivery once. PostgREST still applies its own role and row-level policies to
+public reads and cannot address the runtime schema.
+
+The server connection is the transaction boundary for this composition. The existing
+Supabase/PostgREST adapter retains its per-request semantics. Continue 177b.1 with the
+PostgREST-only capability decision and keep migration of existing runs in 177b.2.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

@@ -47,6 +47,43 @@ separately configured durable Event Runtime. A future `@ontahi/supabase/events` 
 define its own PostgREST/RPC, grant, RLS, lease, and stale-claim contract; direct PostgreSQL session
 assumptions are not inherited through the Supabase client.
 
+## Entity-backed Durable Operations with a server connection
+
+A Supabase application can use `createPostgresEntityTasks` from `@ontahi/postgres/tasks`
+in its server runtime. Use a PostgreSQL connection pool to the same database and give the
+server role a private runtime schema. The pool must open every connection with that schema
+first in its search path. This binding initializes its execution and Event tables in that schema,
+so the role needs the privileges to create and maintain those tables.
+
+```ts
+import { createPostgresEntityTasks } from '@ontahi/postgres/tasks';
+import { ontahi } from '@ontahi/core/runtime/server';
+
+const binding = await createPostgresEntityTasks({ pool, retainedEvents: true });
+const app = ontahi({
+  storage: binding.storage,
+  entities: [binding.entity, ...workerEntities],
+  tasks: binding.tasks,
+  events: eventDeclarations,
+  eventRuntime: binding.eventRuntime,
+});
+```
+
+Keep the pool in the server host. Client-facing PostgREST requests use their existing
+roles and RLS policies. Keep the runtime schema outside PostgREST's exposed schemas.
+When publishing an Event atomically with a business write, that write also needs to
+run through the transaction-capable server binding. The server role needs the corresponding
+privileges and the business tables must resolve on that connection.
+
+The [integration proof](../postgres/src/tasks/entity-storage.postgrest.integration.test.ts)
+runs real PostgreSQL and PostgREST side by side using separate roles. It forces an error
+after acknowledging the retained delivery and verifies that the acknowledgement and
+checkpoint roll back together. A retry resumes the same execution and acknowledges the
+original delivery once. Public PostgREST reads still honor RLS and the API role cannot
+access the runtime schema. This is a fresh-store composition. The rollout from the
+existing PostgREST Task Storage and a PostgREST-native transaction boundary remain work
+for the adapter adoption plan.
+
 ## Task run storage
 
 `createSupabaseTaskStorage` persists explicit execution state in nullable `checkpoint jsonb` and

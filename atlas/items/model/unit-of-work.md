@@ -124,6 +124,12 @@ scope, but multiple client requests cannot share database rollback. Its individu
 Command RPCs remain atomic while contextual compositional transaction work fails before evaluation
 when the active runtime does not advertise the capability.
 
+A Supabase application can host a PostgreSQL transaction-capable runtime beside PostgREST
+on the same database. In the [177b proof](../../../plans/backlog/177b-shared-storage-unit-of-work.md#177b1-supabase-server-connection),
+the server runtime advances the Entity checkpoint and acknowledges the retained Event in one
+transaction under a dedicated role. Public Graph requests continue through PostgREST under
+its own role and row-level policies.
+
 Child UnitOfWorks own fresh Ref-resolution stores. A transaction therefore cannot leak values read
 through its scoped runtime into the restored parent after commit or rollback. Durable workflow
 steps and browser/client normalized caches remain separate future boundaries; the server store is
