@@ -1,4 +1,6 @@
 import {
+  TRANSACTIONAL_EVENT_ACCEPTANCE,
+  type TransactionalEventAcceptance,
   hasEntityMutationCondition,
   materializeEntityMutationDelta,
   toEntityMutationGraphCommand,
@@ -22,7 +24,7 @@ import { executeMysqlRelationshipCommand } from './relationship-command.js';
 import { createMysqlRelationshipContext } from './relationship-context.js';
 import { MysqlDataGraphError, mysqlError } from './runtime-error.js';
 import { mysqlDialect } from './sql.js';
-import { createMysqlTransactionCapability } from './transaction.js';
+import { createMysqlTransactionCapability, type MysqlTransactionLock } from './transaction.js';
 
 export type MysqlDataGraphRuntime = DataGraphExecutionRuntime<MysqlDataGraphError> &
   EntityMutationCommandExecutionRuntime<MysqlDataGraphError> &
@@ -31,9 +33,15 @@ export type MysqlDataGraphRuntime = DataGraphExecutionRuntime<MysqlDataGraphErro
   OrderedRelationshipCommandExecutionRuntime<MysqlDataGraphError>;
 export type MysqlTransactionDataGraphRuntime = MysqlDataGraphRuntime &
   DataGraphTransactionCapability<MysqlDataGraphRuntime, MysqlDataGraphError>;
+export type MysqlAtomicEvents = {
+  lock: MysqlTransactionLock;
+  onConnection: (client: PoolConnection) => TransactionalEventAcceptance;
+};
+
 export type MysqlDataGraphRuntimeOptions = {
   pool: Pick<Pool, 'execute' | 'getConnection'>;
   mappings: readonly MysqlEntityMapping[];
+  atomicEvents?: MysqlAtomicEvents;
 };
 
 const createRuntime = (
@@ -100,7 +108,7 @@ const createRuntime = (
   };
 };
 
-const createTransactionRuntime = (
+export const createMysqlTransactionRuntime = (
   client: PoolConnection,
   mappings: readonly MysqlEntityMapping[],
 ): MysqlDataGraphRuntime => {
@@ -161,8 +169,23 @@ export const createMysqlDataGraphRuntime = (
   options: MysqlDataGraphRuntimeOptions,
 ): MysqlTransactionDataGraphRuntime => {
   createSqlMappingRegistry(options.mappings);
-  const transaction = createMysqlTransactionCapability(options.pool, client =>
-    createTransactionRuntime(client, options.mappings),
+  const transaction = createMysqlTransactionCapability(
+    options.pool,
+    (client, isActive) => {
+      const scoped = createMysqlTransactionRuntime(client, options.mappings);
+      const acceptance = options.atomicEvents?.onConnection(client);
+      if (!acceptance) return scoped;
+      return Object.assign(scoped, {
+        [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
+          ...acceptance,
+          accept: async (emission: Parameters<TransactionalEventAcceptance['accept']>[0]) => {
+            if (!isActive()) throw new Error('MySQL Data Graph transaction has ended.');
+            return acceptance.accept(emission);
+          },
+        },
+      });
+    },
+    options.atomicEvents?.lock,
   );
   return Object.assign(
     createRuntime(options.pool, options.mappings, {

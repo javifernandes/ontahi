@@ -393,6 +393,25 @@ path. The original delivery ID reaches acknowledged state at attempt one and the
 continuation runs once, with the same occurrence ID. A separate claimed delivery
 verifies that the pilot refuses to transfer an in-flight acknowledgement.
 
+### MySQL binding
+
+`createMysqlEntityTasks({ pool, retainedEvents: true })` binds the same
+Entity task model on MySQL 8.4. Its integration test reuses the shared TaskStorage,
+admission, observation, checkpoint recovery, renewal, Interaction, Timer and
+retained Event fixtures. It also exercises atomic business writes and Event
+publication using the shared rollback fixture.
+
+MySQL owns the InnoDB schema, binary collation for exact identity comparisons,
+indexed identifier widths, and translation of `ER_DUP_ENTRY`. Conditional writes
+use the existing MySQL Entity mutation runtime. The retained Events profile
+uses the Event writer lock before opening a transaction and keeps it until
+commit or rollback. This serializes graph write transactions on that profile,
+including ones that publish no Event. Live delivery follows commit. The
+Entity task state machine and fencing rules are shared.
+
+This binding starts with the Entity-backed schema. The legacy cutover pilot
+currently covers SQLite and PostgreSQL.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

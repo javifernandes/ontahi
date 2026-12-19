@@ -4,3 +4,4 @@ export {
   resolveMysqlTaskTableName,
   type MysqlTaskTableNames,
 } from './schema.js';
+export { createMysqlEntityTasks } from './entity-storage.js';

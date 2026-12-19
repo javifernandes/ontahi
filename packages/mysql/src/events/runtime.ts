@@ -128,40 +128,15 @@ const deliverToLiveSubscribers = async (
 const inTransaction = async <T>(
   pool: Pick<Pool, 'getConnection'>,
   work: (connection: PoolConnection) => Promise<T>,
-) => {
-  const connection = await pool.getConnection();
-  try {
-    await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
-    await connection.query('START TRANSACTION');
-    const result = await work(connection);
-    await connection.query('COMMIT');
-    return result;
-  } catch (cause) {
-    try {
-      await connection.query('ROLLBACK');
-    } catch {
-      // Preserve the failure that caused the transaction to roll back.
-    }
-    throw cause;
-  } finally {
-    connection.release();
-  }
-};
-
-const withWriterTransaction = async <T>(
-  pool: Pick<Pool, 'getConnection'>,
-  namespace: string,
-  work: (connection: PoolConnection) => Promise<T>,
+  lock?: ReturnType<typeof createWriterLock>,
 ) => {
   const connection = await pool.getConnection();
   let locked = false;
   try {
-    const [lockRows] = await connection.query<RowDataPacket[]>(
-      'SELECT GET_LOCK(SHA2(?, 256), 10) AS acquired',
-      [namespace],
-    );
-    locked = Number(lockRows[0]?.acquired) === 1;
-    if (!locked) throw new Error('MySQL Event writer lock could not be acquired.');
+    if (lock) {
+      await lock.acquire(connection);
+      locked = true;
+    }
     await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     await connection.query('START TRANSACTION');
     const result = await work(connection);
@@ -171,15 +146,14 @@ const withWriterTransaction = async <T>(
     try {
       await connection.query('ROLLBACK');
     } catch {
-      // Preserve the original transaction or lock failure.
+      connection.destroy();
     }
     throw cause;
   } finally {
     if (locked) {
       try {
-        await connection.query('SELECT RELEASE_LOCK(SHA2(?, 256))', [namespace]);
+        await lock?.release(connection);
       } catch {
-        // Closing the connection also releases its user-level locks.
         connection.destroy();
       }
     }
@@ -187,22 +161,74 @@ const withWriterTransaction = async <T>(
   }
 };
 
-export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): EventRuntime => {
-  const resolvedNames = resolveMysqlEventTableNames(options.tables);
-  const tables = quoteMysqlEventTableNames(resolvedNames);
-  const writerLockNamespace = [
+const createWriterLock = (namespace: string) => ({
+  acquire: async (connection: PoolConnection) => {
+    const [rows] = await connection.query<RowDataPacket[]>(
+      'SELECT GET_LOCK(SHA2(?, 256), 10) AS acquired',
+      [namespace],
+    );
+    if (Number(rows[0]?.acquired) !== 1) {
+      throw new Error('MySQL Event writer lock could not be acquired.');
+    }
+  },
+  release: async (connection: PoolConnection) => {
+    await connection.query('SELECT RELEASE_LOCK(SHA2(?, 256))', [namespace]);
+  },
+});
+
+type EventConnection = Pick<PoolConnection, 'query'>;
+type EventTransaction = <T>(work: (connection: EventConnection) => Promise<T>) => Promise<T>;
+type MysqlEventSettings = Omit<MysqlEventRuntimeOptions, 'pool'>;
+
+export const prepareMysqlEventRuntime = (options: MysqlEventRuntimeOptions) => {
+  const names = resolveMysqlEventTableNames(options.tables);
+  const namespace = [
     'ontahi.events',
-    resolvedNames.occurrences,
-    resolvedNames.subscriptions,
-    resolvedNames.deliveries,
+    names.occurrences,
+    names.subscriptions,
+    names.deliveries,
   ].join(':');
+  const lock = createWriterLock(namespace);
+  const writer = <T>(work: (connection: PoolConnection) => Promise<T>) =>
+    inTransaction(options.pool, work, lock);
+  return {
+    ...createEventRuntime(options, options.pool, writer, work => inTransaction(options.pool, work)),
+    writer,
+    lock,
+  };
+};
+
+export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): EventRuntime =>
+  prepareMysqlEventRuntime(options).runtime;
+
+export const createTaskWorkerEventRuntime = (
+  connection: EventConnection,
+  options: MysqlEventSettings,
+): EventRuntime =>
+  createEventRuntime(
+    options,
+    connection,
+    work => work(connection),
+    work => work(connection),
+  ).runtime;
+
+const createEventRuntime = (
+  options: MysqlEventSettings,
+  client: EventConnection,
+  write: EventTransaction,
+  transaction: EventTransaction,
+) => {
+  const tables = quoteMysqlEventTableNames(resolveMysqlEventTableNames(options.tables));
   const createId = options.createId ?? createMysqlEventIdentity;
   const subscribers = new Map<string, LiveSubscriber>();
   const currentTime = options.now ?? (() => new Date());
 
+  const notifyCommitted = (occurrence: EventOccurrence) =>
+    deliverToLiveSubscribers(subscribers, occurrence, createId, options.onSubscriberError);
+
   const accept = async (emission: EventEmission) => {
     const occurrence = createOccurrence(emission, createId(), currentTime().toISOString());
-    await withWriterTransaction(options.pool, writerLockNamespace, async connection => {
+    await write(async connection => {
       await connection.query(
         `INSERT INTO ${tables.occurrences}
           (occurrence_id, event_id, event_version, occurred_at, payload, causation, correlation)
@@ -237,7 +263,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
       );
     });
 
-    await deliverToLiveSubscribers(subscribers, occurrence, createId, options.onSubscriberError);
+    await notifyCommitted(occurrence);
     return occurrence;
   };
 
@@ -251,7 +277,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
       throw new TypeError('Durable Event correlation must be JSON-safe.');
     }
     const correlation = JSON.stringify(subscription.correlation ?? {});
-    await withWriterTransaction(options.pool, writerLockNamespace, async connection => {
+    await write(async connection => {
       await connection.query(
         `INSERT INTO ${tables.subscriptions}
           (subscription_id, event_id, event_version, correlation, active)
@@ -314,7 +340,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
       throw new TypeError('Durable Event claim lease must be a positive safe integer.');
     }
     const claimId = createId();
-    return inTransaction(options.pool, async connection => {
+    return transaction(async connection => {
       const [candidates] = await connection.query<RowDataPacket[]>(
         `SELECT delivery.delivery_id
          FROM ${tables.deliveries} AS delivery
@@ -361,7 +387,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
     outcome: DurableEventDeliverySettlement,
   ) => {
     const { state, retryAfterMs, failureReason } = normalizeDurableEventDeliverySettlement(outcome);
-    const [result] = await options.pool.query<ResultSetHeader>(
+    const [result] = await client.query<ResultSetHeader>(
       `UPDATE ${tables.deliveries}
        SET state = ?,
            acknowledged_at = ${state === 'acknowledged' ? 'CURRENT_TIMESTAMP(3)' : 'NULL'},
@@ -407,7 +433,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
 
   const cancelDurableSubscription = async (subscriptionId: string) => {
     requireIdentity(subscriptionId, 'Durable Event subscription id');
-    await options.pool.query(
+    await client.query(
       `UPDATE ${tables.subscriptions} SET active = false WHERE subscription_id = ?`,
       [subscriptionId],
     );
@@ -424,7 +450,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
       provider: 'MySQL',
       loadRows: async query => {
         const stateFilter = query.states?.map(() => '?').join(', ');
-        const [rows] = await options.pool.query<RowDataPacket[]>(
+        const [rows] = await client.query<RowDataPacket[]>(
           `SELECT delivery.delivery_id, delivery.subscription_id, delivery.occurrence_id,
                   occurrence.event_id, occurrence.event_version, delivery.state, delivery.attempt,
                   delivery.created_at, delivery.available_at, delivery.lease_expires_at,
@@ -456,7 +482,7 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
     overflowBehavior: 'spill',
   } as const;
 
-  return {
+  const runtime: EventRuntime = {
     capabilities,
     accept,
     subscribe,
@@ -472,4 +498,5 @@ export const createMysqlEventRuntime = (options: MysqlEventRuntimeOptions): Even
       cancel: cancelDurableSubscription,
     },
   };
+  return { runtime, notifyCommitted };
 };
