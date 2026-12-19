@@ -46,6 +46,7 @@ const Execution = entity({
     epoch: field.number(),
     revision: field.number(),
     leaseUntil: field.number(),
+    timerDueAtMs: field.nullable(field.number()),
     source: field.json<TaskRunSource>(),
   },
 });
@@ -60,6 +61,7 @@ const leaseLost: TaskFailure = {
 
 const metadata = (source: TaskRunSource) => ({
   status: source.status,
+  timerDueAtMs: source.status === 'waiting' ? (source.checkpoint?.timer?.dueAtMs ?? null) : null,
   actorKind: source.trigger.actor?.kind ?? null,
   actorId: source.trigger.actor?.id ?? null,
   subjectType: source.subject?.type ?? null,
@@ -69,12 +71,18 @@ const metadata = (source: TaskRunSource) => ({
 const byIdentity = (ref: TaskRunIdentity) =>
   selection(Execution, row => row.id.eq(JSON.stringify([ref.taskId, ref.runId])));
 
-const hasRunnableCheckpoint = ({ checkpoint, runtime }: TaskRunSource) =>
-  runtime?.name === deferredTaskRuntimeName &&
-  checkpoint &&
-  !checkpoint.interaction &&
-  !checkpoint.eventWait &&
-  !checkpoint.timer;
+const canClaim = ({ checkpoint, runtime, status }: TaskRunSource, currentTime: number) => {
+  if (
+    runtime?.name !== deferredTaskRuntimeName ||
+    !checkpoint ||
+    checkpoint.interaction ||
+    checkpoint.eventWait
+  )
+    return false;
+  return checkpoint.timer
+    ? status === 'waiting' && checkpoint.timer.dueAtMs <= currentTime
+    : status === 'queued' || status === 'running';
+};
 
 const asTaskFailure = (cause: Error | TaskFailure): TaskFailure =>
   cause instanceof Error ? { reason: 'task_run_store_failed', message: cause.message } : cause;
@@ -382,18 +390,43 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         .transaction(graph =>
           Effect.gen(function* () {
             const record = yield* read(graph, ref);
-            if (!record || !hasRunnableCheckpoint(record.source)) return undefined;
             const currentTime = now();
-            if (record.leaseUntil > currentTime || !['queued', 'running'].includes(record.status))
+            if (!record || record.leaseUntil > currentTime || !canClaim(record.source, currentTime))
               return undefined;
             const epoch = record.epoch + 1;
+            const checkpoint = record.source.checkpoint;
+            const timer = checkpoint?.timer;
+            // Consume the timer and acquire its continuation in the same write.
+            const source =
+              checkpoint && timer
+                ? applyTaskRunSourcePatch(
+                    record.source,
+                    {
+                      status: 'running',
+                      checkpoint: {
+                        ...checkpoint,
+                        version: 1,
+                        state: checkpoint.state,
+                        timer: undefined,
+                        timerResume: true,
+                      },
+                    },
+                    new Date(currentTime).toISOString(),
+                  )
+                : record.source;
             const delta = yield* graph.runEntityMutationCommand(
               mutations.updateSelection(
                 byIdentity(ref)
                   .and(row => row.revision.eq(record.revision))
                   .and(row => row.leaseUntil.lte(currentTime))
                   .toAst(),
-                { owner, epoch, revision: record.revision + 1, leaseUntil: currentTime + leaseMs },
+                {
+                  owner,
+                  epoch,
+                  revision: record.revision + 1,
+                  leaseUntil: currentTime + leaseMs,
+                  ...(timer ? { source, ...metadata(source) } : {}),
+                },
               ),
             );
             return delta.updated.length ? { id: record.id, epoch } : undefined;
@@ -405,6 +438,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       const worker = createInProcessTaskRuntime({
         storage: makeTaskStorage(attempt),
         deferExplicitExecution: true,
+        supportsDurableTimers: true,
         createExecutionContext,
       });
       worker.register?.(task);
@@ -416,7 +450,11 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     Effect.gen(function* () {
       if (!definitions.size) return undefined;
       const cutoff = now();
+      const dueTimers = selection(Execution, row => row.status.eq('waiting')).and(row =>
+        row.timerDueAtMs.lte(cutoff),
+      );
       const eligible = selection(Execution, row => row.status.in(['queued', 'running']))
+        .or(dueTimers)
         .and(row => row.leaseUntil.lte(cutoff))
         .and(row => row.createdAt.lte(new Date(cutoff).toISOString()));
       const pageSize = 32;
@@ -444,7 +482,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
           )
           .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
         for (const { source } of candidates) {
-          if (!hasRunnableCheckpoint(source)) continue;
+          if (!canClaim(source, cutoff)) continue;
           const ref = { taskId: source.taskId, runId: source.runId };
           if (yield* driveCheckpoint(ref, renew)) return ref;
         }

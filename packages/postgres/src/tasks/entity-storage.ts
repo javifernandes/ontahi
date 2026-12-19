@@ -26,8 +26,16 @@ export const createPostgresEntityTasks = async ({
       actor_kind TEXT, actor_id TEXT, subject_type TEXT, subject_id TEXT,
       status TEXT NOT NULL, owner TEXT, epoch DOUBLE PRECISION NOT NULL,
       revision DOUBLE PRECISION NOT NULL, lease_until DOUBLE PRECISION NOT NULL,
+      timer_due_at_ms DOUBLE PRECISION,
       source JSONB NOT NULL
     );
+    ALTER TABLE ontahi_task_executions ADD COLUMN IF NOT EXISTS timer_due_at_ms DOUBLE PRECISION;
+    UPDATE ontahi_task_executions
+       SET timer_due_at_ms = (source -> 'checkpoint' -> 'timer' ->> 'dueAtMs')::double precision
+     WHERE status = 'waiting' AND timer_due_at_ms IS NULL
+       AND source -> 'checkpoint' -> 'timer' ->> 'dueAtMs' IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS ontahi_task_executions_timers
+      ON ontahi_task_executions (status, timer_due_at_ms);
     CREATE INDEX IF NOT EXISTS ontahi_task_executions_runnable
       ON ontahi_task_executions (status, lease_until);
     CREATE INDEX IF NOT EXISTS ontahi_task_executions_recent

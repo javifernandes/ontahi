@@ -4,4 +4,4 @@
 '@ontahi/postgres': patch
 ---
 
-Add opt-in Entity-backed TaskStorage for explicit Durable Operation checkpoints in SQLite and PostgreSQL, with fenced recovery by run reference.
+Add opt-in Entity-backed TaskStorage for explicit Durable Operation checkpoints in SQLite and PostgreSQL, with recoverable worker leases and support for durable Interaction and timer waits.

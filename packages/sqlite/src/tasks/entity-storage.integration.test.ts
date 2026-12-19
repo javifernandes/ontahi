@@ -8,6 +8,10 @@ import { Effect } from 'effect';
 import { expect, it } from 'vitest';
 
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
+import {
+  verifyEntityTaskInteraction,
+  verifyEntityTaskTimer,
+} from '../../../sql/src/tasks/entity-storage-waits.test-support.js';
 import type { SqliteDataGraphDatabase } from '../data-graph/index.js';
 
 import { createSqliteEntityTasks } from './index.js';
@@ -79,4 +83,20 @@ it.skipIf(!native)('renews a long SQLite run and recovers it after the worker st
       'renewal',
     ),
   ),
+);
+
+it.skipIf(!native)('resumes a SQLite Durable Operation after competing Interaction responses', () =>
+  withDatabase(open =>
+    verifyEntityTaskInteraction(options =>
+      createSqliteEntityTasks({ database: open(), ...options }),
+    ),
+  ),
+);
+
+it.skipIf(!native)(
+  'consumes a due SQLite timer once and recovers its interrupted continuation',
+  () =>
+    withDatabase(open =>
+      verifyEntityTaskTimer(options => createSqliteEntityTasks({ database: open(), ...options })),
+    ),
 );

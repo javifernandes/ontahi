@@ -24,7 +24,7 @@ export const createSqliteEntityTasks = ({
         id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
         actor_kind TEXT, actor_id TEXT, subject_type TEXT, subject_id TEXT,
         status TEXT NOT NULL, owner TEXT, epoch INTEGER NOT NULL,
-        revision INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL, timer_due_at_ms INTEGER,
         source TEXT NOT NULL CHECK (json_valid(source))
       );
       CREATE INDEX IF NOT EXISTS ontahi_task_executions_runnable
@@ -44,7 +44,19 @@ export const createSqliteEntityTasks = ({
         'ALTER TABLE ontahi_task_executions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0',
       );
     }
-    database.exec('COMMIT');
+    if (!columns.some(column => column.name === 'timer_due_at_ms')) {
+      database.exec(`
+        ALTER TABLE ontahi_task_executions ADD COLUMN timer_due_at_ms INTEGER;
+        UPDATE ontahi_task_executions
+           SET timer_due_at_ms = json_extract(source, '$.checkpoint.timer.dueAtMs')
+         WHERE status = 'waiting';
+      `);
+    }
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS ontahi_task_executions_timers
+        ON ontahi_task_executions (status, timer_due_at_ms);
+      COMMIT;
+    `);
   } catch (error) {
     database.exec('ROLLBACK');
     throw error;

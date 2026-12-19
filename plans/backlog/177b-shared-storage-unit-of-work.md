@@ -188,14 +188,14 @@ opens a second application only after the first host commits its checkpoint.
 Both bindings run the TaskStorage persistence contract and the same recovery scenario.
 The PostgreSQL suite additionally checks concurrent creation and merged progress
 updates through independent pools. Existing TaskStorage bindings and their rows keep
-their current path. Retained Event and timer execution, ordered observation and
-legacy row migration remain follow-up cases.
+their current path. Retained Event execution, ordered observation and legacy row
+migration remain follow-up cases.
 
 ### Finding recoverable checkpoints
 
-`runNextCheckpoint()` scans queued runs and expired running runs in creation order.
-It reads bounded pages with a stable cursor and skips waits and operations that the
-host does not have registered. Candidate discovery has no authority to execute a
+`runNextCheckpoint()` scans queued runs, expired running runs and due timers in
+creation order. It reads bounded pages with a stable cursor and skips other waits
+and operations that the host does not have registered. Candidate discovery has no authority to execute a
 run. The existing claim rechecks the row and compares its revision before advancing
 the epoch. A competing claim can win between the read and write, in which case the
 driver continues scanning. Each tick executes at most one checkpoint continuation
@@ -234,6 +234,28 @@ The shared integration scenario runs both workers, extends the first deadline
 twice, verifies that the contender cannot take over, interrupts the first worker
 and verifies recovery from the persisted checkpoint after the last deadline.
 The interruption simulates a crash; it does not kill a separate OS process.
+
+### Durable Interaction and timer waits
+
+Interaction waits use the existing public response path. The execution Entity stores the
+pending interaction inside its checkpoint. A guarded patch consumes it and persists the
+decision. A replay for the same interaction ID can return the existing snapshot but cannot
+replace the accepted decision. The shared integration test parks a real Durable Operation,
+responds from two independently opened hosts and verifies that the saved decision reaches
+exactly one continuation.
+
+For timers, the adapter projects the checkpoint deadline onto an indexed field of the
+same execution Entity. On a due timer the worker atomically claims the lease, changes
+the state to running and replaces the pending timer with a resumable checkpoint. Its
+revision guards the observed timer while the epoch fences the owner. No separate timer
+Entity or generic storage capability is needed. The shared test races two hosts, stops
+the winner after consuming the timer, and recovers the continuation after lease expiry
+without parking the original timer again. Both SQLite and PostgreSQL use the same test
+and continue to use the host clock.
+
+Retained Events can make the continuation depend on a delivery record in another store.
+Proving that the checkpoint and the relevant delivery state commit or roll back together
+is a separate UnitOfWork case.
 
 ### Naming at the boundary
 

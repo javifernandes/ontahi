@@ -6,6 +6,10 @@ import { Pool } from 'pg';
 import { expect, it } from 'vitest';
 
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
+import {
+  verifyEntityTaskInteraction,
+  verifyEntityTaskTimer,
+} from '../../../sql/src/tasks/entity-storage-waits.test-support.js';
 
 import { createPostgresEntityTasks } from './index.js';
 
@@ -49,6 +53,12 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
     await verifyEntityTaskStorageRestart(
       options => createPostgresEntityTasks({ pool: openPool(), ...options }),
       'renewal',
+    );
+    await verifyEntityTaskInteraction(options =>
+      createPostgresEntityTasks({ pool: openPool(), ...options }),
+    );
+    await verifyEntityTaskTimer(options =>
+      createPostgresEntityTasks({ pool: openPool(), ...options }),
     );
   } finally {
     try {
