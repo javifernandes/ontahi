@@ -1,5 +1,44 @@
 # @ontahi/devtools
 
+## 1.0.0-alpha.36
+
+### Minor Changes
+
+- f21fc47: Infer singleton topology targets and graph storage bindings, and display connected runtimes with their shared storage in Devtools.
+- f2e6dcf: Display authorized Operation placement evidence in Activity when diagnostics requests it.
+- 17d91be: Reflect authorized storage nodes and graph persistence bindings in runtime topology snapshots and Devtools.
+- 2673160: Include known client connections in authorized topology snapshots and render a selectable connection diagram in Devtools.
+- 612c0a8: Add an authorized, read-only Runtime Protocol topology query and an opt-in Topology view in Devtools.
+
+### Patch Changes
+
+- 5b88ef2: Style the Console dialect control and keep Run and Observe together when the composer narrows.
+- 233416a: Add a read-only Runtime Protocol activity snapshot and optional Devtools display for immediate
+  Operations tracked by a shared runtime.
+- Updated dependencies [344eb30]
+- Updated dependencies [cc665b8]
+- Updated dependencies [344eb30]
+- Updated dependencies [61fc32a]
+- Updated dependencies [344eb30]
+- Updated dependencies [344eb30]
+- Updated dependencies [c91f340]
+- Updated dependencies [33ea801]
+- Updated dependencies [f21fc47]
+- Updated dependencies [2673160]
+- Updated dependencies [4a076a5]
+- Updated dependencies [2042d07]
+- Updated dependencies [f2e6dcf]
+- Updated dependencies [33ea801]
+- Updated dependencies [17d91be]
+- Updated dependencies [2673160]
+- Updated dependencies [612c0a8]
+- Updated dependencies [233416a]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+  - @ontahi/language@1.0.0-alpha.36
+  - @ontahi/react@1.0.0-alpha.36
+  - @ontahi/language-codemirror@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes
