@@ -511,11 +511,14 @@ instances to discover and finish a queued run and resume a retained Event once, 
 PostgreSQL client in either worker. Fenced reads before each step prevent an old worker
 from dispatching another step after takeover.
 
-The host supplies the RPCs and the authorization that binds worker identities to its
-database roles. The test fixture supplies an executable reference for that contract.
-Admission, subscription registration and backfill, retention, complete discovery
-pagination, timer and Interaction control, and a supported rollout remain follow-ups.
-Migrating existing PostgREST TaskStorage data remains in 177b.2.
+The [installable migration](../../packages/supabase/migrations/001-checkpoint-worker.sql)
+provides default RPCs and separates producer and worker privileges. The host binds trusted
+identities to those roles and keeps the checkpoint schema private. The
+[clean database proof](../../packages/supabase/src/tasks/checkpoint-worker.migration.integration.test.ts)
+uses only PostgREST for admission, execution, retained Event recovery, and outcome inspection.
+Subscription registration and backfill, retention, complete discovery pagination, timer
+and Interaction control, and a supported rollout remain follow-ups. Migrating existing
+PostgREST TaskStorage data remains in 177b.2.
 
 ### Naming at the boundary
 

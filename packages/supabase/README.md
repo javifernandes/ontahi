@@ -96,7 +96,32 @@ The RPC fixture also exercises the experimental `CheckpointPersistence` contract
 `@ontahi/sql/tasks`. The PostgreSQL binding exposes it as `binding.checkpointPersistence`;
 the PostgREST fixture implements the same methods over HTTP. Both run the shared conformance
 scenario for lease renewal, fenced takeover, checkpoint recovery, and atomic Event settlement.
-The PostgREST-only worker can use a host-installed implementation of those RPCs directly:
+
+### Install the PostgREST checkpoint worker
+
+Resolve the [packaged SQL migration](migrations/001-checkpoint-worker.sql) from your application:
+
+```sh
+node -p 'require.resolve("@ontahi/supabase/migrations/001-checkpoint-worker.sql")'
+```
+
+Copy it into your project's SQL migrations and apply it as a PostgreSQL migration role
+that can create roles, schemas, and functions in `public`. It creates the private
+`ontahi_checkpoint` schema and two NOLOGIN roles. Keep the private schema out of the
+PostgREST exposed schemas. With the migration administrator, grant both roles to your
+PostgREST authenticator (substitute its actual database role name if it differs):
+
+```sql
+grant ontahi_checkpoint_worker, ontahi_checkpoint_producer to authenticator;
+```
+
+Give each server-side client a JWT accepted by your PostgREST deployment with the matching
+`role` claim. Keep these credentials on the server. The worker role can list, claim, load,
+renew, and write runs. The producer role can enqueue, publish Events, and inspect outcomes.
+Both roles have application-wide scope. Grant neither role to browser-facing identities.
+Applications that share a database across tenants need their own authorization boundary.
+
+Run the worker with the worker-role client and a distinct ID for each live instance:
 
 ```ts
 import { createSupabaseCheckpointWorker } from '@ontahi/supabase/tasks';
@@ -112,12 +137,16 @@ const worker = createSupabaseCheckpointWorker({
 await Effect.runPromise(worker.runWorker({ pollIntervalMs: 1_000 }), { signal });
 ```
 
-Use a trusted worker session and a distinct identity per live worker. Keep the renewal interval
-shorter than the database lease. The host owns RPC installation, grants, RLS, run admission, and
-Event publication. The worker supports executing already-admitted explicit checkpoints and
-resuming Events settled by the claim RPC. A Task that parks on a new Event also needs the host's
-Event declarations and durable Event runtime. This worker currently leaves timers, interaction
-responses and discovery pagination outside its PostgREST slice.
+Renew more frequently than the migration's 30-second lease. With the producer-role client,
+call `ontahi_enqueue_checkpoint` with `task_id`, `run_id`, `checkpoint`, and optional
+`input`. Use the registered Task ID and the Task's valid initial checkpoint. Publish
+retained Events through `ontahi_publish_checkpoint_event({ event })`. Use
+`ontahi_inspect_checkpoint({ task_id, run_id })` to read the outcome and settled Event IDs.
+
+This migration covers explicit checkpoints and already-parked waits for retained Events.
+New Event wait registration requires the host's Event declarations and durable Event runtime.
+Timers, Interaction responses, Event retention, atomic publication alongside business writes,
+and migration of existing TaskStorage runs remain follow-ups.
 
 The default RPC names and response contract are:
 
@@ -130,9 +159,9 @@ The default RPC names and response contract are:
 | `ontahi_write_checkpoint`     | The same fence and `changes`. Return the committed `TaskRunSource` or `null` if ownership was lost. Omit `checkpoint` to preserve it, and use `null` to clear it.                                                                                 |
 
 `execution_id` is the JSON encoding of `[taskId, runId]`. Hosts can override the names
-with `rpcNames`. The [integration fixture](src/tasks/entity-event-rpc.test-support.ts)
-illustrates the RPC behavior against disposable tables. Adapt it to the application's
-schema and worker permissions before deployment. The legacy `createSupabaseTaskStorage`
+with `rpcNames`. The [clean database integration test](src/tasks/checkpoint-worker.migration.integration.test.ts)
+installs the migration and exercises admission, competing workers, and Event recovery
+through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
 continues to use its own Task Storage RPC.
 
 ## Task run storage

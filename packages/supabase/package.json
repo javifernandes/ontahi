@@ -12,6 +12,7 @@
   },
   "files": [
     "dist",
+    "migrations",
     "LICENSE",
     "NOTICE"
   ],
@@ -33,7 +34,8 @@
       "types": "./dist/tasks/index.d.ts",
       "import": "./dist/tasks/index.js",
       "require": "./dist/tasks/index.js"
-    }
+    },
+    "./migrations/001-checkpoint-worker.sql": "./migrations/001-checkpoint-worker.sql"
   },
   "publishConfig": {
     "access": "public",
