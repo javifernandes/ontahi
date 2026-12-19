@@ -1,4 +1,5 @@
 import {
+  type TransactionalEventAcceptance,
   createRelationAwareReflectedEntityDataReader,
   createRuntimeReflectedRelatedEntityDataReader,
   describeReflectedEntityDisplay,
@@ -157,6 +158,7 @@ export const createSqliteDataGraphStorage = (options: {
   naming?: SqlDataGraphNaming;
   overrides?: SqlDataGraphMappingOverrides;
   observationIntervalMs?: number;
+  atomicEvents?: TransactionalEventAcceptance;
 }): SqliteDataGraphStorage => {
   let mappings = options.mappings;
   let entities = mappings?.map(mapping => mapping.entity);
@@ -173,6 +175,7 @@ export const createSqliteDataGraphStorage = (options: {
       database: options.database,
       mappings: getMappings(),
       observationIntervalMs: options.observationIntervalMs,
+      atomicEvents: options.atomicEvents,
     });
   const lock = connectionLock(options.database);
   return {

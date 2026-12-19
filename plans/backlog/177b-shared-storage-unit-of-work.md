@@ -266,8 +266,8 @@ the delivery again.
 SQLite shares the Graph writer transaction with a scoped Event runtime on its
 connection. PostgreSQL binds both runtimes to the same checked-out client and
 transaction. Standalone Event runtimes continue to own their existing transaction
-boundaries. This proof covers consumption and checkpoint advancement. Publishing an
-Event atomically with an unrelated application graph write remains separate.
+boundaries. This proof covers consumption and checkpoint advancement. The publication path below starts from an
+application Operation rather than a retained delivery.
 
 The [shared rollback test](../../packages/sql/src/tasks/entity-storage-waits.test-support.ts)
 forces a database failure at subscription deactivation, after the execution update
@@ -276,6 +276,37 @@ still waits, the delivery is pending and its attempt count is unchanged. After t
 fault is removed, competing hosts consume it once. The continuation reads the
 committed checkpoint and acknowledged delivery from the other connection before
 it completes.
+
+### Atomic publication from a business Operation
+
+The paired SQL binding exposes a transaction-scoped Event acceptance path when
+configured with `retainedEvents: true`. Mount its `eventRuntime` alongside its
+Graph storage and declare the Event in the application. Author the transaction
+with the existing `operation.atomic` and explicitly yield publication in its body:
+
+```ts
+*run({ id }) {
+  yield* orders.insert({ id }).run();
+  yield* publishEventAtomically(OrderPlaced.emit({ orderId: id }));
+  return { id };
+}
+```
+
+`publishEventAtomically` validates the emission against the application's registered
+declarations. It requires an active Graph transaction paired with that exact Event
+runtime. SQLite accepts on the Graph writer's connection. PostgreSQL accepts on the
+Graph transaction's checked-out client. The occurrence and durable delivery rows
+are written before the same commit as the business row. PostgreSQL queues
+in-memory notifications until after commit; retained delivery becomes visible
+after commit in both adapters. Existing Event intents keep their current behavior.
+
+The [shared publication test](../../packages/sql/src/tasks/atomic-event-publication.test-support.ts)
+checks a successful order, rejection after the Event was accepted, and a database
+failure during Event insertion that can see the uncommitted business row. A separate
+connection verifies the business state and delivery rows. A late subscription
+checks that failed Operations leave no occurrence to backfill. The test also
+rejects publication against an unpaired runtime and verifies post-commit visibility
+from a PostgreSQL live subscriber.
 
 ### Naming at the boundary
 

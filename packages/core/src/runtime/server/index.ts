@@ -377,6 +377,7 @@ export {
   type ProcessNextEventEgressDeliveryOptions,
   type ReflectedEventDeclaration,
 } from './events/index.js';
+export { publishEventAtomically } from './events/atomic-publication.js';
 export type {
   EffectIntent,
   Effectors,

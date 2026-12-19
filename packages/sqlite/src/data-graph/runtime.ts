@@ -1,4 +1,6 @@
 import {
+  TRANSACTIONAL_EVENT_ACCEPTANCE,
+  type TransactionalEventAcceptance,
   hasEntityMutationCondition,
   isJsonValue,
   materializeEntityMutationDelta,
@@ -52,10 +54,12 @@ export const createSqliteDataGraphRuntime = ({
   database,
   mappings,
   observationIntervalMs = 250,
+  atomicEvents,
 }: {
   database: SqliteDataGraphDatabase;
   mappings: readonly SqlEntityMapping[];
   observationIntervalMs?: number;
+  atomicEvents?: TransactionalEventAcceptance;
 }): SqliteTransactionDataGraphRuntime => {
   if (!Number.isSafeInteger(observationIntervalMs) || observationIntervalMs <= 0)
     throw new TypeError('SQLite observation interval must be a positive integer in milliseconds.');
@@ -177,6 +181,18 @@ export const createSqliteDataGraphRuntime = ({
                     'execution_failed',
                   );
               });
+              if (atomicEvents)
+                Object.assign(scoped, {
+                  [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
+                    ...atomicEvents,
+                    accept: async (
+                      emission: Parameters<TransactionalEventAcceptance['accept']>[0],
+                    ) => {
+                      if (!active) throw new Error('SQLite Data Graph transaction has ended.');
+                      return atomicEvents.accept(emission);
+                    },
+                  },
+                });
               return restore(Effect.suspend(() => work(scoped))).pipe(
                 Effect.tap(() => statement('COMMIT')),
                 Effect.catchAllCause(cause =>

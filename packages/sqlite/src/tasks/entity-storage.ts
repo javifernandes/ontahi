@@ -1,4 +1,4 @@
-import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql';
+import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql/tasks';
 
 import {
   createSqliteDataGraphStorage,
@@ -66,13 +66,28 @@ export const createSqliteEntityTasks = (
     database.exec('ROLLBACK');
     throw error;
   }
-  const storage = createSqliteDataGraphStorage({ database });
   const retainedEvents = options.retainedEvents
     ? {
         runtime: createSqliteEventRuntime({ database: options.database }),
         scoped: createSqliteTaskWorkerEventRuntime(options.database),
       }
     : undefined;
+  if (retainedEvents) {
+    retainedEvents.runtime = {
+      ...retainedEvents.runtime,
+      capabilities: {
+        ...retainedEvents.runtime.capabilities,
+        atomicPublication: true,
+      },
+    };
+  }
+  const storage = createSqliteDataGraphStorage({
+    database,
+    atomicEvents: retainedEvents && {
+      runtime: retainedEvents.runtime,
+      accept: retainedEvents.scoped.accept,
+    },
+  });
   return createEntityTasks({
     storage,
     retainedEvents: retainedEvents && {

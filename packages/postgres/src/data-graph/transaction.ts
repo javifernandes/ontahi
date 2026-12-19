@@ -27,7 +27,7 @@ const executeTransactionStatement = (
 
 export const createPostgresTransactionCapability = <TRuntime>(
   pool: PostgresTransactionConnectionPool,
-  createRuntime: (client: PostgresTransactionClient) => TRuntime,
+  createRuntime: (client: PostgresTransactionClient, isActive: () => boolean) => TRuntime,
 ): DataGraphTransactionCapability<TRuntime, PostgresDataGraphError> => ({
   transaction: work =>
     Effect.acquireUseRelease(
@@ -35,10 +35,16 @@ export const createPostgresTransactionCapability = <TRuntime>(
         try: () => pool.connect(),
         catch: cause => transactionError('PostgreSQL transaction connection failed.', cause),
       }),
-      client =>
-        executeTransactionStatement(client, 'BEGIN ISOLATION LEVEL READ COMMITTED').pipe(
+      client => {
+        let active = true;
+        return executeTransactionStatement(client, 'BEGIN ISOLATION LEVEL READ COMMITTED').pipe(
           Effect.zipRight(
-            Effect.suspend(() => work(createRuntime(client))).pipe(
+            Effect.suspend(() => work(createRuntime(client, () => active))).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  active = false;
+                }),
+              ),
               Effect.matchCauseEffect({
                 onFailure: cause =>
                   executeTransactionStatement(client, 'ROLLBACK').pipe(
@@ -50,7 +56,8 @@ export const createPostgresTransactionCapability = <TRuntime>(
               }),
             ),
           ),
-        ),
+        );
+      },
       client => Effect.sync(() => client.release()),
     ),
 });

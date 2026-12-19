@@ -5,6 +5,10 @@ import { Effect } from 'effect';
 import { Pool } from 'pg';
 import { expect, it } from 'vitest';
 
+import {
+  createAtomicOrderTable,
+  verifyAtomicEventPublication,
+} from '../../../sql/src/tasks/atomic-event-publication.test-support.js';
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
 import {
   verifyEntityTaskInteraction,
@@ -87,6 +91,31 @@ it('preserves TaskStorage and reopens PostgreSQL with fenced checkpoint recovery
           await faultPool.query(`
             DROP TRIGGER fail_event_consumption ON ontahi_event_subscriptions;
             DROP FUNCTION fail_event_consumption();
+          `);
+        };
+      },
+    );
+    await faultPool.query(createAtomicOrderTable);
+    await verifyAtomicEventPublication(
+      () => createPostgresEntityTasks({ pool: openPool(), retainedEvents: true }),
+      async () => {
+        await faultPool.query(`
+          CREATE FUNCTION fail_order_event() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = 'event-fails') THEN
+              RAISE EXCEPTION 'forced Event publication failure';
+            END IF;
+            RETURN NEW;
+          END
+          $$;
+          CREATE TRIGGER fail_order_event AFTER INSERT ON ontahi_event_occurrences
+          FOR EACH ROW WHEN (NEW.payload ->> 'orderId' = 'event-fails')
+          EXECUTE FUNCTION fail_order_event();
+        `);
+        return async () => {
+          await faultPool.query(`
+            DROP TRIGGER fail_order_event ON ontahi_event_occurrences;
+            DROP FUNCTION fail_order_event();
           `);
         };
       },

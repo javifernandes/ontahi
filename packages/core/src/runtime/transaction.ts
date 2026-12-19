@@ -1,3 +1,14 @@
+import type { EventOccurrence, EventRuntime } from './server/events/types.js';
+
+export const TRANSACTIONAL_EVENT_ACCEPTANCE = Symbol('ontahi.transactionalEventAcceptance');
+
+export type TransactionalEventAcceptance = {
+  /** The matching application Event runtime for this transaction's storage. */
+  runtime: EventRuntime;
+  accept: EventRuntime['accept'];
+  notifyCommitted?: (occurrence: EventOccurrence) => Promise<void>;
+};
+
 export interface DataGraphTransactionCapability<TRuntime, TTransactionError = never> {
   transaction<TResult, TWorkError = never, TRequirements = never>(
     work: (runtime: TRuntime) => import('effect').Effect.Effect<TResult, TWorkError, TRequirements>,

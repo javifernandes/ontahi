@@ -7,6 +7,10 @@ import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks'
 import { Effect } from 'effect';
 import { expect, it } from 'vitest';
 
+import {
+  createAtomicOrderTable,
+  verifyAtomicEventPublication,
+} from '../../../sql/src/tasks/atomic-event-publication.test-support.js';
 import { verifyEntityTaskStorageRestart } from '../../../sql/src/tasks/entity-storage-restart.test-support.js';
 import {
   verifyEntityTaskInteraction,
@@ -120,6 +124,25 @@ it.skipIf(!native)('commits a SQLite retained Event acknowledgement with its tas
           BEGIN SELECT RAISE(ABORT, 'forced event consumption rollback'); END;
         `);
         return async () => faultDatabase.exec('DROP TRIGGER fail_event_consumption');
+      },
+    );
+  }),
+);
+
+it.skipIf(!native)('commits a business write and its retained Event together in SQLite', () =>
+  withDatabase(open => {
+    const database = open();
+    database.exec(createAtomicOrderTable);
+    return verifyAtomicEventPublication(
+      () => createSqliteEntityTasks({ database: open(), retainedEvents: true }),
+      async () => {
+        database.exec(`
+          CREATE TRIGGER fail_order_event AFTER INSERT ON ontahi_event_occurrences
+          WHEN json_extract(NEW.occurrence, '$.payload.orderId') = 'event-fails'
+            AND EXISTS (SELECT 1 FROM atomic_event_orders WHERE id = 'event-fails')
+          BEGIN SELECT RAISE(ABORT, 'forced Event publication failure'); END;
+        `);
+        return async () => database.exec('DROP TRIGGER fail_order_event');
       },
     );
   }),

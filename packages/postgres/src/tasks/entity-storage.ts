@@ -1,5 +1,5 @@
 import { toTaskFailure } from '@ontahi/core/runtime/server/tasks';
-import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql';
+import { createEntityTasks, type EntityTaskBinding } from '@ontahi/sql/tasks';
 import { Effect } from 'effect';
 import type { Pool } from 'pg';
 
@@ -9,7 +9,7 @@ import {
   type PostgresDataGraphStorage,
 } from '../data-graph/storage.js';
 import {
-  createPostgresEventRuntime,
+  preparePostgresEventRuntime,
   createTaskWorkerEventRuntime,
   inTransaction,
 } from '../events/runtime.js';
@@ -60,12 +60,27 @@ export const createPostgresEntityTasks = async ({
       }
     }
   });
-  const { storage, runtimeOnConnection } = preparePostgresDataGraphStorage({ pool });
+  const events = retainedEvents ? preparePostgresEventRuntime({ pool }) : undefined;
+  const eventRuntime = events && {
+    ...events.runtime,
+    capabilities: { ...events.runtime.capabilities, atomicPublication: true },
+  };
+  const { storage, runtimeOnConnection } = preparePostgresDataGraphStorage({
+    pool,
+    atomicEvents:
+      events && eventRuntime
+        ? client => ({
+            runtime: eventRuntime,
+            accept: createTaskWorkerEventRuntime(client, {}).accept,
+            notifyCommitted: events.notifyCommitted,
+          })
+        : undefined,
+  });
   return createEntityTasks({
     storage,
-    retainedEvents: retainedEvents
+    retainedEvents: eventRuntime
       ? {
-          runtime: createPostgresEventRuntime({ pool }),
+          runtime: eventRuntime,
           transaction: work =>
             Effect.tryPromise({
               try: () =>

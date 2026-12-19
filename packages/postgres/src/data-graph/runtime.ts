@@ -1,4 +1,6 @@
 import {
+  TRANSACTIONAL_EVENT_ACCEPTANCE,
+  type TransactionalEventAcceptance,
   type AnyEntityDefinition,
   type DataGraphExecutionRuntime,
   type DataGraphTransactionCapability,
@@ -56,6 +58,7 @@ export type PostgresTransactionDataGraphRuntime = PostgresDataGraphRuntime &
 type PostgresRuntimeInput = {
   pool: Pick<Pool, 'query'>;
   mappings: readonly PostgresEntityMapping[];
+  atomicEvents?: (client: Pick<Pool, 'query'>) => TransactionalEventAcceptance;
 };
 
 type PostgresTransactionPool = Pick<Pool, 'connect' | 'query'>;
@@ -160,14 +163,24 @@ export const createPostgresDataGraphRuntime = ((input: PostgresRuntimeInput) => 
 
   const transactionCapability = createPostgresTransactionCapability(
     pool as PostgresTransactionPool,
-    client =>
-      createPostgresBaseDataGraphRuntime(
-        {
-          pool: client as PostgresTransactionClient & Pick<Pool, 'query'>,
-          mappings: input.mappings,
-        },
+    (client, isActive) => {
+      const connection = client as PostgresTransactionClient & Pick<Pool, 'query'>;
+      const scoped = createPostgresBaseDataGraphRuntime(
+        { pool: connection, mappings: input.mappings },
         { transactionScoped: true },
-      ),
+      );
+      if (!input.atomicEvents) return scoped;
+      const atomicEvents = input.atomicEvents(connection);
+      return Object.assign(scoped, {
+        [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
+          ...atomicEvents,
+          accept: async (emission: Parameters<TransactionalEventAcceptance['accept']>[0]) => {
+            if (!isActive()) throw new Error('PostgreSQL Data Graph transaction has ended.');
+            return atomicEvents.accept(emission);
+          },
+        },
+      });
+    },
   );
   return Object.assign(
     createPostgresBaseDataGraphRuntime(input, { transactionCapability }),

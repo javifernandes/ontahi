@@ -38,6 +38,10 @@ import {
 } from '../../data-graph/index.js';
 import { isRecord } from '../../value/object.js';
 import { executeEntityMutationLifecycle } from '../entity-mutation/lifecycle.js';
+import {
+  TRANSACTIONAL_EVENT_ACCEPTANCE,
+  type TransactionalEventAcceptance,
+} from '../transaction.js';
 
 import type { ArchitectureAppFacade, RegisteredArchitecture } from './app-facade.js';
 import {
@@ -345,6 +349,24 @@ export const ontahi = <
     const mutationRuntime = runtime as unknown as EntityMutationCommandExecutionRuntime<unknown>;
     return new Proxy(runtime, {
       get(target, property, receiver) {
+        if (property === TRANSACTIONAL_EVENT_ACCEPTANCE) {
+          const scoped = Reflect.get(target, property, receiver) as
+            | TransactionalEventAcceptance
+            | undefined;
+          if (!insideTransaction || scoped?.runtime !== configuredEventRuntime) return undefined;
+          return {
+            ...scoped,
+            accept: emission =>
+              eventApplication.publish(
+                emission,
+                {
+                  kind: 'operation',
+                  scope: getOperationRuntimeContext()?.scope ?? 'runtime.event',
+                },
+                scoped.accept,
+              ),
+          } satisfies TransactionalEventAcceptance;
+        }
         if (property === 'get' || property === 'run' || property === 'count') {
           const read = Reflect.get(target, property, receiver) as (
             ...args: unknown[]

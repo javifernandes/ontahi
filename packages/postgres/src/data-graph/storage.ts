@@ -1,4 +1,5 @@
 import {
+  type TransactionalEventAcceptance,
   createRuntimeReflectedRelatedEntityDataReader,
   type AnyEntityDefinition,
   type DataGraphDefaultStorage,
@@ -38,6 +39,7 @@ type StorageOptions = {
   naming?: PostgresDataGraphNaming;
   overrides?: PostgresDataGraphMappingOverrides;
   pageSizeOptions?: PostgresReflectedEntityDataReaderOptions['pageSizeOptions'];
+  atomicEvents?: (client: Pick<Pool, 'query'>) => TransactionalEventAcceptance;
   replicatedCollections?: Omit<PostgresReplicatedCollectionStorageOptions, 'pool'>;
 };
 
@@ -76,6 +78,7 @@ export const preparePostgresDataGraphStorage = (options: StorageOptions) => {
       createPostgresDataGraphRuntime({
         pool: options.pool,
         mappings: getMappings(),
+        atomicEvents: options.atomicEvents,
       }),
     readEntityData: query =>
       createPostgresReflectedEntityDataReader({
