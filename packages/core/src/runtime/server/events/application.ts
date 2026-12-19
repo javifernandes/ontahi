@@ -26,7 +26,11 @@ export const createEventApplication = <TEvents extends readonly AnyEventDeclarat
   runtime: EventRuntime;
 }): {
   api: EventApplication<TEvents>;
-  publish: (emission: EventEmission, causation?: EventCausation) => Promise<EventOccurrence>;
+  publish: (
+    emission: EventEmission,
+    causation?: EventCausation,
+    accept?: EventRuntime['accept'],
+  ) => Promise<EventOccurrence>;
 } => {
   const declarations = new Map<string, AnyEventDeclaration>();
   for (const declaration of options.declarations) {
@@ -138,8 +142,8 @@ export const createEventApplication = <TEvents extends readonly AnyEventDeclarat
       },
       ingestByIdentity,
     },
-    publish: async (emission, causation) =>
-      options.runtime.accept(
+    publish: async (emission, causation, accept = value => options.runtime.accept(value)) =>
+      accept(
         validateEventEmission(declarations, {
           ...emission,
           ...(causation && !emission.causation ? { causation } : {}),

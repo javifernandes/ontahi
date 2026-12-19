@@ -1,4 +1,5 @@
 import {
+  type TransactionalEventAcceptance,
   createRuntimeReflectedRelatedEntityDataReader,
   type AnyEntityDefinition,
   type DataGraphDefaultStorage,
@@ -32,14 +33,17 @@ export type PostgresDataGraphStorage =
     replicatedCollectionStorage: ReplicatedCollectionStorage;
   };
 
-export const createPostgresDataGraphStorage = (options: {
+type StorageOptions = {
   pool: Pick<Pool, 'connect' | 'query'>;
   mappings?: readonly PostgresEntityMapping[];
   naming?: PostgresDataGraphNaming;
   overrides?: PostgresDataGraphMappingOverrides;
   pageSizeOptions?: PostgresReflectedEntityDataReaderOptions['pageSizeOptions'];
+  atomicEvents?: (client: Pick<Pool, 'query'>) => TransactionalEventAcceptance;
   replicatedCollections?: Omit<PostgresReplicatedCollectionStorageOptions, 'pool'>;
-}): PostgresDataGraphStorage => {
+};
+
+export const preparePostgresDataGraphStorage = (options: StorageOptions) => {
   let mappings = options.mappings;
   let entities: readonly AnyEntityDefinition[] | undefined;
   const hasExplicitMappings = Boolean(options.mappings);
@@ -59,7 +63,7 @@ export const createPostgresDataGraphStorage = (options: {
     }
     return entities;
   };
-  return {
+  const storage: PostgresDataGraphStorage = {
     kind: 'postgres',
     replicatedCollectionStorage: createPostgresReplicatedCollectionStorage({
       pool: options.pool,
@@ -74,6 +78,7 @@ export const createPostgresDataGraphStorage = (options: {
       createPostgresDataGraphRuntime({
         pool: options.pool,
         mappings: getMappings(),
+        atomicEvents: options.atomicEvents,
       }),
     readEntityData: query =>
       createPostgresReflectedEntityDataReader({
@@ -91,4 +96,13 @@ export const createPostgresDataGraphStorage = (options: {
         getEntities,
       }).readRelatedEntityData(query),
   };
+  const runtimeOnConnection = (client: Pick<Pool, 'query'>) =>
+    createPostgresDataGraphRuntime({
+      pool: { query: client.query.bind(client) },
+      mappings: getMappings(),
+    });
+  return { storage, runtimeOnConnection };
 };
+
+export const createPostgresDataGraphStorage = (options: StorageOptions): PostgresDataGraphStorage =>
+  preparePostgresDataGraphStorage(options).storage;

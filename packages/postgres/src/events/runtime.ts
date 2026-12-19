@@ -97,12 +97,37 @@ const createEventRuntime = (
   options: EventRuntimeSettings,
   connection: EventConnection,
   transaction: <T>(work: (client: EventConnection) => Promise<T>) => Promise<T>,
-): EventRuntime => {
+) => {
   const tableNames = resolvePostgresEventTableNames(options.tables);
   const tables = quotePostgresEventTableNames(tableNames);
   const writerLockNamespace = `ontahi.events:${tableNames.occurrences}:${tableNames.subscriptions}:${tableNames.deliveries}`;
   const createId = options.createId ?? createDefaultIdentity;
   const subscribers = new Map<string, { eventId: string; subscriber: EventSubscriber }>();
+
+  const notifyCommitted = async (occurrence: EventOccurrence) => {
+    await Promise.all(
+      [...subscribers.entries()]
+        .filter(([, subscription]) => subscription.eventId === occurrence.eventId)
+        .map(async ([subscriptionId, subscription]) => {
+          const delivery: EventDelivery = {
+            kind: 'event-delivery',
+            deliveryId: createId(),
+            subscriptionId,
+            attempt: 1,
+            occurrence,
+          };
+          try {
+            await subscription.subscriber(cloneJson(delivery));
+          } catch (cause) {
+            try {
+              options.onSubscriberError?.(cause, delivery);
+            } catch {
+              // Diagnostic reporting cannot turn delivery failure into publication failure.
+            }
+          }
+        }),
+    );
+  };
 
   const accept = async (emission: EventEmission) => {
     const occurrence = cloneJson<EventOccurrence>({
@@ -149,28 +174,7 @@ const createEventRuntime = (
       );
     });
 
-    await Promise.all(
-      [...subscribers.entries()]
-        .filter(([, subscription]) => subscription.eventId === occurrence.eventId)
-        .map(async ([subscriptionId, subscription]) => {
-          const delivery: EventDelivery = {
-            kind: 'event-delivery',
-            deliveryId: createId(),
-            subscriptionId,
-            attempt: 1,
-            occurrence,
-          };
-          try {
-            await subscription.subscriber(cloneJson(delivery));
-          } catch (cause) {
-            try {
-              options.onSubscriberError?.(cause, delivery);
-            } catch {
-              // Diagnostic reporting cannot turn delivery failure into publication failure.
-            }
-          }
-        }),
-    );
+    await notifyCommitted(occurrence);
     return occurrence;
   };
 
@@ -185,40 +189,30 @@ const createEventRuntime = (
     }
     await transaction(async client => {
       await lockEventWriter(client, writerLockNamespace);
-      await client.query(
-        `INSERT INTO ${tables.subscriptions}
-          (subscription_id, event_id, event_version, correlation, active)
-         VALUES ($1, $2, $3, $4::jsonb, true)
-         ON CONFLICT (subscription_id) DO NOTHING`,
-        [
-          subscription.id,
-          subscription.eventId,
-          subscription.eventVersion,
-          JSON.stringify(subscription.correlation ?? {}),
-        ],
-      );
+      const values = [
+        subscription.id,
+        subscription.eventId,
+        subscription.eventVersion,
+        JSON.stringify(subscription.correlation ?? {}),
+      ];
       const existing = await client.query(
-        `SELECT subscription_id
-         FROM ${tables.subscriptions}
-         WHERE subscription_id = $1
-           AND event_id = $2
-           AND event_version = $3
-           AND correlation = $4::jsonb`,
-        [
-          subscription.id,
-          subscription.eventId,
-          subscription.eventVersion,
-          JSON.stringify(subscription.correlation ?? {}),
-        ],
+        `SELECT active, (event_id = $2 AND event_version = $3 AND correlation = $4::jsonb) AS matches
+          FROM ${tables.subscriptions} WHERE subscription_id = $1 FOR UPDATE`,
+        values,
       );
-      if (existing.rowCount !== 1) {
+      const previous = existing.rows[0];
+      if (previous && !previous.matches) {
         throw new TypeError(
           `Durable Event subscription ${subscription.id} is already registered differently.`,
         );
       }
+      if (previous?.active) return;
       await client.query(
-        `UPDATE ${tables.subscriptions} SET active = true WHERE subscription_id = $1`,
-        [subscription.id],
+        `INSERT INTO ${tables.subscriptions}
+          (subscription_id, event_id, event_version, correlation, active)
+         VALUES ($1, $2, $3, $4::jsonb, true)
+         ON CONFLICT (subscription_id) DO UPDATE SET active = true`,
+        values,
       );
       await client.query(
         `INSERT INTO ${tables.deliveries} (delivery_id, subscription_id, occurrence_id)
@@ -350,7 +344,7 @@ const createEventRuntime = (
     });
   };
 
-  return {
+  const runtime: EventRuntime = {
     capabilities: {
       liveSubscription: true,
       retention: true,
@@ -397,13 +391,17 @@ const createEventRuntime = (
       },
     },
   };
+  return { runtime, notifyCommitted };
 };
 
-export const createPostgresEventRuntime = (options: PostgresEventRuntimeOptions): EventRuntime =>
+export const preparePostgresEventRuntime = (options: PostgresEventRuntimeOptions) =>
   createEventRuntime(options, options.pool, work => inTransaction(options.pool, work));
 
-/** Worker-only runtime. Task and Event operations share the caller's fenced transaction. */
+export const createPostgresEventRuntime = (options: PostgresEventRuntimeOptions): EventRuntime =>
+  preparePostgresEventRuntime(options).runtime;
+
+/** Uses the caller's fenced transaction and does not share live subscribers. */
 export const createTaskWorkerEventRuntime = (
   connection: EventConnection,
   options: EventRuntimeSettings,
-): EventRuntime => createEventRuntime(options, connection, work => work(connection));
+): EventRuntime => createEventRuntime(options, connection, work => work(connection)).runtime;

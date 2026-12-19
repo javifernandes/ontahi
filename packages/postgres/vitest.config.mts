@@ -11,11 +11,16 @@ export default defineConfig({
         ['lcov', { projectRoot: fileURLToPath(new URL('../../', import.meta.url)) }],
       ],
       reportsDirectory: './coverage',
-      // The PostgreSQL suite runs every case in Core's shared durable-operation contract.
+      // Integration tests execute the built workspace dependencies. V8 remaps them to source.
       allowExternal: true,
       include: [
         'src/**/*.ts',
         '**/core/dist/runtime/server/tasks/durable-operation-conformance.js',
+        '**/core/dist/runtime/server/tasks/event-waits.js',
+        '**/core/dist/runtime/server/events/atomic-publication.js',
+        '**/core/dist/runtime/server/events/application.js',
+        '**/core/dist/runtime/server/ontahi.js',
+        '**/sql/dist/tasks/entity-storage.js',
       ],
       exclude: ['src/**/*.test.ts', 'src/**/*.test-support.ts'],
     },

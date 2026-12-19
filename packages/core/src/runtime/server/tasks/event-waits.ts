@@ -145,10 +145,13 @@ const runTaskEffect = async <T>(effect: Effect.Effect<T, TaskFailure>): Promise<
 
 /** Run one Event poll under the worker's exclusive Task claim. */
 export const pollTaskEventWait = async (
-  storage: TaskStorage,
+  storage: Pick<TaskStorage, 'claimEvent' | 'cancelEvent' | 'loadSource'>,
   source: TaskRunSource,
   runtime: EventRuntime | undefined,
   readClock: () => Promise<number> = async () => Date.now(),
+  options?: {
+    /** Caller must bind both stores to the same transaction. */ settleInTransaction: true;
+  },
 ) => {
   const checkpoint = source.checkpoint;
   const wait = checkpoint?.eventWait;
@@ -201,7 +204,17 @@ export const pollTaskEventWait = async (
   }
 
   const next = createTaskEventCheckpoint(checkpoint, wait, claim);
-  const snapshot = await runTaskEffect(storage.claimEvent(source, wait.id, next));
+  const snapshot = await runTaskEffect(
+    storage.claimEvent(
+      source,
+      wait.id,
+      options?.settleInTransaction ? { ...next, eventSettled: true } : next,
+    ),
+  );
+  if (snapshot && options?.settleInTransaction) {
+    await delivery.acknowledge(claim);
+    await delivery.cancel(subscriptionId);
+  }
   if (!snapshot) {
     const latest = await runTaskEffect(storage.loadSource(source));
     if (latest.status === 'waiting' && latest.checkpoint?.eventWait?.id === wait.id) {
@@ -220,7 +233,7 @@ export const settleTaskEventCheckpoint = async (
 ) => {
   const resume = checkpoint?.eventResume;
   const occurrence = checkpoint?.eventOccurrence;
-  if (!resume || !occurrence) return;
+  if (!resume || !occurrence || checkpoint.eventSettled) return;
   const delivery = requireTaskEventDelivery(runtime);
   await delivery
     .acknowledge({

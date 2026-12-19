@@ -10,7 +10,7 @@ import {
 import { cloneJson, stringifyCanonicalJson } from '@ontahi/core/value/json';
 import { inspectSqlEventDeliveries } from '@ontahi/sql/events';
 
-import { transact } from '../transaction.js';
+import { SqliteSavepointRollbackError, transact } from '../transaction.js';
 
 import { initializeEventSchema, type SqliteEventDatabase } from './database.js';
 
@@ -27,12 +27,11 @@ const correlationJson = (
   correlation: Parameters<DurableEventDeliveryCapability['register']>[0]['correlation'],
 ) => stringifyCanonicalJson(cloneJson(correlation ?? {}));
 
-export const createSqliteEventRuntime = ({
-  database,
-}: {
-  readonly database: SqliteEventDatabase;
-}): EventRuntime => {
-  initializeEventSchema(database);
+const createEventRuntime = (
+  database: SqliteEventDatabase,
+  transaction: <T>(work: () => T) => T | Promise<T>,
+  read: <T>(work: () => T) => T | Promise<T> = work => work(),
+): EventRuntime => {
   const insertOccurrence = database.prepare(`
     INSERT INTO ontahi_event_occurrences (id, event_id, version, correlation, occurrence)
     VALUES (?, ?, ?, ?, ?)`);
@@ -93,7 +92,7 @@ export const createSqliteEventRuntime = ({
       retryAfterMs = 0,
       failureReason = null,
     } = normalizeDurableEventDeliverySettlement(outcome);
-    transact(database, () => {
+    await transaction(() => {
       const now = Date.now();
       const result = settleClaim.run(
         state,
@@ -127,7 +126,7 @@ export const createSqliteEventRuntime = ({
       overflowBehavior: 'spill',
     },
     accept: async emission =>
-      transact(database, () => {
+      transaction(() => {
         const now = Date.now();
         const { eventId, eventVersion, payload, causation, correlation } = emission;
         requireIdentity(eventId, 'Durable Event id');
@@ -162,7 +161,7 @@ export const createSqliteEventRuntime = ({
         requireIdentity(eventId, 'Durable Event id');
         requireVersion(eventVersion);
         const correlation = correlationJson(subscription.correlation);
-        transact(database, () => {
+        await transaction(() => {
           const existing = findSubscription.get(id) as
             | { event_id: string; version: number; correlation: string; active: number }
             | undefined;
@@ -189,7 +188,7 @@ export const createSqliteEventRuntime = ({
         requireIdentity(consumerId, 'Durable Event consumer id');
         if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0)
           throw new TypeError('Durable Event claim lease must be a positive safe integer.');
-        return transact(database, () => {
+        return transaction(() => {
           const now = Date.now();
           const candidate = findCandidate.get(subscriptionId, now, now) as
             | { id: string; attempt: number; occurrence: string }
@@ -218,7 +217,7 @@ export const createSqliteEventRuntime = ({
       fail: (claim, { reason }) => settle(claim, { kind: 'failed', reason }),
       cancel: async subscriptionId => {
         requireIdentity(subscriptionId, 'Durable Event subscription id');
-        deactivateSubscription.run(subscriptionId);
+        await transaction(() => deactivateSubscription.run(subscriptionId));
       },
     },
     deliveryInspection: {
@@ -227,10 +226,11 @@ export const createSqliteEventRuntime = ({
           query,
           provider: 'SQLite',
           timestamp: value => new Date(Number(value)).toISOString(),
-          loadRows: async ({ states, limit }) => {
-            const stateFilter = states ? JSON.stringify(states) : null;
-            return database
-              .prepare(`
+          loadRows: async ({ states, limit }) =>
+            read(() => {
+              const stateFilter = states ? JSON.stringify(states) : null;
+              return database
+                .prepare(`
               SELECT delivery.id AS delivery_id, subscription_id, occurred.id AS occurrence_id,
                      event_id, version AS event_version, state, attempt, created_at, available_at,
                      lease_expires_at, acknowledged_at, failed_at, failure_reason
@@ -239,9 +239,39 @@ export const createSqliteEventRuntime = ({
               WHERE subscription_id = ?
                 AND (? IS NULL OR state IN (SELECT value FROM json_each(?)))
               ORDER BY created_at DESC, delivery_id DESC LIMIT ?`)
-              .all(subscriptionId, stateFilter, stateFilter, limit) as Record<string, unknown>[];
-          },
+                .all(subscriptionId, stateFilter, stateFilter, limit) as Record<string, unknown>[];
+            }),
         }),
     },
   };
 };
+
+export const createSqliteEventRuntime = ({
+  database,
+  serialize = work => work(),
+}: {
+  readonly database: SqliteEventDatabase;
+  readonly serialize?: <T>(work: () => T) => T | Promise<T>;
+}): EventRuntime => {
+  initializeEventSchema(database);
+  return createEventRuntime(database, work => serialize(() => transact(database, work)), serialize);
+};
+
+/** Uses the SQLite Graph transaction already holding this connection. */
+export const createSqliteTaskWorkerEventRuntime = (database: SqliteEventDatabase): EventRuntime =>
+  createEventRuntime(database, work => {
+    database.exec('SAVEPOINT ontahi_event');
+    try {
+      const result = work();
+      database.exec('RELEASE SAVEPOINT ontahi_event');
+      return result;
+    } catch (cause) {
+      try {
+        database.exec('ROLLBACK TO SAVEPOINT ontahi_event');
+        database.exec('RELEASE SAVEPOINT ontahi_event');
+      } catch (rollback) {
+        throw new SqliteSavepointRollbackError(cause, rollback);
+      }
+      throw cause;
+    }
+  });

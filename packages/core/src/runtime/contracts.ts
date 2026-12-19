@@ -318,6 +318,8 @@ export type TaskExecutionCheckpoint = {
   timerResume?: true;
   eventOccurrence?: import('./server/events/types.js').EventOccurrence;
   eventResume?: TaskEventResume;
+  /** The delivery and checkpoint were committed in one transaction. */
+  eventSettled?: true;
 };
 
 export type TaskEventResume = {

@@ -7,3 +7,5 @@ export {
 } from './schema.js';
 export { createPostgresTaskWorker } from './worker.js';
 export { createPostgresTaskEventDeadlinePoller } from './event-deadline.js';
+
+export { createPostgresEntityTasks } from './entity-storage.js';

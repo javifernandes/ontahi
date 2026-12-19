@@ -7,6 +7,7 @@ import type { SqlDialect } from '@ontahi/sql';
 
 export type SqliteGraphParameter = string | number | null;
 export type SqliteDataGraphDatabase = {
+  readonly isTransaction?: boolean;
   exec(sql: string): void;
   prepare(sql: string): {
     all(...parameters: SqliteGraphParameter[]): unknown[];

@@ -1,4 +1,4 @@
-import { Effect, Exit, Runtime } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Runtime } from 'effect';
 
 import type { RelationshipCommandResult } from '../../data-graph/relationship-command-result.js';
 import type { RelationshipCommandExecutor } from '../relation/command.js';
@@ -99,44 +99,65 @@ export const withDataGraphTransaction = <TRuntime, TValue, TError = never, TRequ
   TError | DataGraphTransactionError<TRuntime> | DataGraphTransactionUnavailableError,
   TRequirements
 > =>
-  Effect.suspend(() => {
+  Effect.uninterruptibleMask(restore => {
     const runtime = getRequiredDataGraphRuntime<TRuntime>();
     if (!isDataGraphTransactionCapability(runtime)) {
       return Effect.fail(new DataGraphTransactionUnavailableError());
     }
 
-    const postCommitWork: DataGraphPostCommitWork[] = [];
-    return traceDataGraphTransaction(
-      runtime.transaction(transactionRuntime =>
-        withChildUnitOfWork(
-          effect.pipe(
-            Effect.map(value => ({
-              value,
-              mutations: sealCurrentUnitOfWorkMutationJournal(),
-            })),
+    return Effect.gen(function* () {
+      const cancelled = yield* Deferred.make<void>();
+      const postCommitWork: DataGraphPostCommitWork[] = [];
+      // Cancellation can stop the body. Once it succeeds, commit and handoff run to completion.
+      const body = Effect.raceFirst(
+        effect,
+        Deferred.await(cancelled).pipe(Effect.zipRight(Effect.interrupt)),
+      ).pipe(Effect.interruptible);
+      const running = yield* Effect.fork(
+        traceDataGraphTransaction(
+          runtime.transaction(transactionRuntime =>
+            withChildUnitOfWork(
+              body.pipe(
+                Effect.map(value => ({
+                  value,
+                  mutations: sealCurrentUnitOfWorkMutationJournal(),
+                })),
+              ),
+              {
+                isolatedResources: [OPERATION_CACHE_STORE_RESOURCE_KEY],
+                resources: [
+                  [DATA_GRAPH_RUNTIME_RESOURCE_KEY, transactionRuntime],
+                  [DATA_GRAPH_TRANSACTION_SCOPE_RESOURCE_KEY, true],
+                  [DATA_GRAPH_POST_COMMIT_WORK_RESOURCE_KEY, postCommitWork],
+                ],
+              },
+            ),
           ),
-          {
-            isolatedResources: [OPERATION_CACHE_STORE_RESOURCE_KEY],
-            resources: [
-              [DATA_GRAPH_RUNTIME_RESOURCE_KEY, transactionRuntime],
-              [DATA_GRAPH_TRANSACTION_SCOPE_RESOURCE_KEY, true],
-              [DATA_GRAPH_POST_COMMIT_WORK_RESOURCE_KEY, postCommitWork],
-            ],
-          },
-        ),
-      ),
-    ).pipe(
-      Effect.flatMap(({ value, mutations }) =>
-        Effect.sync(() => commitMutationSetToCurrentUnitOfWork(mutations)).pipe(
-          Effect.zipRight(
-            Effect.promise(async () => {
-              for (const work of postCommitWork) await work();
-              return value;
+        ).pipe(
+          Effect.flatMap(({ value, mutations }) =>
+            Effect.gen(function* () {
+              yield* Effect.sync(() => commitMutationSetToCurrentUnitOfWork(mutations));
+              const delivery = postCommitWork.length
+                ? yield* Effect.forkDaemon(
+                    Effect.promise(async () => {
+                      for (const work of postCommitWork) await work();
+                    }).pipe(Effect.interruptible),
+                  )
+                : undefined;
+              return { value, delivery };
             }),
           ),
         ),
-      ),
-    );
+      );
+
+      const { value, delivery } = yield* restore(Fiber.join(running)).pipe(
+        Effect.onInterrupt(() =>
+          Deferred.succeed(cancelled, undefined).pipe(Effect.zipRight(Fiber.await(running))),
+        ),
+      );
+      if (delivery) yield* restore(Fiber.join(delivery));
+      return value;
+    });
   }) as Effect.Effect<
     TValue,
     TError | DataGraphTransactionError<TRuntime> | DataGraphTransactionUnavailableError,

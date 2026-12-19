@@ -13,3 +13,12 @@ export const transact = <T>(database: { exec(sql: string): void }, work: () => T
     throw error;
   }
 };
+
+export class SqliteSavepointRollbackError extends AggregateError {
+  constructor(
+    readonly original: unknown,
+    rollback: unknown,
+  ) {
+    super([original, rollback], 'SQLite savepoint rollback failed.');
+  }
+}

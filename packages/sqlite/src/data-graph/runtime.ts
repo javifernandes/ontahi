@@ -1,4 +1,6 @@
 import {
+  TRANSACTIONAL_EVENT_ACCEPTANCE,
+  type TransactionalEventAcceptance,
   hasEntityMutationCondition,
   isJsonValue,
   materializeEntityMutationDelta,
@@ -15,6 +17,8 @@ import {
 } from '@ontahi/core';
 import { createSqlMappingRegistry, createSqlReadRuntime, type SqlEntityMapping } from '@ontahi/sql';
 import { Cause, Effect, Schedule, Stream } from 'effect';
+
+import { SqliteSavepointRollbackError } from '../transaction.js';
 
 import { runSqliteCommand, SqliteDataGraphError } from './command.js';
 import {
@@ -52,10 +56,12 @@ export const createSqliteDataGraphRuntime = ({
   database,
   mappings,
   observationIntervalMs = 250,
+  atomicEvents,
 }: {
   database: SqliteDataGraphDatabase;
   mappings: readonly SqlEntityMapping[];
   observationIntervalMs?: number;
+  atomicEvents?: TransactionalEventAcceptance;
 }): SqliteTransactionDataGraphRuntime => {
   if (!Number.isSafeInteger(observationIntervalMs) || observationIntervalMs <= 0)
     throw new TypeError('SQLite observation interval must be a positive integer in milliseconds.');
@@ -67,7 +73,10 @@ export const createSqliteDataGraphRuntime = ({
       : new SqliteDataGraphError('SQLite Data Graph operation failed.', 'execution_failed', cause);
   const statement = (sql: string) => Effect.try({ try: () => database.exec(sql), catch: fail });
 
-  const createScopedRuntime = (ensureActive: () => void): SqliteDataGraphRuntime => {
+  const createScopedRuntime = (
+    ensureActive: () => void,
+    invalidate = () => {},
+  ): SqliteDataGraphRuntime => {
     const reads = createSqlReadRuntime({
       mappings,
       dialect: sqliteDialect,
@@ -99,7 +108,8 @@ export const createSqliteDataGraphRuntime = ({
               database.exec('ROLLBACK TO SAVEPOINT ontahi_graph_command');
               database.exec('RELEASE SAVEPOINT ontahi_graph_command');
             } catch (rollbackError) {
-              throw new AggregateError([error, rollbackError], 'SQLite command rollback failed.');
+              invalidate();
+              throw new SqliteSavepointRollbackError(error, rollbackError);
             }
             throw error;
           }
@@ -170,15 +180,44 @@ export const createSqliteDataGraphRuntime = ({
           Effect.zipRight(
             Effect.suspend(() => {
               let active = true;
-              const scoped = createScopedRuntime(() => {
-                if (!active)
+              const invalidate = () => {
+                active = false;
+              };
+              const ensureActive = () => {
+                if (!active || database.isTransaction === false) {
                   throw new SqliteDataGraphError(
                     'SQLite Data Graph transaction has ended.',
                     'execution_failed',
                   );
-              });
+                }
+              };
+              const scoped = createScopedRuntime(ensureActive, invalidate);
+              if (atomicEvents)
+                Object.assign(scoped, {
+                  [TRANSACTIONAL_EVENT_ACCEPTANCE]: {
+                    ...atomicEvents,
+                    accept: async (
+                      emission: Parameters<TransactionalEventAcceptance['accept']>[0],
+                    ) => {
+                      ensureActive();
+                      try {
+                        return await atomicEvents.accept(emission);
+                      } catch (cause) {
+                        if (cause instanceof SqliteSavepointRollbackError) {
+                          invalidate();
+                          throw cause.original;
+                        }
+                        throw cause;
+                      }
+                    },
+                  },
+                });
               return restore(Effect.suspend(() => work(scoped))).pipe(
-                Effect.tap(() => statement('COMMIT')),
+                Effect.tap(() =>
+                  Effect.try({ try: ensureActive, catch: fail }).pipe(
+                    Effect.zipRight(statement('COMMIT')),
+                  ),
+                ),
                 Effect.catchAllCause(cause =>
                   statement('ROLLBACK').pipe(
                     Effect.matchEffect({
@@ -188,11 +227,7 @@ export const createSqliteDataGraphRuntime = ({
                     }),
                   ),
                 ),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    active = false;
-                  }),
-                ),
+                Effect.ensuring(Effect.sync(invalidate)),
               );
             }),
           ),

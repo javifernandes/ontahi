@@ -3,7 +3,7 @@ import {
   type AnyEntityDefinition,
   type DataGraphDefaultStorage,
 } from '@ontahi/core';
-import type { Pool } from 'mysql2/promise';
+import type { Pool, PoolConnection } from 'mysql2/promise';
 
 import {
   inferMysqlMappings,
@@ -15,19 +15,28 @@ import {
   createMysqlReflectedEntityDataReader,
   type MysqlReflectedEntityDataReaderOptions,
 } from './reflected-entity-data.js';
-import { createMysqlDataGraphRuntime, type MysqlTransactionDataGraphRuntime } from './runtime.js';
+import {
+  createMysqlDataGraphRuntime,
+  createMysqlTransactionRuntime,
+  type MysqlTransactionDataGraphRuntime,
+  type MysqlAtomicEvents,
+} from './runtime.js';
 
 export type MysqlDataGraphStorage = DataGraphDefaultStorage<MysqlTransactionDataGraphRuntime> & {
   kind: 'mysql';
 };
 
-export const createMysqlDataGraphStorage = (options: {
+type MysqlDataGraphStorageOptions = {
   pool: Pick<Pool, 'getConnection' | 'execute'>;
   mappings?: readonly MysqlEntityMapping[];
   naming?: MysqlDataGraphNaming;
   overrides?: MysqlDataGraphMappingOverrides;
   pageSizeOptions?: NonNullable<MysqlReflectedEntityDataReaderOptions['pageSizeOptions']>;
-}): MysqlDataGraphStorage => {
+};
+
+export const prepareMysqlDataGraphStorage = (
+  options: MysqlDataGraphStorageOptions & { atomicEvents?: MysqlAtomicEvents },
+) => {
   let mappings = options.mappings;
   let entities: readonly AnyEntityDefinition[] | undefined;
   const hasExplicitMappings = Boolean(options.mappings);
@@ -47,7 +56,7 @@ export const createMysqlDataGraphStorage = (options: {
     }
     return entities;
   };
-  return {
+  const storage: MysqlDataGraphStorage = {
     kind: 'mysql',
     graphReadCapabilities: { relationSelections: true },
     bindEntities: declarations => {
@@ -58,6 +67,7 @@ export const createMysqlDataGraphStorage = (options: {
       createMysqlDataGraphRuntime({
         pool: options.pool,
         mappings: getMappings(),
+        atomicEvents: options.atomicEvents,
       }),
     readEntityData: query =>
       createMysqlReflectedEntityDataReader({
@@ -75,4 +85,13 @@ export const createMysqlDataGraphStorage = (options: {
         getEntities,
       }).readRelatedEntityData(query),
   };
+  return {
+    storage,
+    runtimeOnConnection: (connection: PoolConnection) =>
+      createMysqlTransactionRuntime(connection, getMappings()),
+  };
 };
+
+export const createMysqlDataGraphStorage = (
+  options: MysqlDataGraphStorageOptions,
+): MysqlDataGraphStorage => prepareMysqlDataGraphStorage(options).storage;

@@ -278,6 +278,9 @@ describe('PostgreSQL direct Relationship Commands', () => {
     const client = {
       query: vi.fn(async (text: string) => {
         statements.push(text);
+        if (text === 'COMMIT') return { command: 'COMMIT', rows: [], rowCount: null };
+        if (text === 'BEGIN ISOLATION LEVEL READ COMMITTED')
+          return { command: 'BEGIN', rows: [], rowCount: null };
         if (text.startsWith('WITH source_rows')) {
           return {
             rows: [
