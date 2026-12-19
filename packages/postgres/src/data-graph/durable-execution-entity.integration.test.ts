@@ -1,6 +1,6 @@
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { query } from '@ontahi/core';
 import { ontahi } from '@ontahi/core/runtime/server';
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Effect } from 'effect';
 import { Pool } from 'pg';
 import { it } from 'vitest';
@@ -20,7 +20,6 @@ import {
   createDurableExecutionTable,
   DurableOperationExecution,
 } from '../../../sql/src/data-graph/durable-execution-transition.test-support.js';
-
 import {
   createDurableOperationRunTable,
   verifyEntityBackedDurableOperation,

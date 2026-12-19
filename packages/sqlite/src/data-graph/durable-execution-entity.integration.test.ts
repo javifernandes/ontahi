@@ -22,7 +22,6 @@ import {
   createDurableExecutionTable,
   DurableOperationExecution,
 } from '../../../sql/src/data-graph/durable-execution-transition.test-support.js';
-
 import {
   createDurableOperationRunTable,
   verifyEntityBackedDurableOperation,
