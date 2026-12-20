@@ -19,16 +19,20 @@ import { journalEntities } from '../storage/journal-model.js';
 
 const entities = [...journalEntities, { definition: JournalSummary }];
 
-export const createEntityJournalHost = async (signal: AbortSignal, delayMs: number) => {
-  const binding = createIndexedDbEntityTasks({
-    namespace: 'ontahi.gratitude-journal.entities',
-    entities: entities.map(({ definition }) => definition),
-    tasks: [],
-  });
-  const graphRuntime = binding.storage.createRuntime();
+type JournalApplicationOptions = Parameters<typeof createBrowserApplicationHost>[0];
+type JournalGraph = NonNullable<JournalApplicationOptions['graphRuntime']>;
+type PublishSummary = (
+  input: Parameters<typeof publishJournalSummary>[1],
+) => Effect.Effect<unknown, unknown>;
+
+const summaryOperation = (
+  graphRuntime: Pick<JournalGraph, 'count'>,
+  delayMs: number,
+  publish: PublishSummary,
+) => {
   type SummaryInput = { date: string };
   type SummaryState = { step: 'count'; delayMs: number } | { step: 'publish'; entryCount: number };
-  const generate = defineDomainOperationImplementation({
+  return defineDomainOperationImplementation({
     input: graphSchema.object({ date: field.string() }),
     durable: {
       runtime: 'in-process',
@@ -58,19 +62,14 @@ export const createEntityJournalHost = async (signal: AbortSignal, delayMs: numb
             run: ({ input, state, context }) => {
               if (state.step !== 'publish')
                 return Effect.dieMessage('Missing Journal summary count');
-              return binding
-                .transaction(({ graph }) =>
-                  publishJournalSummary(graph, {
-                    id: context.runId,
-                    date: input.date,
-                    entryCount: state.entryCount,
-                  }),
-                )
-                .pipe(
-                  retryIndexedDbGraphConflict,
-                  Effect.mapError(toTaskFailure),
-                  Effect.as({ kind: 'complete', result: state.entryCount } as const),
-                );
+              return publish({
+                id: context.runId,
+                date: input.date,
+                entryCount: state.entryCount,
+              }).pipe(
+                Effect.mapError(toTaskFailure),
+                Effect.as({ kind: 'complete', result: state.entryCount } as const),
+              );
             },
           }),
         },
@@ -78,16 +77,38 @@ export const createEntityJournalHost = async (signal: AbortSignal, delayMs: numb
     },
     run: () => Effect.dieMessage('Expected Journal summary checkpoint execution'),
   });
-  const host = await createBrowserApplicationHost({
+};
+
+export const createEntityJournalApplication = (
+  options: Pick<JournalApplicationOptions, 'durableTasks'> & { graphRuntime: JournalGraph },
+  delayMs: number,
+  publish: PublishSummary,
+) =>
+  createBrowserApplicationHost({
+    ...options,
     entities,
-    graphRuntime,
-    durableTasks: binding,
     bind: ({ graph }) => ({
       Gratitude: gratitudeOperations(graph),
       Tag: tagOperations(graph),
-      JournalSummary: { generate },
+      JournalSummary: { generate: summaryOperation(options.graphRuntime, delayMs, publish) },
     }),
   });
+
+export const createEntityJournalHost = async (signal: AbortSignal, delayMs: number) => {
+  const binding = createIndexedDbEntityTasks({
+    namespace: 'ontahi.gratitude-journal.entities',
+    entities: entities.map(({ definition }) => definition),
+    tasks: [],
+  });
+  const graphRuntime = binding.storage.createRuntime();
+  const host = await createEntityJournalApplication(
+    { graphRuntime, durableTasks: binding },
+    delayMs,
+    input =>
+      binding
+        .transaction(({ graph }) => publishJournalSummary(graph, input))
+        .pipe(retryIndexedDbGraphConflict),
+  );
   const reportError = (error: unknown) => {
     if (!signal.aborted) console.error('No se pudo completar el resumen del diario.', error);
   };

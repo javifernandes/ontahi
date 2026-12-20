@@ -57,6 +57,17 @@ Pass `--shared-worker` to the same proof to write from two tabs, observe both wr
 close the first tab, and continue writing before restarting the browser. The flag can
 also be combined with `--indexed-db`.
 
+### Durable Operations on SQLite WASM
+
+Open `/?storage=sqlite-entities` to try `JournalSummary.generate` on SQLite WASM and OPFS.
+This opt-in mode uses a fresh demo database for both journal data and execution Entities.
+After you click **Generar resumen**, open **Activity → Shared** to see the execution waiting
+on its eight-second Timer. Close all Journal tabs and reopen the same URL. The new worker
+resumes from the saved count and publishes one summary under the original execution ID.
+
+To exercise a full browser restart, build the example and run
+`node --test examples/gratitude-journal/test/entity-durable-opfs.mjs` from the repository root.
+
 ## Durable summary in the SharedWorker
 
 Add an entry in `/?transport=shared-worker`. Open

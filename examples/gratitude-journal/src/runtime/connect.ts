@@ -12,6 +12,8 @@ import {
 
 import {
   journalActivityChannel,
+  sqliteEntityChangeChannel,
+  sqliteEntityWorkerName,
   sqliteSharedWorkerName,
   type JournalActivity,
 } from './activity.js';
@@ -20,6 +22,42 @@ import { createJournalHost } from './host.js';
 import { journalLocalTopology } from './topology.js';
 
 export const connectJournalRuntime = async (params: URLSearchParams) => {
+  if (params.get('storage') === 'sqlite-entities') {
+    const worker = new SharedWorker(new URL('./workers/shared.ts', import.meta.url), {
+      type: 'module',
+      name: sqliteEntityWorkerName,
+    });
+    const channel = new BroadcastChannel(sqliteEntityChangeChannel);
+    let onJournalChanged: (() => void) | undefined;
+    let onSummariesChanged: (() => void) | undefined;
+    channel.onmessage = ({ data }) => {
+      if (data === 'journal') onJournalChanged?.();
+      if (data === 'summaries') onSummariesChanged?.();
+    };
+    const client = connectSharedWorkerRuntime(worker.port, {
+      lockName: sqliteEntityWorkerName,
+      createWorker: () =>
+        new Worker(new URL('./workers/sqlite-entities.ts', import.meta.url), { type: 'module' }),
+      onError: error => console.error('No se pudo abrir SQLite para resúmenes.', error),
+    });
+    window.addEventListener('pagehide', event => {
+      if (event.persisted) return;
+      client.close();
+      channel.close();
+    });
+    return {
+      transport: client.transport,
+      durableSummaries: true,
+      requestExecutionPlacement: false,
+      runtimeActivityTransport: client.transport,
+      onJournalChanged: (refresh: () => void) => {
+        onJournalChanged = refresh;
+      },
+      onSummariesChanged: (refresh: () => void) => {
+        onSummariesChanged = refresh;
+      },
+    };
+  }
   if (params.get('storage') === 'indexeddb-entities') {
     const controller = new AbortController();
     window.addEventListener('pagehide', event => {
