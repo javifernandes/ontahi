@@ -38,7 +38,8 @@
     "./migrations/001-checkpoint-worker.sql": "./migrations/001-checkpoint-worker.sql",
     "./migrations/002-checkpoint-waits.sql": "./migrations/002-checkpoint-waits.sql",
     "./migrations/003-legacy-checkpoint-pilot.sql": "./migrations/003-legacy-checkpoint-pilot.sql",
-    "./migrations/004-legacy-event-checkpoint-pilot.sql": "./migrations/004-legacy-event-checkpoint-pilot.sql"
+    "./migrations/004-legacy-event-checkpoint-pilot.sql": "./migrations/004-legacy-event-checkpoint-pilot.sql",
+    "./migrations/005-legacy-timer-checkpoint-pilot.sql": "./migrations/005-legacy-timer-checkpoint-pilot.sql"
   },
   "publishConfig": {
     "access": "public",

@@ -116,6 +116,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           '002-checkpoint-waits.sql',
           '003-legacy-checkpoint-pilot.sql',
           '004-legacy-event-checkpoint-pilot.sql',
+          '005-legacy-timer-checkpoint-pilot.sql',
         ]) {
           await administrator.query(
             await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'),
@@ -408,6 +409,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         const legacyWorker = createInProcessTaskRuntime({
           storage: legacyStorage,
           deferExplicitExecution: true,
+          supportsDurableTimers: true,
         });
         legacyWorker.register?.(task);
         const legacyRef = { taskId: task.id, runId: 'legacy-review' };
@@ -670,6 +672,78 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           error: null,
           data: { state: 'failed', attempt: 0, failure_reason: 'ontahi-checkpoint-transfer' },
         });
+
+        const legacyTimerRef = { taskId: task.id, runId: 'legacy-timer' };
+        const legacyDueMs = Date.now() + 6_000;
+        const legacyDueAt = new Date(legacyDueMs).toISOString();
+        await run(
+          legacyStorage.create({
+            ...legacyTimerRef,
+            input: { title: 'Scheduled before the cutover', dueAt: legacyDueAt },
+            runtime: { name: 'deferred-worker' },
+          }),
+        );
+        await parkLegacy(legacyTimerRef);
+        await expect(run(legacyStorage.loadSource(legacyTimerRef))).resolves.toMatchObject({
+          ...legacyTimerRef,
+          status: 'waiting',
+          checkpoint: {
+            state: { step: 'finish', title: 'Scheduled before the cutover' },
+            timer: { dueAtMs: legacyDueMs },
+          },
+        });
+        await expect(migrate(migrator, legacyTimerRef)).resolves.toMatchObject({
+          error: null,
+          data: legacyTimerRef,
+        });
+        await expect(inspect(legacyTimerRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { ...legacyTimerRef, status: 'waiting', dueAtMs: legacyDueMs },
+        });
+        await expect(run(legacyStorage.loadSource(legacyTimerRef))).resolves.toMatchObject({
+          status: 'cancelled',
+        });
+        await expect(
+          legacyClient
+            .from('task_runs')
+            .update({ status: 'running' })
+            .eq('task_id', legacyTimerRef.taskId)
+            .eq('run_id', legacyTimerRef.runId),
+        ).resolves.toMatchObject({ error: { code: '55000' } });
+
+        const beforeDeadline = await run(first.checkpointPersistence.listRunnable([task.id], 32));
+        expect(beforeDeadline).not.toContainEqual(legacyTimerRef);
+        await expect(run(first.runCheckpoint(legacyTimerRef))).resolves.toBe(false);
+        await expect(inspect(legacyTimerRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { status: 'waiting', dueAtMs: legacyDueMs },
+        });
+        await new Promise(resolve =>
+          setTimeout(resolve, Math.max(0, legacyDueMs - Date.now()) + 100),
+        );
+        const afterDeadline = await run(first.checkpointPersistence.listRunnable([task.id], 32));
+        expect(afterDeadline).toContainEqual(legacyTimerRef);
+        const timerTakeover = await Promise.all([
+          run(legacyWorker.runCheckpoint(legacyTimerRef)),
+          run(first.runCheckpoint(legacyTimerRef)),
+          run(reopened.runCheckpoint(legacyTimerRef)),
+        ]);
+        expect(timerTakeover[0]).toBe(false);
+        expect(timerTakeover.slice(1).filter(Boolean)).toEqual([true]);
+        await expect(inspect(legacyTimerRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: {
+            ...legacyTimerRef,
+            status: 'completed',
+            dueAtMs: null,
+            result: 'Scheduled before the cutover',
+          },
+        });
+        await expect(migrate(migrator, legacyTimerRef)).resolves.toMatchObject({
+          error: null,
+          data: legacyTimerRef,
+        });
+        await expect(run(reopened.runCheckpoint(legacyTimerRef))).resolves.toBe(false);
       } finally {
         await gateway.stop();
       }

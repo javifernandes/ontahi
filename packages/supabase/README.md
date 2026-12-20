@@ -205,7 +205,15 @@ execution lease. A matching wait on another run does not receive the transferred
 The migration shares the default PostgreSQL Event runtime's writer lock. Legacy publishers
 and subscription writers that bypass that lock must be paused for the cutover.
 
-Legacy execution leases, acknowledged or in-flight deliveries, Event timeouts, Timers,
+To transfer a Timer, apply
+[005-legacy-timer-checkpoint-pilot.sql](migrations/005-legacy-timer-checkpoint-pilot.sql)
+after 003 and after 004 if the Event pilot is enabled. Call the same migration RPC.
+It preserves the ref, checkpoint state, and original `dueAtMs`. The old worker loses
+access to the continuation as soon as the transfer commits. The new worker can discover
+or claim it only once the database clock reaches that instant. Runs that already
+consumed their Timer are outside the pilot.
+
+Legacy execution leases, acknowledged or in-flight Event deliveries, Event timeouts,
 active executions, custom legacy tables, and application-specific admission keys are
 outside this pilot.
 

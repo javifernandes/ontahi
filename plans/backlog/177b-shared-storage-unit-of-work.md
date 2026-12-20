@@ -535,7 +535,11 @@ TaskStorage and resumes it through the new worker. The
 also transfers one never-claimed retained delivery from the default PostgreSQL Event
 tables. The test preserves the run ref, rejects an in-flight delivery without
 retiring the old run, and verifies exclusive consumption of the original occurrence
-through PostgREST. Migrating Timers, active runs, and admission keys remains open.
+through PostgREST. The [Timer extension](../../packages/supabase/migrations/005-legacy-timer-checkpoint-pilot.sql)
+preserves the original deadline and ref, retires the legacy run, and uses the same
+database-clock claim as newly parked Timers. The PostgREST proof checks discovery
+and claims before and after the deadline. Migrating active runs and admission keys
+remains open.
 
 ### Naming at the boundary
 
