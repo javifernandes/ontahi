@@ -169,12 +169,11 @@ The default RPC names and response contract are:
 
 `execution_id` is the JSON encoding of `[taskId, runId]`. Hosts can override the names
 with `rpcNames`. The [clean database integration test](src/tasks/checkpoint-worker.migration.integration.test.ts)
-installs both migrations and exercises admission, competing workers, Timers, Interactions,
-and Event recovery
-through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
+exercises admission, competing workers, Timers, Interactions, Event recovery, and explicit
+legacy migration through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
 continues to use its own Task Storage RPC.
 
-### Pilot migration for a legacy Interaction
+### Pilot migration from legacy TaskStorage
 
 On a host with the legacy `public.task_runs` schema below, apply
 [003-legacy-checkpoint-pilot.sql](migrations/003-legacy-checkpoint-pilot.sql) after the first
@@ -190,9 +189,25 @@ to the legacy adapter. Their checkpoint is cleared and late updates are rejected
 observation and responses for the migrated ref to the checkpoint RPCs. Retrying the
 migration returns the same ref. A conflicting target row leaves the legacy run in place.
 
-This pilot accepts explicit checkpoints parked on an Interaction and rejects runs with
-legacy execution lease metadata. Event delivery migration, Timers, active executions,
-custom legacy tables, and application-specific admission keys are outside this pilot.
+Migration 003 accepts explicit checkpoints parked on an Interaction. To also transfer a
+retained Event, apply [004-legacy-event-checkpoint-pilot.sql](migrations/004-legacy-event-checkpoint-pilot.sql)
+with the same owner on a host that uses the default PostgreSQL Event tables in `public`
+(`ontahi_event_occurrences`, `ontahi_event_subscriptions`, and `ontahi_event_deliveries`).
+The owner needs access to lock the legacy subscription and read and retire its delivery.
+Supabase TaskStorage stores the checkpoint. The legacy host supplies the Event store.
+
+Call the same migration RPC with the run's ref. The Event pilot requires one ready,
+never-claimed delivery and an active matching subscription. It carries the original
+occurrence and delivery IDs into a record scoped to this run and wait, then deactivates
+the subscription and retires the old delivery as failed with reason
+`ontahi-checkpoint-transfer`. The new worker records consumption when it acquires the
+execution lease. A matching wait on another run does not receive the transferred delivery.
+The migration shares the default PostgreSQL Event runtime's writer lock. Legacy publishers
+and subscription writers that bypass that lock must be paused for the cutover.
+
+Legacy execution leases, acknowledged or in-flight deliveries, Event timeouts, Timers,
+active executions, custom legacy tables, and application-specific admission keys are
+outside this pilot.
 
 ## Task run storage
 

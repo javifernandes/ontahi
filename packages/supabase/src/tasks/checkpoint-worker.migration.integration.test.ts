@@ -6,7 +6,10 @@ import {
   defineTaskExecution,
   defineTaskExecutionStep,
 } from '@ontahi/core/runtime/server';
-import { createInProcessTaskRuntime } from '@ontahi/core/runtime/server/tasks';
+import {
+  createInProcessTaskRuntime,
+  taskEventWaitSubscriptionId,
+} from '@ontahi/core/runtime/server/tasks';
 import { PostgrestClient } from '@supabase/postgrest-js';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Effect } from 'effect';
@@ -74,6 +77,35 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           create policy legacy_tasks on public.task_runs to legacy_task_worker using (true);
           grant usage on schema public to legacy_task_worker;
           grant select, insert, update on public.task_runs to legacy_task_worker;
+          create table public.ontahi_event_occurrences (
+            occurrence_id text primary key,
+            event_id text not null,
+            event_version integer not null check (event_version > 0),
+            occurred_at timestamptz not null,
+            payload jsonb not null,
+            correlation jsonb,
+            causation jsonb
+          );
+          create table public.ontahi_event_subscriptions (
+            subscription_id text primary key,
+            event_id text not null,
+            event_version integer not null check (event_version > 0),
+            correlation jsonb not null default '{}'::jsonb,
+            active boolean not null default true
+          );
+          create table public.ontahi_event_deliveries (
+            delivery_id text primary key,
+            subscription_id text not null references public.ontahi_event_subscriptions,
+            occurrence_id text not null references public.ontahi_event_occurrences,
+            state text not null default 'pending' check (state in ('pending', 'claimed', 'acknowledged', 'failed')),
+            attempt integer not null default 0,
+            available_at timestamptz not null default now(),
+            failed_at timestamptz,
+            failure_reason text,
+            unique (subscription_id, occurrence_id)
+          );
+          grant select, insert on public.ontahi_event_occurrences, public.ontahi_event_subscriptions to legacy_task_worker;
+          grant select, insert, update on public.ontahi_event_deliveries to legacy_task_worker;
           ${supabaseTaskClaimRpcSql}
           revoke all on function public.ontahi_claim_task_run(jsonb)
             from public, anon, authenticated, service_role;
@@ -83,6 +115,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           '001-checkpoint-worker.sql',
           '002-checkpoint-waits.sql',
           '003-legacy-checkpoint-pilot.sql',
+          '004-legacy-event-checkpoint-pilot.sql',
         ]) {
           await administrator.query(
             await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'),
@@ -246,7 +279,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         });
 
         const event = {
-          kind: 'event-occurrence',
+          kind: 'event-occurrence' as const,
           occurrenceId: 'retained-report',
           eventId: 'ReportReady',
           eventVersion: 1,
@@ -483,6 +516,159 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         await expect(inspect(conflictingRef.runId)).resolves.toMatchObject({
           error: null,
           data: { ...conflictingRef, status: 'queued' },
+        });
+
+        const oldEvent = {
+          ...event,
+          occurrenceId: 'legacy-report-ready',
+          correlation: {
+            reportId: 'legacy-retained-report',
+          },
+        };
+        const eventWait = {
+          kind: 'event',
+          id: 'legacy-ready',
+          createdAt: oldEvent.occurredAt,
+          eventId: oldEvent.eventId,
+          eventVersion: oldEvent.eventVersion,
+          correlation: oldEvent.correlation,
+        } as const;
+        const eventCheckpoint = {
+          version: 1 as const,
+          state: { step: 'finish', title: 'Saved before migration' },
+          eventWait,
+        };
+        const originalEventRef = { taskId: task.id, runId: 'legacy-retained-report' };
+        const holdingRef = { taskId: task.id, runId: 'legacy-in-flight-report' };
+        const holdingDelivery = 'legacy-delivery-in-flight';
+        const originalDelivery = 'legacy-delivery-original';
+        await expect(
+          legacyClient.from('ontahi_event_occurrences').insert({
+            occurrence_id: oldEvent.occurrenceId,
+            event_id: oldEvent.eventId,
+            event_version: oldEvent.eventVersion,
+            occurred_at: oldEvent.occurredAt,
+            payload: oldEvent.payload,
+            correlation: oldEvent.correlation,
+          }),
+        ).resolves.toMatchObject({ error: null });
+        for (const { ref, deliveryId, claimed } of [
+          { ref: holdingRef, deliveryId: holdingDelivery, claimed: true },
+          { ref: originalEventRef, deliveryId: originalDelivery, claimed: false },
+        ]) {
+          await createLegacy(ref);
+          await run(legacyStorage.update(ref, { status: 'waiting', checkpoint: eventCheckpoint }));
+          const subscriptionId = taskEventWaitSubscriptionId(ref, eventWait.id);
+          await expect(
+            legacyClient.from('ontahi_event_subscriptions').insert({
+              subscription_id: subscriptionId,
+              event_id: oldEvent.eventId,
+              event_version: oldEvent.eventVersion,
+              correlation: oldEvent.correlation,
+            }),
+          ).resolves.toMatchObject({ error: null });
+          await expect(
+            legacyClient.from('ontahi_event_deliveries').insert({
+              delivery_id: deliveryId,
+              subscription_id: subscriptionId,
+              occurrence_id: oldEvent.occurrenceId,
+              state: claimed ? 'claimed' : 'pending',
+              attempt: claimed ? 1 : 0,
+            }),
+          ).resolves.toMatchObject({ error: null });
+        }
+
+        const readLegacyDelivery = (deliveryId: string) =>
+          legacyClient
+            .from('ontahi_event_deliveries')
+            .select('*')
+            .eq('delivery_id', deliveryId)
+            .single();
+        await expect(migrate(migrator, holdingRef)).resolves.toMatchObject({
+          error: { code: '55000' },
+        });
+        await expect(inspect(holdingRef.runId)).resolves.toMatchObject({ error: null, data: null });
+        await expect(run(legacyStorage.loadSource(holdingRef))).resolves.toMatchObject({
+          status: 'waiting',
+          checkpoint: eventCheckpoint,
+        });
+        await expect(readLegacyDelivery(holdingDelivery)).resolves.toMatchObject({
+          error: null,
+          data: { state: 'claimed', attempt: 1 },
+        });
+
+        const unrelatedRef = { task_id: task.id, run_id: 'unrelated-event-wait' };
+        await expect(
+          producer.rpc('ontahi_enqueue_checkpoint', {
+            ...unrelatedRef,
+            checkpoint: eventCheckpoint,
+          }),
+        ).resolves.toMatchObject({ error: null });
+        await expect(readLegacyDelivery(originalDelivery)).resolves.toMatchObject({
+          error: null,
+          data: { occurrence_id: oldEvent.occurrenceId, state: 'pending', attempt: 0 },
+        });
+        await expect(migrate(migrator, originalEventRef)).resolves.toMatchObject({
+          error: null,
+          data: originalEventRef,
+        });
+        await expect(inspect(originalEventRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { ...originalEventRef, status: 'waiting', settledEvents: [] },
+        });
+        // The old Event claim and the old TaskStorage claim both lose after the transfer.
+        await expect(
+          legacyClient
+            .from('ontahi_event_deliveries')
+            .update({ state: 'claimed', attempt: 1 })
+            .eq('delivery_id', originalDelivery)
+            .eq('state', 'pending')
+            .select('delivery_id'),
+        ).resolves.toMatchObject({
+          error: null,
+          data: [],
+        });
+        await expect(
+          run(
+            legacyStorage.claimEvent(originalEventRef, eventWait.id, {
+              version: 1,
+              state: eventCheckpoint.state,
+              eventOccurrence: oldEvent,
+            }),
+          ),
+        ).resolves.toBeUndefined();
+        await expect(run(legacyWorker.runCheckpoint(originalEventRef))).resolves.toBe(false);
+        // A remaining conflict run is queued, so use the migrated ref directly for the race.
+        const eventTakeover = await Promise.all([
+          run(first.runCheckpoint(originalEventRef)),
+          run(reopened.runCheckpoint(originalEventRef)),
+        ]);
+        expect(eventTakeover.filter(Boolean)).toEqual([true]);
+        await expect(inspect(originalEventRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: {
+            ...originalEventRef,
+            status: 'completed',
+            result: oldEvent.occurrenceId,
+            settledEvents: [oldEvent.occurrenceId],
+          },
+        });
+        await expect(migrate(migrator, originalEventRef)).resolves.toMatchObject({
+          error: null,
+          data: originalEventRef,
+        });
+        await expect(run(reopened.runCheckpoint(originalEventRef))).resolves.toBe(false);
+        await expect(
+          run(
+            reopened.runCheckpoint({
+              taskId: unrelatedRef.task_id,
+              runId: unrelatedRef.run_id,
+            }),
+          ),
+        ).resolves.toBe(false);
+        await expect(readLegacyDelivery(originalDelivery)).resolves.toMatchObject({
+          error: null,
+          data: { state: 'failed', attempt: 0, failure_reason: 'ontahi-checkpoint-transfer' },
         });
       } finally {
         await gateway.stop();

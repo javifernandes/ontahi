@@ -524,14 +524,18 @@ before submitting it with producer credentials.
 Subscription registration and backfill, Event timeouts, retention, complete
 discovery pagination, and a supported rollout remain follow-ups.
 
-#### 177b.2 Supabase legacy Interaction pilot
+#### 177b.2 Supabase legacy wait migration pilot
 
 The [pilot migration](../../packages/supabase/migrations/003-legacy-checkpoint-pilot.sql)
 moves a Task run waiting on an Interaction through one operator-only PostgREST RPC.
 It preserves the ref and checkpoint, retires the locked legacy row atomically, and
 rejects late legacy writes. The clean database proof creates the wait with the previous
-TaskStorage and resumes it through the new worker. Migrating other wait types and
-admission keys remains open.
+TaskStorage and resumes it through the new worker. The
+[Event extension](../../packages/supabase/migrations/004-legacy-event-checkpoint-pilot.sql)
+also transfers one never-claimed retained delivery from the default PostgreSQL Event
+tables. The test preserves the run ref, rejects an in-flight delivery without
+retiring the old run, and verifies exclusive consumption of the original occurrence
+through PostgREST. Migrating Timers, active runs, and admission keys remains open.
 
 ### Naming at the boundary
 
