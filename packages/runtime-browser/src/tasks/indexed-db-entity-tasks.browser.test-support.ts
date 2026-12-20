@@ -20,20 +20,21 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   const release = await Effect.runPromise(Deferred.make<void>());
 
   type State = { step: 'prepare' } | { step: 'finish'; draft: string };
-  const task = defineTask<{ title: string }, string>({
+  type ReportInput = { title: string; dueAt?: string };
+  const task = defineTask<ReportInput, string>({
     id: 'IndexedDbReport.prepare',
     run: () => Effect.dieMessage('Expected checkpoint execution'),
-    execution: defineTaskExecution<{ title: string }, State, string>({
+    execution: defineTaskExecution<ReportInput, State, string>({
       initial: () => ({ step: 'prepare' }),
       steps: {
         prepare: defineTaskExecutionStep({
           run: ({ input }) =>
             Effect.sync(() => {
               prepared += 1;
-              return {
-                kind: 'continue',
-                state: { step: 'finish', draft: input.title.toUpperCase() },
-              };
+              const state = { step: 'finish', draft: input.title.toUpperCase() } as const;
+              return input.dueAt === undefined
+                ? { kind: 'continue', state }
+                : { kind: 'timer', state, dueAt: input.dueAt };
             }),
         }),
         finish: defineTaskExecutionStep({
@@ -94,9 +95,9 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
     setClock: (ms: number) => {
       now = ms;
     },
-    start: async () => {
+    start: async (dueAt?: string) => {
       const ref = { taskId: task.id, runId: crypto.randomUUID() };
-      const input = { title: 'Report' };
+      const input = { title: 'Report', dueAt };
       await Effect.runPromise(
         binding.taskStorage.create({
           ...ref,
@@ -143,6 +144,8 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
       await Effect.runPromise(Deferred.succeed(release, undefined));
       return attempt;
     },
+    runNext: () => Effect.runPromise(binding.runNextCheckpoint()),
+    snapshot: (ref: TaskRunIdentity) => Effect.runPromise(binding.taskStorage.getSnapshot(ref)),
     claim: (ref: TaskRunIdentity) => Effect.runPromise(binding.checkpointPersistence.claim(ref)),
     source: (ref: TaskRunIdentity) => Effect.runPromise(binding.taskStorage.loadSource(ref)),
     preparations: () => prepared,

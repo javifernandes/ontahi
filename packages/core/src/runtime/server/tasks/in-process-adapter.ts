@@ -24,7 +24,7 @@ import {
   materializeTaskEventWait,
   taskEventWaitSubscriptionId,
 } from './event-waits.js';
-import { executeTaskCheckpointStep } from './execute-checkpoint-step.js';
+import { executeTaskCheckpointStep, taskTimerDueAtMs } from './execute-checkpoint-step.js';
 import {
   isTaskExecutionState,
   materializeTaskExecutionInteraction,
@@ -557,8 +557,8 @@ export const createInProcessTaskRuntime = ({
                   message: 'This Task runtime does not support durable timers.',
                 });
               }
-              const dueAt = new Date(transition.dueAt);
-              if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt) {
+              const dueAtMs = taskTimerDueAtMs(transition.dueAt);
+              if (dueAtMs === undefined) {
                 return yield* Effect.fail(
                   invalidTaskDefinitionFailure(
                     task.id,
@@ -575,7 +575,7 @@ export const createInProcessTaskRuntime = ({
                 checkpoint: {
                   version: 1,
                   state: cloneJson(transition.state),
-                  timer: { dueAtMs: dueAt.getTime() },
+                  timer: { dueAtMs },
                 },
                 ...(executionMetadata ? { executionMetadata } : {}),
               });

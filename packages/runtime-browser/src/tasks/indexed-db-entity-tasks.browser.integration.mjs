@@ -151,6 +151,55 @@ test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
         assert.equal(completed.result, 'second: REPORT');
         await second.close();
       });
+      await t.test('parks a Timer, closes its tab, and resumes it when due', async () => {
+        const timerNamespace = `${namespace}-timer`;
+        const first = await open('first', timerNamespace, 300);
+        const dueAtMs = 1_000;
+        const dueAt = new Date(dueAtMs).toISOString();
+        const invalid = await first.evaluate(() => globalThis.host.start('not an instant'));
+        assert.deepEqual(await first.evaluate(() => globalThis.host.runNext()), invalid);
+        const invalidSnapshot = await first.evaluate(ref => globalThis.host.snapshot(ref), invalid);
+        assert.equal(invalidSnapshot.status, 'failed');
+        assert.equal(invalidSnapshot.error.code, 'task_definition_invalid');
+
+        const ref = await first.evaluate(dueAt => globalThis.host.start(dueAt), dueAt);
+        assert.deepEqual(await first.evaluate(() => globalThis.host.runNext()), ref);
+        const waiting = await first.evaluate(ref => globalThis.host.lease(ref), ref);
+        assert.deepEqual(waiting, { owner: null, epoch: 1, leaseUntil: 0 });
+        assert.equal(await first.evaluate(() => globalThis.host.preparations()), 2);
+        await first.close();
+
+        const second = await open('second', timerNamespace, 300);
+        await second.evaluate(now => globalThis.host.setClock(now), dueAtMs - 1);
+        const parked = await second.evaluate(ref => globalThis.host.snapshot(ref), ref);
+        assert.equal(parked.status, 'waiting');
+        assert.deepEqual(parked.waitingOn, { kind: 'timer', dueAt });
+        assert.equal(await second.evaluate(() => globalThis.host.runNext()), undefined);
+        assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
+
+        await second.evaluate(now => globalThis.host.setClock(now), dueAtMs);
+        await second.evaluate(() => globalThis.host.beginWorker());
+        const resumed = await second.evaluate(ref => globalThis.host.source(ref), ref);
+        assert.equal(resumed.status, 'running');
+        assert.equal(resumed.checkpoint.timer, undefined);
+        assert.equal(resumed.checkpoint.timerResume, true);
+        assert.deepEqual(resumed.checkpoint.state, { step: 'finish', draft: 'REPORT' });
+        const lease = await second.evaluate(ref => globalThis.host.lease(ref), ref);
+        assert.equal(lease.epoch, waiting.epoch + 1);
+        await second.evaluate(() => globalThis.host.finish());
+        const completed = await waitFor(
+          () => second.evaluate(ref => globalThis.host.source(ref), ref),
+          value => value.status === 'completed',
+        );
+        assert.equal(completed.status, 'completed');
+        assert.equal(completed.taskId, ref.taskId);
+        assert.equal(completed.runId, ref.runId);
+        assert.equal(completed.result, 'second: REPORT');
+        assert.equal(completed.checkpoint, undefined);
+        assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
+        assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
+        await second.close();
+      });
     } finally {
       await browser.close();
     }

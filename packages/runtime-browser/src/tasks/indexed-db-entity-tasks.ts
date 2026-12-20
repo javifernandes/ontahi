@@ -2,6 +2,7 @@ import type { AnyEntityDefinition } from '@ontahi/core';
 import {
   deferredTaskRuntimeName,
   executeTaskCheckpointStep,
+  taskTimerDueAtMs,
   traceRuntimeEffect,
   type TaskDefinition,
   type TaskFailure,
@@ -103,11 +104,35 @@ export const createIndexedDbEntityTasks = ({
               });
               return true;
             }
+            if (transition.kind === 'timer') {
+              const dueAtMs = taskTimerDueAtMs(transition.dueAt);
+              if (dueAtMs === undefined) {
+                yield* write({
+                  status: 'failed',
+                  completedAt: new Date(now()).toISOString(),
+                  checkpoint: undefined,
+                  error: {
+                    code: 'task_definition_invalid',
+                    message: 'A Task timer requires a UTC ISO instant.',
+                  },
+                });
+              } else {
+                yield* write({
+                  status: 'waiting',
+                  checkpoint: {
+                    version: 1,
+                    state: cloneJson(transition.state),
+                    timer: { dueAtMs },
+                  },
+                });
+              }
+              return true;
+            }
             if (transition.kind !== 'continue') {
               return yield* Effect.fail({
                 reason: 'task_wait_unavailable',
                 message:
-                  'This IndexedDB Entity worker only supports continuing or completing checkpoints.',
+                  'This IndexedDB Entity worker supports durable Timers. Event and Interaction waits are unavailable.',
               } satisfies TaskFailure);
             }
             yield* write({ checkpoint: { version: 1, state: cloneJson(transition.state) } });

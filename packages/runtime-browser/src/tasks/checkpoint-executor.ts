@@ -1,5 +1,6 @@
 import {
   executeTaskCheckpointStep,
+  taskTimerDueAtMs,
   materializeTaskExecutionInteraction,
   materializeTaskEventWait,
   type AnyEventDeclaration,
@@ -320,13 +321,13 @@ export const createBrowserCheckpointExecutor = <TInput, TResult>({
                   eventWait: materializeTaskEventWait(ref, transition.event, eventDeclarations),
                 };
               case 'timer': {
-                const dueAt = new Date(transition.dueAt);
-                if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt)
+                const dueAtMs = taskTimerDueAtMs(transition.dueAt);
+                if (dueAtMs === undefined)
                   throw {
                     reason: 'task_definition_invalid',
                     message: 'A Task timer requires a UTC ISO instant.',
                   };
-                return { timer: { dueAtMs: dueAt.getTime() } };
+                return { timer: { dueAtMs } };
               }
             }
           })();
