@@ -6,6 +6,7 @@ import {
   defineTaskExecution,
   defineTaskExecutionStep,
 } from '@ontahi/core/runtime/server';
+import { createInProcessTaskRuntime } from '@ontahi/core/runtime/server/tasks';
 import { PostgrestClient } from '@supabase/postgrest-js';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Effect } from 'effect';
@@ -14,6 +15,8 @@ import { GenericContainer, Network, Wait } from 'testcontainers';
 import { expect, it } from 'vitest';
 
 import { createSupabaseCheckpointWorker } from './checkpoint-worker.js';
+import { supabaseTaskClaimRpcSql } from './task-claim-rpc-sql.js';
+import { createSupabaseTaskStorage, type SupabaseTaskStorageClient } from './task-run-store.js';
 
 const tokenForRole = (role: string, secret: string) => {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -46,13 +49,48 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
             grant execute on functions to anon, authenticated, service_role;
           create role checkpoint_authenticator login noinherit password '${restPassword}';
         `);
-        for (const migration of ['001-checkpoint-worker.sql', '002-checkpoint-waits.sql']) {
+        await administrator.query(`
+          create role legacy_task_worker nologin;
+          create table public.task_runs (
+            task_id text not null,
+            run_id text not null,
+            status text not null,
+            input jsonb,
+            trigger jsonb not null,
+            subject jsonb,
+            runtime jsonb,
+            progress jsonb,
+            checkpoint jsonb,
+            result jsonb,
+            execution_metadata jsonb,
+            error jsonb,
+            created_at timestamptz not null,
+            started_at timestamptz,
+            updated_at timestamptz not null,
+            completed_at timestamptz,
+            primary key (task_id, run_id)
+          );
+          alter table public.task_runs enable row level security;
+          create policy legacy_tasks on public.task_runs to legacy_task_worker using (true);
+          grant usage on schema public to legacy_task_worker;
+          grant select, insert, update on public.task_runs to legacy_task_worker;
+          ${supabaseTaskClaimRpcSql}
+          revoke all on function public.ontahi_claim_task_run(jsonb)
+            from public, anon, authenticated, service_role;
+          grant execute on function public.ontahi_claim_task_run(jsonb) to legacy_task_worker;
+        `);
+        for (const migration of [
+          '001-checkpoint-worker.sql',
+          '002-checkpoint-waits.sql',
+          '003-legacy-checkpoint-pilot.sql',
+        ]) {
           await administrator.query(
             await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'),
           );
         }
         await administrator.query(`
-          grant anon, authenticated, service_role, ontahi_checkpoint_worker, ontahi_checkpoint_producer
+          grant anon, authenticated, service_role, ontahi_checkpoint_worker, ontahi_checkpoint_producer,
+            legacy_task_worker, ontahi_checkpoint_migrator
             to checkpoint_authenticator;
         `);
       } finally {
@@ -133,7 +171,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         const queued = {
           task_id: task.id,
           run_id: 'queued',
-          checkpoint: { version: 1, state: { step: 'prepare' } },
+          checkpoint: { version: 1 as const, state: { step: 'prepare' } },
           input: { title: 'Saved report' },
         };
         for (const client of [
@@ -328,6 +366,123 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         await expect(respond(producer, recordedDecision!)).resolves.toMatchObject({
           error: null,
           data: null,
+        });
+
+        const legacyClient = connect('legacy_task_worker');
+        const legacyStorage = createSupabaseTaskStorage({
+          client: legacyClient as unknown as SupabaseTaskStorageClient,
+        });
+        const legacyWorker = createInProcessTaskRuntime({
+          storage: legacyStorage,
+          deferExplicitExecution: true,
+        });
+        legacyWorker.register?.(task);
+        const legacyRef = { taskId: task.id, runId: 'legacy-review' };
+        const createLegacy = (ref: typeof legacyRef) =>
+          run(
+            legacyStorage.create({
+              ...ref,
+              input: { title: 'Legacy draft', review: true },
+              runtime: { name: 'deferred-worker' },
+            }),
+          );
+        const parkLegacy = async (ref: typeof legacyRef) => {
+          await run(legacyStorage.update(ref, { checkpoint: queued.checkpoint }));
+          expect(await run(legacyWorker.runCheckpoint(ref))).toBe(true);
+        };
+        await createLegacy(legacyRef);
+        const migrate = (client: PostgrestClient, ref = legacyRef) =>
+          client.rpc('ontahi_migrate_legacy_checkpoint', {
+            task_id: ref.taskId,
+            run_id: ref.runId,
+          });
+        const migrator = connect('ontahi_checkpoint_migrator');
+        await expect(migrate(migrator)).resolves.toMatchObject({ error: { code: '55000' } });
+        await parkLegacy(legacyRef);
+        const legacySource = await run(legacyStorage.loadSource(legacyRef));
+        expect(legacySource).toMatchObject({
+          status: 'waiting',
+          checkpoint: {
+            state: { step: 'finish', title: 'Legacy draft' },
+            interaction: { id: 'review-report', kind: 'approval' },
+          },
+        });
+        await expect(inspect(legacyRef.runId)).resolves.toMatchObject({ error: null, data: null });
+        for (const client of [legacyClient, producer, workerClient, connect('service_role')]) {
+          expect((await migrate(client)).error).not.toBeNull();
+        }
+        const migrationAttempts = await Promise.all([
+          migrate(migrator),
+          migrate(connect('ontahi_checkpoint_migrator')),
+        ]);
+        expect(migrationAttempts).toMatchObject([
+          { error: null, data: legacyRef },
+          { error: null, data: legacyRef },
+        ]);
+        await expect(
+          run(
+            legacyStorage.claimInteraction(legacyRef, 'review-report', {
+              version: 1,
+              state: { step: 'finish', title: 'Legacy draft' },
+              response: { interactionId: 'review-report', decision: 'reject' },
+            }),
+          ),
+        ).resolves.toBeUndefined();
+        await expect(run(legacyWorker.runCheckpoint(legacyRef))).resolves.toBe(false);
+        await expect(
+          legacyClient
+            .from('task_runs')
+            .update({ status: 'running' })
+            .eq('task_id', legacyRef.taskId)
+            .eq('run_id', legacyRef.runId),
+        ).resolves.toMatchObject({ error: { code: '55000' } });
+        await expect(inspect(legacyRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { ...legacyRef, status: 'waiting', interaction: { id: 'review-report' } },
+        });
+        await expect(
+          producer.rpc('ontahi_respond_checkpoint_interaction', {
+            task_id: legacyRef.taskId,
+            run_id: legacyRef.runId,
+            response: { interactionId: 'review-report', decision: 'approve' },
+          }),
+        ).resolves.toMatchObject({ error: null, data: legacyRef });
+        await runRace(legacyRef.runId);
+        await expect(inspect(legacyRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { ...legacyRef, status: 'completed', result: 'approve: Legacy draft' },
+        });
+        await expect(migrate(migrator)).resolves.toMatchObject({ error: null, data: legacyRef });
+        await expect(run(reopened.runOnce())).resolves.toBeUndefined();
+
+        const conflictingRef = { ...legacyRef, runId: 'legacy-conflict' };
+        await createLegacy(conflictingRef);
+        await parkLegacy(conflictingRef);
+        await expect(
+          enqueue(conflictingRef.runId, { title: 'Independent target' }),
+        ).resolves.toMatchObject({ error: null, data: conflictingRef });
+        await expect(migrate(migrator, conflictingRef)).resolves.toMatchObject({
+          error: { code: '23505' },
+        });
+        await expect(run(legacyStorage.loadSource(conflictingRef))).resolves.toMatchObject({
+          status: 'waiting',
+          checkpoint: { interaction: { id: 'review-report' } },
+        });
+        await expect(
+          run(
+            legacyStorage.claimInteraction(conflictingRef, 'review-report', {
+              version: 1,
+              state: { step: 'finish', title: 'Legacy draft' },
+              response: { interactionId: 'review-report', decision: 'reject' },
+            }),
+          ),
+        ).resolves.toMatchObject({ status: 'running' });
+        await expect(migrate(migrator, conflictingRef)).resolves.toMatchObject({
+          error: { code: '55000' },
+        });
+        await expect(inspect(conflictingRef.runId)).resolves.toMatchObject({
+          error: null,
+          data: { ...conflictingRef, status: 'queued' },
         });
       } finally {
         await gateway.stop();

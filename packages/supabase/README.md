@@ -155,8 +155,7 @@ response returns the execution ref and makes its saved continuation runnable. A 
 already answered ID returns `null`.
 
 New Event wait registration requires the host's Event declarations and durable Event runtime.
-Event timeouts, retention, atomic publication alongside business writes, and migration
-of existing TaskStorage runs remain follow-ups.
+Event timeouts, retention, and atomic publication alongside business writes remain follow-ups.
 
 The default RPC names and response contract are:
 
@@ -174,6 +173,26 @@ installs both migrations and exercises admission, competing workers, Timers, Int
 and Event recovery
 through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
 continues to use its own Task Storage RPC.
+
+### Pilot migration for a legacy Interaction
+
+On a host with the legacy `public.task_runs` schema below, apply
+[003-legacy-checkpoint-pilot.sql](migrations/003-legacy-checkpoint-pilot.sql) after the first
+two migrations. Use the same migration owner, with permission to alter the legacy table
+and read and update its rows under the host's RLS configuration. Grant
+`ontahi_checkpoint_migrator` to the PostgREST authenticator and issue that role's JWT
+only to the operator running the pilot.
+
+Call `ontahi_migrate_legacy_checkpoint({ task_id, run_id })` over PostgREST. The RPC
+locks the legacy row, copies the suspended checkpoint with the same ref, and retires
+the legacy row in one transaction. Retired rows reserve the ID and appear as cancelled
+to the legacy adapter. Their checkpoint is cleared and late updates are rejected. Route
+observation and responses for the migrated ref to the checkpoint RPCs. Retrying the
+migration returns the same ref. A conflicting target row leaves the legacy run in place.
+
+This pilot accepts explicit checkpoints parked on an Interaction and rejects runs with
+legacy execution lease metadata. Event delivery migration, Timers, active executions,
+custom legacy tables, and application-specific admission keys are outside this pilot.
 
 ## Task run storage
 

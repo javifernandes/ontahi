@@ -522,8 +522,16 @@ database proof parks both waits from real checkpoints, then competes for their
 continuations through PostgREST. The host authorizes each Interaction response
 before submitting it with producer credentials.
 Subscription registration and backfill, Event timeouts, retention, complete
-discovery pagination, and a supported rollout remain follow-ups. Migrating existing
-PostgREST TaskStorage data remains in 177b.2.
+discovery pagination, and a supported rollout remain follow-ups.
+
+#### 177b.2 Supabase legacy Interaction pilot
+
+The [pilot migration](../../packages/supabase/migrations/003-legacy-checkpoint-pilot.sql)
+moves a Task run waiting on an Interaction through one operator-only PostgREST RPC.
+It preserves the ref and checkpoint, retires the locked legacy row atomically, and
+rejects late legacy writes. The clean database proof creates the wait with the previous
+TaskStorage and resumes it through the new worker. Migrating other wait types and
+admission keys remains open.
 
 ### Naming at the boundary
 
