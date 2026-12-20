@@ -1,4 +1,5 @@
 export {
+  deferredTaskRuntimeName,
   defineTask,
   defineTaskExecution,
   defineTaskExecutionStep,
@@ -39,7 +40,6 @@ export {
 export {
   createInProcessTaskExecutor,
   createInProcessTaskRuntime,
-  deferredTaskRuntimeName,
 } from './tasks/in-process-adapter.js';
 export {
   isTaskExecutionState,

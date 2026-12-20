@@ -252,6 +252,12 @@ jobs:
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
         run: pnpm --filter @ontahi/runtime-browser test:node-message-port
 
+      - name: Test Entity checkpoint recovery across browser tabs
+        if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
+        run: |
+          pnpm --filter @ontahi/runtime-browser exec playwright install --with-deps chromium
+          pnpm --filter @ontahi/runtime-browser test:browser-indexeddb
+
       - name: Test packages on minimum Node
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '20.19.0'
         run: pnpm test:packages

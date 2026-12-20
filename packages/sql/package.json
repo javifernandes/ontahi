@@ -34,6 +34,11 @@
       "import": "./dist/tasks/index.js",
       "require": "./dist/tasks/index.js"
     },
+    "./tasks/persistence": {
+      "types": "./dist/tasks/entity-persistence.d.ts",
+      "import": "./dist/tasks/entity-persistence.js",
+      "require": "./dist/tasks/entity-persistence.js"
+    },
     "./events": {
       "types": "./dist/events/index.d.ts",
       "import": "./dist/events/index.js",

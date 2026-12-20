@@ -539,6 +539,24 @@ database-clock claim as newly parked Timers. The PostgREST proof checks discover
 and claims before and after the deadline. Migrating active runs and admission keys
 remains open.
 
+#### 177b.1 IndexedDB Entity checkpoint recovery
+
+The browser binding uses the same Entity projections and fenced checkpoint persistence
+as the SQL hosts. It keeps a versioned Entity graph in a dedicated IndexedDB namespace.
+The host executes graph commands against a private copy, then checks the revision and
+writes the new graph in one IndexedDB transaction. The shared lease driver retries a
+conflict by reading the latest Entity state. A newer epoch rejects writes from a former
+owner even if that owner still sees its earlier clock.
+
+The [Chromium proof](../../packages/runtime-browser/src/tasks/indexed-db-entity-tasks.browser.integration.mjs)
+opens independent tabs, parks a running checkpoint in one tab, recovers it at lease
+expiry in the other, and verifies that the first tab cannot complete it. It reloads the
+second tab and reads the original ref and committed outcome. The proof admits an explicit
+Task directly and exercises the portable checkpoint-step contract. Domain Operation
+composition, worker-loop renewal, durable waits and Gratitude Journal adoption are
+follow-ups. The snapshot format keeps the first experiment small and gives the namespace
+one conflict boundary. Measure contention before choosing a per-Entity layout.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

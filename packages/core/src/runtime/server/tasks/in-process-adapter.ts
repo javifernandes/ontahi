@@ -14,6 +14,7 @@ import {
   sealCurrentUnitOfWorkMutationJournal,
 } from '../unit-of-work.js';
 
+import { deferredTaskRuntimeName } from './definitions.js';
 import {
   createTaskEventCheckpoint,
   pollTaskEventWait,
@@ -134,8 +135,6 @@ const toTaskRunRef = (snapshot: TaskSnapshot): TaskRunRef => ({
   status: snapshot.status,
   ...(snapshot.subject ? { subject: snapshot.subject } : {}),
 });
-
-export const deferredTaskRuntimeName = 'deferred-worker';
 
 export const createInProcessTaskRuntime = ({
   storage,

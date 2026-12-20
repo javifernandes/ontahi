@@ -1,0 +1,136 @@
+import { entity, field, mutateEntity, query } from '@ontahi/core';
+import {
+  deferredTaskRuntimeName,
+  defineTask,
+  defineTaskExecution,
+  defineTaskExecutionStep,
+  type TaskRunIdentity,
+} from '@ontahi/core/runtime/operation-host';
+import { Deferred, Effect } from 'effect';
+
+import { createIndexedDbEntityTasks } from '../index.js';
+
+const Report = entity('IndexedDbReport', { id: field.id(), title: field.string() });
+const reports = mutateEntity(Report);
+
+export const mount = async (namespace: string, host: string) => {
+  let now = 100;
+  let prepared = 0;
+  const entered = await Effect.runPromise(Deferred.make<void>());
+  const release = await Effect.runPromise(Deferred.make<void>());
+
+  type State = { step: 'prepare' } | { step: 'finish'; draft: string };
+  const task = defineTask<{ title: string }, string>({
+    id: 'IndexedDbReport.prepare',
+    run: () => Effect.dieMessage('Expected checkpoint execution'),
+    execution: defineTaskExecution<{ title: string }, State, string>({
+      initial: () => ({ step: 'prepare' }),
+      steps: {
+        prepare: defineTaskExecutionStep({
+          run: ({ input }) =>
+            Effect.sync(() => {
+              prepared += 1;
+              return {
+                kind: 'continue',
+                state: { step: 'finish', draft: input.title.toUpperCase() },
+              };
+            }),
+        }),
+        finish: defineTaskExecutionStep({
+          run: ({ state }) =>
+            Effect.gen(function* () {
+              if (state.step !== 'finish') return yield* Effect.dieMessage('Missing draft');
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+              return { kind: 'complete', result: `${host}: ${state.draft}` };
+            }),
+        }),
+      },
+    }),
+  });
+  const binding = createIndexedDbEntityTasks({
+    namespace,
+    tasks: [task],
+    entities: [Report],
+    leaseMs: 10,
+    now: () => now,
+  });
+  const graph = binding.storage.createRuntime();
+  const staged = await Effect.runPromise(Deferred.make<void>());
+  const publish = await Effect.runPromise(Deferred.make<void>());
+  let revisionAttempt: Promise<string | undefined> | undefined;
+  let attempt: Promise<unknown> | undefined;
+  return {
+    stageReport: () => {
+      revisionAttempt = Effect.runPromise(
+        graph
+          .transaction(runtime =>
+            Effect.gen(function* () {
+              yield* runtime.runEntityMutationCommand(
+                reports.create({ id: 'stale', title: 'Stale' }),
+              );
+              yield* Deferred.succeed(staged, undefined);
+              yield* Deferred.await(publish);
+            }),
+          )
+          .pipe(Effect.match({ onFailure: error => error.message, onSuccess: () => undefined })),
+      );
+      return Promise.race([
+        Effect.runPromise(Deferred.await(staged).pipe(Effect.timeout('5 seconds'))),
+        revisionAttempt.then(error => {
+          throw new Error(`Transaction exited before staging its write: ${error}`);
+        }),
+      ]);
+    },
+    commitStagedReport: async () => {
+      await Effect.runPromise(Deferred.succeed(publish, undefined));
+      return revisionAttempt;
+    },
+    writeReport: () =>
+      Effect.runPromise(
+        graph.runEntityMutationCommand(reports.create({ id: 'winner', title: 'Committed' })),
+      ),
+    readReports: () => Effect.runPromise(graph.run(query(Report), undefined)),
+    setClock: (ms: number) => {
+      now = ms;
+    },
+    start: async () => {
+      const ref = { taskId: task.id, runId: crypto.randomUUID() };
+      const input = { title: 'Report' };
+      await Effect.runPromise(
+        binding.taskStorage.create({
+          ...ref,
+          input,
+          runtime: { name: deferredTaskRuntimeName },
+          checkpoint: { version: 1, state: task.execution!.initial(input) },
+        }),
+      );
+      return ref;
+    },
+    begin: (ref: TaskRunIdentity) => {
+      attempt = Effect.runPromise(
+        binding.runCheckpoint(ref).pipe(
+          Effect.match({
+            onFailure: failure => ({ ok: false, reason: failure.reason }),
+            onSuccess: executed => ({ ok: true, executed }),
+          }),
+        ),
+      );
+      return Promise.race([
+        Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout('5 seconds'))),
+        attempt.then(result => {
+          throw new Error(
+            `Worker exited before running the saved checkpoint: ${JSON.stringify(result)}`,
+          );
+        }),
+      ]);
+    },
+    finish: async () => {
+      await Effect.runPromise(Deferred.succeed(release, undefined));
+      return attempt;
+    },
+    claim: (ref: TaskRunIdentity) => Effect.runPromise(binding.checkpointPersistence.claim(ref)),
+    source: (ref: TaskRunIdentity) => Effect.runPromise(binding.taskStorage.loadSource(ref)),
+    preparations: () => prepared,
+  };
+};

@@ -17,10 +17,12 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:browser-indexeddb": "node --test src/tasks/indexed-db-entity-tasks.browser.integration.mjs",
     "test:node-message-port": "node --test src/transport/message-port.node.integration.mjs"
   },
   "dependencies": {
     "@ontahi/core": "workspace:*",
+    "@ontahi/sql": "workspace:*",
     "effect": "^3.21.0"
   },
   "devDependencies": {
@@ -28,7 +30,9 @@
     "@ontahi/sqlite": "workspace:*",
     "@types/node": "^20.0.0",
     "express": "^4.22.2",
+    "playwright": "1.58.2",
     "typescript": "^5.0.0",
+    "vite": "^6.4.3",
     "vitest": "^4.0.18"
   }
 }
