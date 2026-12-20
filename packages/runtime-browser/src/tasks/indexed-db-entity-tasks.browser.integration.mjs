@@ -329,6 +329,68 @@ test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
           assert.deepEqual(await receipt(original.occurrenceId), consumed);
           assert.equal(await first.evaluate(() => globalThis.host.preparations()), 1);
           assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
+          await first.close();
+          await second.close();
+        },
+      );
+      await t.test(
+        'publishes a business write and retained Event in the same IndexedDB commit',
+        async () => {
+          const publicationNamespace = `${namespace}-publication`;
+          const observer = await open('observer', publicationNamespace, 300);
+          const ref = await observer.evaluate(() => globalThis.host.start(undefined, false, true));
+          assert.deepEqual(await observer.evaluate(() => globalThis.host.runNext()), ref);
+          const readReports = () => observer.evaluate(() => globalThis.host.readReports());
+          const readEvent = occurrenceId =>
+            observer.evaluate(id => globalThis.host.readPublishedEvent(id), occurrenceId);
+
+          const rollback = await open('publisher', publicationNamespace, 300);
+          const rejectedId = await rollback.evaluate(() =>
+            globalThis.host.stagePublication('rejected'),
+          );
+          assert.deepEqual(await readReports(), []);
+          assert.equal(await readEvent(rejectedId), null);
+          assert.deepEqual(
+            await rollback.evaluate(() => globalThis.host.finishPublication('rollback')),
+            {
+              committed: false,
+              message: 'forced publication rollback',
+            },
+          );
+          const invalid = await rollback.evaluate(() =>
+            globalThis.host.recoverInvalidPublication(),
+          );
+          assert.equal(invalid.committed, false);
+          assert.match(invalid.message, /requires version/);
+          await rollback.close();
+          assert.deepEqual(await readReports(), []);
+          assert.equal(await readEvent(rejectedId), null);
+          assert.equal(await observer.evaluate(() => globalThis.host.runNext()), undefined);
+
+          const publisher = await open('publisher', publicationNamespace, 300);
+          const occurrenceId = await publisher.evaluate(() =>
+            globalThis.host.stagePublication('published'),
+          );
+          assert.deepEqual(await readReports(), []);
+          assert.equal(await readEvent(occurrenceId), null);
+          assert.deepEqual(
+            await publisher.evaluate(() => globalThis.host.finishPublication('commit')),
+            {
+              committed: true,
+            },
+          );
+          await publisher.close();
+          assert.deepEqual(await readReports(), [{ id: 'published', title: 'Report' }]);
+          assert.equal((await readEvent(occurrenceId)).occurrenceId, occurrenceId);
+          assert.equal(await readEvent(rejectedId), null);
+
+          await observer.evaluate(() => globalThis.host.finish());
+          assert.deepEqual(await observer.evaluate(() => globalThis.host.runNext()), ref);
+          const completed = await observer.evaluate(ref => globalThis.host.source(ref), ref);
+          assert.equal(completed.status, 'completed');
+          assert.equal(completed.result, occurrenceId);
+          assert.equal(await observer.evaluate(() => globalThis.host.runNext()), undefined);
+          await observer.close();
         },
       );
     } finally {

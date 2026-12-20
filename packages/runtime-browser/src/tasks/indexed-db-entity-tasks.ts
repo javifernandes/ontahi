@@ -42,6 +42,8 @@ type IndexedDbEntityTaskBinding = Pick<
   'storage' | 'entity' | 'checkpointPersistence'
 > & {
   taskStorage: TaskStorage;
+  transaction: ReturnType<typeof createIndexedDbTaskEvents>['transaction'];
+  getRetainedEvent: ReturnType<typeof createIndexedDbTaskEvents>['get'];
   retainEvent: ReturnType<typeof createIndexedDbTaskEvents>['retain'];
   getEventConsumption: ReturnType<typeof createIndexedDbTaskEvents>['consumption'];
   respondToInteraction(
@@ -228,6 +230,8 @@ export const createIndexedDbEntityTasks = ({
     storage: binding.storage,
     entity: binding.entity,
     taskStorage: binding.control,
+    transaction: events.transaction,
+    getRetainedEvent: events.get,
     retainEvent: events.retain,
     getEventConsumption: events.consumption,
     respondToInteraction,

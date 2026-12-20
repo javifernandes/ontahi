@@ -553,7 +553,7 @@ opens independent tabs, parks a running checkpoint in one tab, recovers it at le
 expiry in the other, and verifies that the first tab cannot complete it. It reloads the
 second tab and reads the original ref and committed outcome. The proof admits an explicit
 Task directly and exercises the portable checkpoint-step contract. Domain Operation
-composition, publication alongside business mutations, and Gratitude Journal adoption are follow-ups.
+composition and Gratitude Journal adoption are follow-ups.
 The snapshot format gives the namespace one conflict boundary. Measure contention before choosing a per-Entity layout.
 
 The IndexedDB worker loop also reuses fenced renewal from the SQL hosts. In the Chromium
@@ -581,8 +581,17 @@ The pending checkpoint defines the subscription. The worker matches by Event ver
 and correlation, then commits the resume checkpoint, the new lease, and the consumption
 record in one IndexedDB transaction. The Chromium proof aborts the transaction after
 both changes have been staged, verifies that the wait is intact and the Event remains
-unconsumed, then races two tabs for the same continuation. A separate live Event runtime
-and application-level atomic publication remain outside this cut.
+unconsumed, then races two tabs for the same continuation.
+
+The IndexedDB binding also exposes `transaction(({ graph, publishEventAtomically }) => …)`
+for business writes that publish a retained Event. Both use the same staged graph and
+one revision-checked commit. The Chromium proof pauses after staging both changes and
+verifies that the other tab sees neither. A failed transaction leaves both absent and
+the Task waiting. A failed graph write or publication aborts the transaction even if the
+callback handles the error. A successful transaction makes both visible, and the second tab can
+resume from the committed Event. Conflicts surface to the caller without replaying its
+business logic. Browser Domain Operation integration and live Event subscriptions remain
+follow-ups.
 
 ### Naming at the boundary
 

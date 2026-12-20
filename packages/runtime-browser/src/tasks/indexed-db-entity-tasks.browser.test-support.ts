@@ -97,6 +97,9 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   const publish = await Effect.runPromise(Deferred.make<void>());
   let revisionAttempt: Promise<string | undefined> | undefined;
   let attempt: Promise<unknown> | undefined;
+  const publicationStaged = await Effect.runPromise(Deferred.make<string>());
+  const finalizePublication = await Effect.runPromise(Deferred.make<'commit' | 'rollback'>());
+  let publishing: Promise<{ committed: boolean; message?: string }> | undefined;
   return {
     stageReport: () => {
       revisionAttempt = Effect.runPromise(
@@ -198,6 +201,67 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
             }),
           ),
       ),
+    stagePublication: (reportId: string) => {
+      publishing = Effect.runPromise(
+        binding
+          .transaction(({ graph, publishEventAtomically }) =>
+            Effect.gen(function* () {
+              yield* graph.runEntityMutationCommand(
+                reports.create({ id: reportId, title: 'Report' }),
+              );
+              const event = yield* publishEventAtomically({
+                ...ReportReady.emit({ title: 'Report' }),
+                correlation: { report: 'Report' },
+              });
+              yield* Deferred.succeed(publicationStaged, event.occurrenceId);
+              const outcome = yield* Deferred.await(finalizePublication);
+              if (outcome === 'rollback')
+                return yield* Effect.fail(new Error('forced publication rollback'));
+            }),
+          )
+          .pipe(
+            Effect.match({
+              onSuccess: () => ({ committed: true }),
+              onFailure: error => ({ committed: false, message: error.message }),
+            }),
+          ),
+      );
+      return Promise.race([
+        Effect.runPromise(Deferred.await(publicationStaged).pipe(Effect.timeout('5 seconds'))),
+        publishing.then(result => {
+          throw new Error(
+            `Publication exited before staging the business write and Event: ${JSON.stringify(result)}`,
+          );
+        }),
+      ]);
+    },
+    finishPublication: async (outcome: 'commit' | 'rollback') => {
+      await Effect.runPromise(Deferred.succeed(finalizePublication, outcome));
+      return publishing;
+    },
+    recoverInvalidPublication: () =>
+      Effect.runPromise(
+        binding
+          .transaction(({ graph, publishEventAtomically }) =>
+            Effect.gen(function* () {
+              yield* graph.runEntityMutationCommand(
+                reports.create({ id: 'invalid', title: 'Report' }),
+              );
+              yield* publishEventAtomically({
+                ...ReportReady.emit({ title: 'Report' }),
+                eventVersion: ReportReady.version + 1,
+              }).pipe(Effect.catchAll(() => Effect.void));
+            }),
+          )
+          .pipe(
+            Effect.match({
+              onSuccess: () => ({ committed: true }),
+              onFailure: error => ({ committed: false, message: error.message }),
+            }),
+          ),
+      ),
+    readPublishedEvent: (occurrenceId: string) =>
+      Effect.runPromise(binding.getRetainedEvent(occurrenceId)),
     publishEvent: (report: string) =>
       Effect.runPromise(
         binding.retainEvent({
