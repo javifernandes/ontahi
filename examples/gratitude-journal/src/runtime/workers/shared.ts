@@ -18,6 +18,7 @@ import {
 import {
   journalActivityChannel,
   journalDiagnosticInput,
+  sqliteEntityWorkerName,
   sqliteSharedWorkerName,
   type JournalActivity,
 } from '../activity.js';
@@ -26,7 +27,8 @@ import { createJournalHost } from '../host.js';
 import { journalOperationIds, journalSharedWorkerTopology } from '../topology.js';
 
 const scope = globalThis as unknown as SharedWorkerGlobalScope;
-const sqlite = scope.name === sqliteSharedWorkerName;
+const sqliteEntities = scope.name === sqliteEntityWorkerName;
+const sqlite = sqliteEntities || scope.name === sqliteSharedWorkerName;
 const indexedDb = sqlite ? undefined : createJournalHost(undefined, true);
 const relay = sqlite ? createSharedWorkerRuntimeRelay() : undefined;
 const activity = new BroadcastChannel(journalActivityChannel(sqlite));
@@ -166,6 +168,10 @@ scope.onconnect = ({ ports: [port] }) => {
   let placementEnabled = false;
   let tabId: string | undefined;
   relay?.attach(port);
+  if (sqliteEntities) {
+    serveMessagePort(port, relay!.dispatch);
+    return;
+  }
   port.addEventListener('message', ({ data }) => {
     if (data?.kind !== 'journal-demo') return;
     const claimedTab = data.tabId;

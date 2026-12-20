@@ -7,6 +7,7 @@ import {
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 
 import { Gratitude } from '../entities/gratitude.js';
+import { JournalSummary } from '../entities/summary.js';
 import { Tag } from '../entities/tag.js';
 
 import './journal-model.js';
@@ -19,21 +20,24 @@ export const openSqliteJournalGraph = async () => {
   };
 };
 
-export const openOpfsJournalGraph = async () => {
+export const openOpfsJournalDatabase = async (directory = '.ontahi-gratitude-journal') => {
   const sqlite = await sqlite3InitModule();
   const pool = await sqlite.installOpfsSAHPoolVfs({
-    directory: '.ontahi-gratitude-journal',
+    directory,
     preserveOnInitFailure: true,
   });
-  return {
-    graphRuntime: createSqliteJournalGraph(
-      sqliteDatabaseFromWasm(new pool.OpfsSAHPoolDb('/journal.sqlite3')),
-    ),
-    kind: 'sqlite' as const,
-  };
+  return sqliteDatabaseFromWasm(new pool.OpfsSAHPoolDb('/journal.sqlite3'));
 };
 
-export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {
+export const openOpfsJournalGraph = async () => ({
+  graphRuntime: createSqliteJournalGraph(await openOpfsJournalDatabase()),
+  kind: 'sqlite' as const,
+});
+
+export const createSqliteJournalGraph = (
+  database: SqliteDataGraphDatabase,
+  { summaries = false } = {},
+) => {
   database.exec(`
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS journal_entries (
@@ -56,9 +60,22 @@ export const createSqliteJournalGraph = (database: SqliteDataGraphDatabase) => {
       WHERE item.type = 'text'
       ON CONFLICT (id) DO NOTHING;
   `);
+  if (summaries)
+    database.exec(`CREATE TABLE IF NOT EXISTS journal_summaries (
+      id TEXT PRIMARY KEY, date TEXT NOT NULL, entry_count INTEGER NOT NULL
+    )`);
   return createSqliteDataGraphRuntime({
     database,
     mappings: [
+      ...(summaries
+        ? [
+            sqliteMapping({
+              entity: JournalSummary,
+              table: 'journal_summaries',
+              columns: { id: 'id', date: 'date', entryCount: 'entry_count' },
+            }),
+          ]
+        : []),
       sqliteMapping({
         entity: Gratitude,
         table: 'gratitudes',

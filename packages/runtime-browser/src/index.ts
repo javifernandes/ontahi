@@ -24,3 +24,5 @@ export { createBrowserCheckpointExecutor } from './tasks/checkpoint-executor.js'
 export { createIndexedDbEntityTasks } from './tasks/indexed-db-entity-tasks.js';
 
 export { retryIndexedDbGraphConflict } from './storage/indexed-db-entity-graph.js';
+
+export { createBrowserEntityTaskWorker } from './tasks/entity-task-worker.js';

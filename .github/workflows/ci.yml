@@ -258,7 +258,7 @@ jobs:
           pnpm --filter @ontahi/runtime-browser exec playwright install --with-deps chromium
           pnpm --filter @ontahi/runtime-browser test:browser-indexeddb
           pnpm --filter @ontahi/example-gratitude-journal build
-          node --test examples/gratitude-journal/test/entity-durable-indexed-db.mjs
+          node --test examples/gratitude-journal/test/entity-durable-{indexed-db,opfs}.mjs
 
       - name: Test packages on minimum Node
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '20.19.0'

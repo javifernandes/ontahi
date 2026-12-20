@@ -602,6 +602,19 @@ same run publishes the original checkpointed count. The Entity mode starts with 
 demo database. Existing demo data remains accessible in its original modes. Adoption
 as the default remains open.
 
+#### 177b.2 Gratitude Journal SQLite WASM and OPFS pilot
+
+The opt-in `storage=sqlite-entities` profile keeps the Journal graph and execution
+Entities on the same SQLite WASM connection backed by OPFS. It uses the SQLite
+Entity schema and the same browser checkpoint worker and Operation as the IndexedDB
+profile. A Web Lock elects the tab that owns the SQLite worker, while the SharedWorker
+relays Runtime Protocol requests from the other tabs.
+
+The [Chromium restart proof](../../examples/gratitude-journal/test/entity-durable-opfs.mjs)
+parks a summary on a Timer, changes the Journal count, closes the browser with all tabs,
+and reopens the same profile. A new runtime completes the original execution and saves
+one summary with the checkpointed count. The profile starts from a separate demo database.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

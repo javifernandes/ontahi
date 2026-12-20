@@ -1,6 +1,9 @@
 import type { JsonValue } from '@ontahi/core/value/json';
 import { isRecord } from '@ontahi/core/value/object';
 
+export const sqliteEntityWorkerName = 'gratitude-journal-sqlite-entities';
+export const sqliteEntitySummaryChannel = 'ontahi.gratitude-journal.sqlite-entities.summaries';
+
 export const sqliteSharedWorkerName = 'gratitude-journal-sqlite';
 
 export const journalActivityChannel = (sqlite: boolean) =>
