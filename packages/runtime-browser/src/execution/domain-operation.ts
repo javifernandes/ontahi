@@ -9,13 +9,17 @@ import { Effect, Utils } from 'effect';
 import { browserUnitOfWork } from './unit-of-work.js';
 const resolverKeys = new WeakMap<EntityRefInputResolver, symbol>();
 
-export const assertBrowserOperation = (operation: ImmediateOperation, id = '(nested)'): void => {
+export const assertBrowserOperation = (
+  operation: ImmediateOperation,
+  id = '(nested)',
+  allowDurable = false,
+): void => {
   if (Utils.isGeneratorFunction(operation.run))
     throw new Error(
       `Browser operation ${id} must return an Effect. Wrap the generator in Effect.gen.`,
     );
   if (
-    operation.durable ||
+    (operation.durable && !allowDurable) ||
     operation.execution ||
     operation.requires ||
     operation.concerns ||

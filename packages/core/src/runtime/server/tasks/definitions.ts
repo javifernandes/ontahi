@@ -74,3 +74,5 @@ export const defineTaskExecutionStep = <TInput, TState extends TaskExecutionStat
 export const defineTaskExecution = <TInput, TState extends TaskExecutionState, TResult>(
   definition: TaskExecutionDefinition<TInput, TState, TResult>,
 ): TaskExecutionDefinition<TInput, TState, TResult> => definition;
+
+export const deferredTaskRuntimeName = 'deferred-worker';

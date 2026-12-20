@@ -21,6 +21,7 @@ export default defineConfig({
         '**/core/dist/runtime/server/events/application.js',
         '**/core/dist/runtime/server/ontahi.js',
         '**/sql/dist/tasks/entity-storage.js',
+        '**/sql/dist/tasks/entity-persistence.js',
       ],
       exclude: ['src/**/*.test.ts', 'src/**/*.test-support.ts'],
     },

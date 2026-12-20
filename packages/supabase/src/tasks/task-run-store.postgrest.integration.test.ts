@@ -127,7 +127,7 @@ describe('Supabase Task Storage through PostgREST', () => {
     await administrator?.end();
     await database?.stop();
     await network?.stop();
-  });
+  }, 180_000);
 
   const storage = () =>
     createSupabaseTaskStorage({

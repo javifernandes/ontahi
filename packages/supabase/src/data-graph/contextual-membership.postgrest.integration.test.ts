@@ -100,7 +100,7 @@ describe('PostgREST contextual membership feasibility', () => {
     await client?.end();
     await database?.stop();
     await network?.stop();
-  });
+  }, 180_000);
 
   const read = async (
     table: string,

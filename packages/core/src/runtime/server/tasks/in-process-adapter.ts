@@ -14,6 +14,7 @@ import {
   sealCurrentUnitOfWorkMutationJournal,
 } from '../unit-of-work.js';
 
+import { deferredTaskRuntimeName } from './definitions.js';
 import {
   createTaskEventCheckpoint,
   pollTaskEventWait,
@@ -23,7 +24,7 @@ import {
   materializeTaskEventWait,
   taskEventWaitSubscriptionId,
 } from './event-waits.js';
-import { executeTaskCheckpointStep } from './execute-checkpoint-step.js';
+import { executeTaskCheckpointStep, taskTimerDueAtMs } from './execute-checkpoint-step.js';
 import {
   isTaskExecutionState,
   materializeTaskExecutionInteraction,
@@ -134,8 +135,6 @@ const toTaskRunRef = (snapshot: TaskSnapshot): TaskRunRef => ({
   status: snapshot.status,
   ...(snapshot.subject ? { subject: snapshot.subject } : {}),
 });
-
-export const deferredTaskRuntimeName = 'deferred-worker';
 
 export const createInProcessTaskRuntime = ({
   storage,
@@ -558,8 +557,8 @@ export const createInProcessTaskRuntime = ({
                   message: 'This Task runtime does not support durable timers.',
                 });
               }
-              const dueAt = new Date(transition.dueAt);
-              if (!Number.isFinite(dueAt.getTime()) || dueAt.toISOString() !== transition.dueAt) {
+              const dueAtMs = taskTimerDueAtMs(transition.dueAt);
+              if (dueAtMs === undefined) {
                 return yield* Effect.fail(
                   invalidTaskDefinitionFailure(
                     task.id,
@@ -576,7 +575,7 @@ export const createInProcessTaskRuntime = ({
                 checkpoint: {
                   version: 1,
                   state: cloneJson(transition.state),
-                  timer: { dueAtMs: dueAt.getTime() },
+                  timer: { dueAtMs },
                 },
                 ...(executionMetadata ? { executionMetadata } : {}),
               });

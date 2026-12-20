@@ -73,6 +73,26 @@ The Journal binds the reusable IndexedDB Task Storage through a dedicated databa
 SharedWorker imports existing pilot runs using their original IDs. Graph summaries
 already published by the pilot keep their identities during recovery.
 
+## Entity-backed Durable Operation in two tabs
+
+Open `/?storage=indexeddb-entities&delay=10000` in one tab and
+`/?storage=indexeddb-entities` in another. Save a gratitude, choose **Generar resumen**,
+and close the initiating tab after the button re-enables and before the demo Timer expires. The other tab completes
+`JournalSummary.generate` and shows the result. The Operation counts entries once,
+saves that count in its checkpoint, and publishes the summary using the original run ID.
+`delay` is capped at 15 seconds. With no delay, the worker continues immediately.
+
+This opt-in mode uses one IndexedDB Entity graph for the Journal and its executions.
+It opens a fresh demo database. The SharedWorker and snapshot modes retain access to
+their existing demo data in their original databases.
+
+The Chromium test runs against the built example:
+
+```sh
+pnpm --filter @ontahi/example-gratitude-journal build
+node --test examples/gratitude-journal/test/entity-durable-indexed-db.mjs
+```
+
 ## Inspect execution placement
 
 Open `/?transport=shared-worker&placement=1` on the local IndexedDB Journal. Save an

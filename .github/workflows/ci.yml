@@ -186,7 +186,7 @@ jobs:
   tests:
     name: Tests (Node ${{ matrix.node-version }})
     needs: changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:17-alpine
@@ -251,6 +251,14 @@ jobs:
       - name: Test Node worker and HTTP process placement
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
         run: pnpm --filter @ontahi/runtime-browser test:node-message-port
+
+      - name: Test Entity checkpoint recovery across browser tabs
+        if: needs.changes.outputs.code == 'true' && matrix.node-version == '24'
+        run: |
+          pnpm --filter @ontahi/runtime-browser exec playwright install --with-deps chromium
+          pnpm --filter @ontahi/runtime-browser test:browser-indexeddb
+          pnpm --filter @ontahi/example-gratitude-journal build
+          node --test examples/gratitude-journal/test/entity-durable-indexed-db.mjs
 
       - name: Test packages on minimum Node
         if: needs.changes.outputs.code == 'true' && matrix.node-version == '20.19.0'

@@ -539,6 +539,69 @@ database-clock claim as newly parked Timers. The PostgREST proof checks discover
 and claims before and after the deadline. Migrating active runs and admission keys
 remains open.
 
+#### 177b.1 IndexedDB Entity checkpoint recovery
+
+The browser binding uses the same Entity projections and fenced checkpoint persistence
+as the SQL hosts. It keeps a versioned Entity graph in a dedicated IndexedDB namespace.
+The host executes graph commands against a private copy, then checks the revision and
+writes the new graph in one IndexedDB transaction. The shared lease driver retries a
+conflict by reading the latest Entity state. A newer epoch rejects writes from a former
+owner even if that owner still sees its earlier clock.
+
+The [Chromium proof](../../packages/runtime-browser/src/tasks/indexed-db-entity-tasks.browser.integration.mjs)
+opens independent tabs, parks a running checkpoint in one tab, recovers it at lease
+expiry in the other, and verifies that the first tab cannot complete it. It reloads the
+second tab and reads the original ref and committed outcome. The proof admits an explicit
+Task directly and exercises the portable checkpoint-step contract. The Journal composition below uses the same binding.
+The snapshot format gives the namespace one conflict boundary. Measure contention before choosing a per-Entity layout.
+
+The IndexedDB worker loop also reuses fenced renewal from the SQL hosts. In the Chromium
+proof, the owner holds a checkpoint step open and renews across two deadlines. The
+contender sees the same owner and epoch and cannot claim after either superseded deadline.
+Closing the owner tab leaves the last committed deadline in IndexedDB. The contender
+resumes only when that lease expires and completes from the saved checkpoint.
+
+A Timer transition saves the continuation and deadline with the waiting status, and releases
+the lease in the same write. Another tab can discover the waiting run only when the Timer
+is due. The shared claim consumes the Timer and assigns the next execution lease atomically.
+The Chromium proof closes the tab that parked the run, verifies both discovery and direct
+claim fail before the deadline, and resumes the same ref from the saved checkpoint at the
+deadline. An invalid Timer instant records a failed run without scheduling a wait.
+
+Interaction waits persist the prompt and continuation and release the execution lease.
+The responding browser host checks the Task actor and validates the response against
+the pending Interaction. The shared conditional claim commits one response and makes
+the same run runnable. A worker then acquires the next lease and receives the saved
+response in the checkpoint step. The Chromium proof races different approval decisions
+across tabs and verifies that only the committed response reaches the continuation.
+
+Retained Task Events use Entity records for accepted occurrences and per-wait consumption.
+The pending checkpoint defines the subscription. The worker matches by Event version
+and correlation, then commits the resume checkpoint, the new lease, and the consumption
+record in one IndexedDB transaction. The Chromium proof aborts the transaction after
+both changes have been staged, verifies that the wait is intact and the Event remains
+unconsumed, then races two tabs for the same continuation.
+
+The IndexedDB binding also exposes `transaction(({ graph, publishEventAtomically }) => …)`
+for business writes that publish a retained Event. Both use the same staged graph and
+one revision-checked commit. The Chromium proof pauses after staging both changes and
+verifies that the other tab sees neither. A failed transaction leaves both absent and
+the Task waiting. A failed graph write or publication aborts the transaction even if the
+callback handles the error. A successful transaction makes both visible, and the second tab can
+resume from the committed Event. Conflicts surface to the caller without replaying its
+business logic. Live Event subscriptions remain a follow-up.
+
+#### 177b.2 Gratitude Journal Entity binding pilot
+
+The Journal's opt-in IndexedDB Entity mode admits `JournalSummary.generate` as an
+explicit Durable Operation through the existing browser Runtime Protocol. The worker
+saves the entry count before a demo Timer and publishes the summary using the run ID
+as its Entity identity. The [two-tab Journal proof](../../examples/gratitude-journal/test/entity-durable-indexed-db.mjs)
+closes the initiating tab, adds a gratitude in the remaining tab, and checks that the
+same run publishes the original checkpointed count. The Entity mode starts with a fresh
+demo database. Existing demo data remains accessible in its original modes. Adoption
+as the default remains open.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

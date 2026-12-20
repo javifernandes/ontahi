@@ -9,7 +9,7 @@ import {
 } from '@ontahi/core';
 import { defineDomainOperationImplementation } from '@ontahi/core/runtime/operation-host';
 import { Deferred, Effect, Fiber, Stream } from 'effect';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createLocalStorage } from '../storage/local-storage.js';
 
@@ -32,6 +32,30 @@ it('rejects bare generator handlers during browser application binding', async (
       }),
     }),
   ).rejects.toThrow('Browser operation GeneratorItem.inspect must return an Effect');
+});
+
+it('rejects an invalid initial durable checkpoint before creating a run', async () => {
+  const Item = entity('DurableItem', { id: field.id() });
+  const create = vi.fn(() => Effect.dieMessage('Unexpected Task admission'));
+  const app = await createBrowserApplication({
+    entities: [{ definition: Item }],
+    durableTasks: { registerTask: () => undefined, taskStorage: { create } },
+    bind: () => ({
+      DurableItem: {
+        generate: defineDomainOperationImplementation({
+          durable: {
+            runtime: 'in-process',
+            execution: { initial: () => ({ step: '' }), steps: {} },
+          },
+          run: () => Effect.dieMessage('Expected checkpoint execution'),
+        }),
+      },
+    }),
+  });
+  await expect(
+    createBrowserOperationClient(app.transport)('DurableItem.generate', {}),
+  ).rejects.toThrow('Worker execution requires a valid explicit Task.');
+  expect(create).not.toHaveBeenCalled();
 });
 
 it('publishes the restored snapshot to active graph observers on rollback', async () => {

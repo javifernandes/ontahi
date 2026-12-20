@@ -7,6 +7,12 @@ import { invalidTaskDefinitionFailure, missingTaskStepFailure } from './failures
 import type { TaskDefinition, TaskExecutionCheckpoint, TaskExecutionStepContext } from './types.js';
 import { validateTaskOutput } from './validation.js';
 
+export const taskTimerDueAtMs = (dueAt: string): number | undefined => {
+  const date = new Date(dueAt);
+  const milliseconds = date.getTime();
+  return Number.isFinite(milliseconds) && date.toISOString() === dueAt ? milliseconds : undefined;
+};
+
 /** Runs one persisted step. The host owns claims, transition persistence and external effects. */
 export const executeTaskCheckpointStep = <TInput, TResult>({
   task,

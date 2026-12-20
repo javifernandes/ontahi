@@ -194,7 +194,8 @@ export const validateTaskInteractionResponse = (
         interaction.options.some(option => option.id === response.optionId)
       : interaction.kind === 'input'
         ? validInput
-        : 'decision' in response;
+        : 'decision' in response &&
+          (response.decision === 'approve' || response.decision === 'reject');
   return valid
     ? Effect.void
     : Effect.fail(invalidTaskInteractionResponseFailure(ref, response.interactionId));
