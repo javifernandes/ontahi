@@ -18,7 +18,9 @@ import {
   duplicateTaskRunFailure,
   missingTaskRunFailure,
   normalizeTaskTrigger,
-  pollTaskEventWait,
+  pollTaskEventDelivery,
+  requireTaskEventDelivery,
+  type TaskEventWaitDelivery,
   projectTaskSnapshot,
   toTaskFailure,
   type EventRuntime,
@@ -155,6 +157,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
   isDuplicateRun = () => false,
   isTransientConflict = () => false,
   retainedEvents,
+  retainedEventDelivery,
 }: {
   storage: TStorage;
   executionEntity?: typeof PortableExecution;
@@ -162,6 +165,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
   now?: () => number;
   isDuplicateRun?: (error: Error) => boolean;
   isTransientConflict?: (error: Error) => boolean;
+  retainedEventDelivery?: (graph: GraphRuntime) => TaskEventWaitDelivery;
   retainedEvents?: {
     runtime: EventRuntime;
     transaction: <A>(
@@ -179,7 +183,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
 
   const mutations = mutateEntity(Execution);
   const owner = globalThis.crypto.randomUUID();
-  let eventHostActive = false;
+  let eventHostActive = retainedEventDelivery !== undefined;
 
   const matchesLease = (record: ExecutionRecord, lease: CheckpointLease) =>
     record.id === lease.id && record.owner === owner && record.epoch === lease.epoch;
@@ -452,14 +456,18 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
   };
 
   const control = makeTaskStorage();
-  const acquire = (graph: GraphRuntime, ref: TaskRunIdentity, events?: EventRuntime) =>
+  const acquire = (
+    graph: GraphRuntime,
+    ref: TaskRunIdentity,
+    delivery?: () => TaskEventWaitDelivery,
+  ) =>
     Effect.gen(function* () {
       const record = yield* read(graph, ref);
       const currentTime = now();
       if (
         !record ||
         record.leaseUntil > currentTime ||
-        !canClaim(record.source, currentTime, Boolean(events))
+        !canClaim(record.source, currentTime, Boolean(delivery))
       )
         return undefined;
       const epoch = record.epoch + 1;
@@ -503,7 +511,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       if (!delta.updated.length) return undefined;
       if (timer) yield* appendObservation(graph, record, source);
       const lease = { id: record.id, epoch };
-      if (!events || !record.source.checkpoint?.eventWait) return { lease };
+      if (!delivery || !record.source.checkpoint?.eventWait) return { lease };
 
       const patch = (changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined) =>
         patchOn(graph, ref, changes, lease, true).pipe(
@@ -512,7 +520,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         );
       const snapshot = yield* Effect.tryPromise({
         try: () =>
-          pollTaskEventWait(
+          pollTaskEventDelivery(
             {
               claimEvent: (_, waitId, checkpoint) =>
                 patch(({ source }) =>
@@ -540,7 +548,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
                 ),
             },
             record.source,
-            events,
+            delivery(),
             async () => now(),
             { settleInTransaction: true },
           ),
@@ -576,9 +584,15 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
     claim: ref =>
       (retainedEvents && eventHostActive
         ? retainedEvents
-            .transaction((graph, events) => acquire(graph, ref, events))
+            .transaction((graph, events) =>
+              acquire(graph, ref, () => requireTaskEventDelivery(events)),
+            )
             .pipe(Effect.uninterruptible)
-        : storage.createRuntime().transaction(graph => acquire(graph, ref))
+        : storage
+            .createRuntime()
+            .transaction(graph =>
+              acquire(graph, ref, retainedEventDelivery && (() => retainedEventDelivery(graph))),
+            )
       ).pipe(retryStorageConflict, Effect.mapError(asTaskFailure)),
     load: (ref, lease) =>
       read(storage.createRuntime(), ref).pipe(
@@ -700,7 +714,8 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
     control,
     makeTaskStorage,
     setRetainedEventsEnabled: (enabled: boolean) => {
-      eventHostActive = enabled && retainedEvents !== undefined;
+      eventHostActive =
+        retainedEventDelivery !== undefined || (enabled && retainedEvents !== undefined);
     },
     checkpointPersistence,
     runNextCheckpoint,

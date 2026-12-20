@@ -553,7 +553,7 @@ opens independent tabs, parks a running checkpoint in one tab, recovers it at le
 expiry in the other, and verifies that the first tab cannot complete it. It reloads the
 second tab and reads the original ref and committed outcome. The proof admits an explicit
 Task directly and exercises the portable checkpoint-step contract. Domain Operation
-composition, retained Event waits, and Gratitude Journal adoption are follow-ups.
+composition, publication alongside business mutations, and Gratitude Journal adoption are follow-ups.
 The snapshot format gives the namespace one conflict boundary. Measure contention before choosing a per-Entity layout.
 
 The IndexedDB worker loop also reuses fenced renewal from the SQL hosts. In the Chromium
@@ -575,6 +575,14 @@ the pending Interaction. The shared conditional claim commits one response and m
 the same run runnable. A worker then acquires the next lease and receives the saved
 response in the checkpoint step. The Chromium proof races different approval decisions
 across tabs and verifies that only the committed response reaches the continuation.
+
+Retained Task Events use Entity records for accepted occurrences and per-wait consumption.
+The pending checkpoint defines the subscription. The worker matches by Event version
+and correlation, then commits the resume checkpoint, the new lease, and the consumption
+record in one IndexedDB transaction. The Chromium proof aborts the transaction after
+both changes have been staged, verifies that the wait is intact and the Event remains
+unconsumed, then races two tabs for the same continuation. A separate live Event runtime
+and application-level atomic publication remain outside this cut.
 
 ### Naming at the boundary
 

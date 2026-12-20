@@ -3,10 +3,13 @@ import {
   deferredTaskRuntimeName,
   executeTaskCheckpointStep,
   materializeTaskExecutionInteraction,
+  materializeTaskEventWait,
+  toTaskFailure,
   taskInteractionAccessDeniedFailure,
   taskTimerDueAtMs,
   traceRuntimeEffect,
   validateTaskInteractionResponse,
+  type AnyEventDeclaration,
   type TaskDefinition,
   type TaskFailure,
   type TaskInteractionResponse,
@@ -28,6 +31,8 @@ import {
   IndexedDbGraphConflict,
 } from '../storage/indexed-db-entity-graph.js';
 
+import { createIndexedDbTaskEvents } from '../storage/indexed-db-task-events.js';
+
 type IndexedDbEntityTaskPersistence = ReturnType<
   typeof createEntityTaskPersistence<ReturnType<typeof createIndexedDbEntityGraph>>
 >;
@@ -37,6 +42,8 @@ type IndexedDbEntityTaskBinding = Pick<
   'storage' | 'entity' | 'checkpointPersistence'
 > & {
   taskStorage: TaskStorage;
+  retainEvent: ReturnType<typeof createIndexedDbTaskEvents>['retain'];
+  getEventConsumption: ReturnType<typeof createIndexedDbTaskEvents>['consumption'];
   respondToInteraction(
     ref: TaskRunIdentity,
     response: TaskInteractionResponse,
@@ -51,22 +58,28 @@ type IndexedDbEntityTaskBinding = Pick<
 export const createIndexedDbEntityTasks = ({
   tasks,
   entities = [],
+  events: eventDeclarations = [],
   leaseMs = 3_000,
   now = Date.now,
   ...database
 }: Parameters<typeof createIndexedDbEntityGraph>[0] & {
+  readonly events?: readonly AnyEventDeclaration[];
   readonly entities?: readonly AnyEntityDefinition[];
   readonly tasks: readonly TaskDefinition<any, any>[];
   readonly leaseMs?: number;
   readonly now?: () => number;
 }): IndexedDbEntityTaskBinding => {
+  const storage = createIndexedDbEntityGraph(database);
+  const declarations = new Map(eventDeclarations.map(event => [event.id, event]));
+  const events = createIndexedDbTaskEvents(storage, declarations, now);
   const binding = createEntityTaskPersistence({
-    storage: createIndexedDbEntityGraph(database),
+    storage,
+    retainedEventDelivery: declarations.size ? events.delivery : undefined,
     leaseMs,
     now,
     isTransientConflict: error => error instanceof IndexedDbGraphConflict,
   });
-  binding.storage.bindEntities([...entities, binding.entity]);
+  binding.storage.bindEntities([...entities, binding.entity, ...events.entities]);
   const definitions = new Map(tasks.map(task => [task.id, task]));
   const persistence = binding.checkpointPersistence;
 
@@ -158,11 +171,26 @@ export const createIndexedDbEntityTasks = ({
               }
               return true;
             }
-            if (transition.kind !== 'continue') {
-              return yield* Effect.fail({
-                reason: 'task_wait_unavailable',
-                message: 'This IndexedDB Entity worker does not support retained Event waits.',
-              } satisfies TaskFailure);
+            if (transition.kind === 'event') {
+              const pending = yield* Effect.either(
+                Effect.try({
+                  try: () => materializeTaskEventWait(ref, transition.event, declarations, now()),
+                  catch: toTaskFailure,
+                }),
+              );
+              if (pending._tag === 'Left') {
+                yield* fail(pending.left.reason, pending.left.message);
+              } else {
+                yield* write({
+                  status: 'waiting',
+                  checkpoint: {
+                    version: 1,
+                    state: cloneJson(transition.state),
+                    eventWait: pending.right,
+                  },
+                });
+              }
+              return true;
             }
             yield* write({ checkpoint: { version: 1, state: cloneJson(transition.state) } });
           }
@@ -200,6 +228,8 @@ export const createIndexedDbEntityTasks = ({
     storage: binding.storage,
     entity: binding.entity,
     taskStorage: binding.control,
+    retainEvent: events.retain,
+    getEventConsumption: events.consumption,
     respondToInteraction,
     checkpointPersistence: persistence,
     runCheckpoint: ref => driveCheckpoint(ref, false),

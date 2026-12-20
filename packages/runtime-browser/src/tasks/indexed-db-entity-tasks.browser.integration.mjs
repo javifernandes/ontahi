@@ -262,6 +262,73 @@ test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
             await second.evaluate(ref => globalThis.host.respond(ref, 'reject'), ref),
             undefined,
           );
+          await first.close();
+          await second.close();
+        },
+      );
+      await t.test(
+        'rolls back Event consumption with the checkpoint and lets one tab resume',
+        async () => {
+          const eventNamespace = `${namespace}-event`;
+          const first = await open('first', eventNamespace, 300);
+          const second = await open('second', eventNamespace, 300);
+          const unrelated = await first.evaluate(() => globalThis.host.publishEvent('unrelated'));
+          const original = await first.evaluate(() => globalThis.host.publishEvent('Report'));
+          const ref = await first.evaluate(() => globalThis.host.start(undefined, false, true));
+          assert.deepEqual(await first.evaluate(() => globalThis.host.runNext()), ref);
+          const source = () => second.evaluate(ref => globalThis.host.source(ref), ref);
+          const receipt = occurrenceId =>
+            second.evaluate(
+              ({ ref, occurrenceId }) => globalThis.host.eventConsumption(ref, occurrenceId),
+              {
+                ref,
+                occurrenceId,
+              },
+            );
+          const waiting = await source();
+          assert.equal(waiting.status, 'waiting');
+          assert.equal(waiting.checkpoint.eventWait.id, 'report-ready');
+          assert.deepEqual(waiting.checkpoint.state, { step: 'finish', draft: 'REPORT' });
+          const before = await second.evaluate(ref => globalThis.host.lease(ref), ref);
+          assert.equal(await receipt(original.occurrenceId), null);
+
+          assert.deepEqual(
+            await first.evaluate(ref => globalThis.host.abortEventCommit(ref), ref),
+            {
+              aborted: true,
+              failure: 'task_run_store_failed',
+            },
+          );
+          assert.deepEqual(await source(), waiting);
+          assert.deepEqual(await second.evaluate(ref => globalThis.host.lease(ref), ref), before);
+          assert.equal(await receipt(original.occurrenceId), null);
+
+          const runs = Promise.all(
+            [first, second].map(page => page.evaluate(() => globalThis.host.runNext())),
+          );
+          const resumed = await waitFor(source, value => value.checkpoint?.eventSettled === true);
+          assert.equal(resumed.status, 'running');
+          assert.equal(resumed.checkpoint.eventResume.occurrenceId, original.occurrenceId);
+          assert.equal(resumed.checkpoint.eventWait, undefined);
+          const committed = await receipt(original.occurrenceId);
+          assert.equal(committed.occurrenceId, original.occurrenceId);
+          await Promise.all(
+            [first, second].map(page => page.evaluate(() => globalThis.host.finish())),
+          );
+          assert.deepEqual((await runs).filter(Boolean), [ref]);
+          const completed = await source();
+          assert.equal(completed.taskId, ref.taskId);
+          assert.equal(completed.runId, ref.runId);
+          assert.equal(completed.status, 'completed');
+          assert.equal(completed.result, original.occurrenceId);
+          assert.equal(completed.checkpoint, undefined);
+          const consumed = await receipt(original.occurrenceId);
+          assert.deepEqual(consumed, committed);
+          assert.equal(await receipt(unrelated.occurrenceId), null);
+          assert.equal(await first.evaluate(() => globalThis.host.runNext()), undefined);
+          assert.deepEqual(await receipt(original.occurrenceId), consumed);
+          assert.equal(await first.evaluate(() => globalThis.host.preparations()), 1);
+          assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
         },
       );
     } finally {

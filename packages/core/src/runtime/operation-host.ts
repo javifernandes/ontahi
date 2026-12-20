@@ -62,10 +62,16 @@ export {
   eventWaitMatchesOccurrence,
   materializeTaskEventWait,
   pollTaskEventWait,
+  pollTaskEventDelivery,
+  requireTaskEventDelivery,
+  taskEventWaitSubscriptionId,
+  type TaskEventWaitDelivery,
 } from './server/tasks/event-waits.js';
-export { defineEvent } from './server/events/declaration.js';
+export { defineEvent, validateEventEmission } from './server/events/declaration.js';
 export type {
   AnyEventDeclaration,
+  DurableEventSubscription,
+  EventDeliveryClaim,
   EventEmission,
   EventOccurrence,
   EventRuntime,

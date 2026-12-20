@@ -1,6 +1,7 @@
-import { entity, field, mutateEntity, query } from '@ontahi/core';
+import { entity, field, graphSchema, mutateEntity, query } from '@ontahi/core';
 import {
   deferredTaskRuntimeName,
+  defineEvent,
   defineTask,
   defineTaskExecution,
   defineTaskExecutionStep,
@@ -13,6 +14,13 @@ import { createIndexedDbEntityTasks } from '../index.js';
 const Report = entity('IndexedDbReport', { id: field.id(), title: field.string() });
 const reports = mutateEntity(Report);
 
+const ReportReady = defineEvent({
+  id: 'IndexedDbReportReady',
+  version: 1,
+  description: 'A retained report completion.',
+  payload: graphSchema.object({ title: graphSchema.string() }),
+});
+
 export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   let now = 100;
   let prepared = 0;
@@ -20,7 +28,7 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   const release = await Effect.runPromise(Deferred.make<void>());
 
   type State = { step: 'prepare' } | { step: 'finish'; draft: string };
-  type ReportInput = { title: string; dueAt?: string; approval?: boolean };
+  type ReportInput = { title: string; dueAt?: string; approval?: boolean; waitForEvent?: boolean };
   const task = defineTask<ReportInput, string>({
     id: 'IndexedDbReport.prepare',
     run: () => Effect.dieMessage('Expected checkpoint execution'),
@@ -42,13 +50,23 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
                     proposal: { id: 'report', summary: 'Publish the saved draft', requests: [{}] },
                   },
                 };
+              if (input.waitForEvent)
+                return {
+                  kind: 'event',
+                  state,
+                  event: {
+                    id: 'report-ready',
+                    declaration: ReportReady,
+                    correlation: { report: input.title },
+                  },
+                };
               return input.dueAt === undefined
                 ? { kind: 'continue', state }
                 : { kind: 'timer', state, dueAt: input.dueAt };
             }),
         }),
         finish: defineTaskExecutionStep({
-          run: ({ state, response }) =>
+          run: ({ state, response, event }) =>
             Effect.gen(function* () {
               if (state.step !== 'finish') return yield* Effect.dieMessage('Missing draft');
               yield* Deferred.succeed(entered, undefined);
@@ -56,9 +74,10 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
               return {
                 kind: 'complete',
                 result:
-                  response && 'decision' in response
+                  event?.occurrenceId ??
+                  (response && 'decision' in response
                     ? `${response.decision}: ${state.draft}`
-                    : `${host}: ${state.draft}`,
+                    : `${host}: ${state.draft}`),
               };
             }),
         }),
@@ -69,6 +88,7 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
     namespace,
     tasks: [task],
     entities: [Report],
+    events: [ReportReady],
     leaseMs,
     now: () => now,
   });
@@ -111,9 +131,9 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
     setClock: (ms: number) => {
       now = ms;
     },
-    start: async (dueAt?: string, approval = false) => {
+    start: async (dueAt?: string, approval = false, waitForEvent = false) => {
       const ref = { taskId: task.id, runId: crypto.randomUUID() };
-      const input = { title: 'Report', dueAt, approval };
+      const input = { title: 'Report', dueAt, approval, waitForEvent };
       await Effect.runPromise(
         binding.taskStorage.create({
           ...ref,
@@ -178,6 +198,42 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
             }),
           ),
       ),
+    publishEvent: (report: string) =>
+      Effect.runPromise(
+        binding.retainEvent({
+          ...ReportReady.emit({ title: report }),
+          correlation: { report },
+        }),
+      ),
+    eventConsumption: (ref: TaskRunIdentity, occurrenceId: string) =>
+      Effect.runPromise(binding.getEventConsumption(ref, 'report-ready', occurrenceId)),
+    abortEventCommit: async (ref: TaskRunIdentity) => {
+      const put = IDBObjectStore.prototype.put;
+      let aborted = false;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const request = put.call(this, value, key);
+        const staged = value?.dataset;
+        if (
+          staged?.OntahiTaskEventConsumption?.length === 1 &&
+          staged.OntahiTaskExecution.some(
+            (row: { source?: { runId?: string; checkpoint?: { eventSettled?: true } } }) =>
+              row.source?.runId === ref.runId && row.source.checkpoint?.eventSettled === true,
+          )
+        ) {
+          aborted = true;
+          this.transaction.abort();
+        }
+        return request;
+      };
+      try {
+        const result = await Effect.runPromise(
+          Effect.either(binding.checkpointPersistence.claim(ref)),
+        );
+        return { aborted, failure: result._tag === 'Left' ? result.left.reason : undefined };
+      } finally {
+        IDBObjectStore.prototype.put = put;
+      }
+    },
     runNext: () => Effect.runPromise(binding.runNextCheckpoint()),
     snapshot: (ref: TaskRunIdentity) => Effect.runPromise(binding.taskStorage.getSnapshot(ref)),
     claim: (ref: TaskRunIdentity) => Effect.runPromise(binding.checkpointPersistence.claim(ref)),

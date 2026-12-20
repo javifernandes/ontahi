@@ -1,7 +1,12 @@
 import { Effect } from 'effect';
 
 import { cloneJson, stringifyCanonicalJson } from '../../../value/json.js';
-import type { EventDeliveryClaim, EventOccurrence, EventRuntime } from '../events/types.js';
+import type {
+  DurableEventDeliveryCapability,
+  EventDeliveryClaim,
+  EventOccurrence,
+  EventRuntime,
+} from '../events/types.js';
 
 import type {
   TaskEventWaitRequest,
@@ -66,7 +71,7 @@ export const materializeTaskEventWait = (
 };
 
 export const eventWaitMatchesOccurrence = (
-  wait: TaskPendingEventWait,
+  wait: Pick<TaskPendingEventWait, 'eventId' | 'eventVersion' | 'correlation'>,
   occurrence: EventOccurrence,
 ) =>
   wait.eventId === occurrence.eventId &&
@@ -143,20 +148,38 @@ const runTaskEffect = async <T>(effect: Effect.Effect<T, TaskFailure>): Promise<
   return result.right;
 };
 
+type EventWaitStorage = Pick<TaskStorage, 'claimEvent' | 'cancelEvent' | 'loadSource'>;
+type EventWaitPollOptions = {
+  /** Caller must bind both stores to the same transaction. */
+  settleInTransaction: true;
+};
+export type TaskEventWaitDelivery = Pick<
+  DurableEventDeliveryCapability,
+  'register' | 'claim' | 'acknowledge' | 'release' | 'cancel'
+>;
+
 /** Run one Event poll under the worker's exclusive Task claim. */
 export const pollTaskEventWait = async (
-  storage: Pick<TaskStorage, 'claimEvent' | 'cancelEvent' | 'loadSource'>,
+  storage: EventWaitStorage,
   source: TaskRunSource,
   runtime: EventRuntime | undefined,
+  readClock?: () => Promise<number>,
+  options?: EventWaitPollOptions,
+) =>
+  source.checkpoint?.eventWait
+    ? pollTaskEventDelivery(storage, source, requireTaskEventDelivery(runtime), readClock, options)
+    : undefined;
+
+export const pollTaskEventDelivery = async (
+  storage: EventWaitStorage,
+  source: TaskRunSource,
+  delivery: TaskEventWaitDelivery,
   readClock: () => Promise<number> = async () => Date.now(),
-  options?: {
-    /** Caller must bind both stores to the same transaction. */ settleInTransaction: true;
-  },
+  options?: EventWaitPollOptions,
 ) => {
   const checkpoint = source.checkpoint;
   const wait = checkpoint?.eventWait;
   if (!wait) return undefined;
-  const delivery = requireTaskEventDelivery(runtime);
   const subscriptionId = taskEventWaitSubscriptionId(source, wait.id);
   const deadline = wait.timeoutAt === undefined ? undefined : Date.parse(wait.timeoutAt);
   const expired = deadline !== undefined && deadline <= (await readClock());
