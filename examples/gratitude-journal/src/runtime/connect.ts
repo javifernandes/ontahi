@@ -12,7 +12,7 @@ import {
 
 import {
   journalActivityChannel,
-  sqliteEntitySummaryChannel,
+  sqliteEntityChangeChannel,
   sqliteEntityWorkerName,
   sqliteSharedWorkerName,
   type JournalActivity,
@@ -27,7 +27,13 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
       type: 'module',
       name: sqliteEntityWorkerName,
     });
-    const channel = new BroadcastChannel(sqliteEntitySummaryChannel);
+    const channel = new BroadcastChannel(sqliteEntityChangeChannel);
+    let onJournalChanged: (() => void) | undefined;
+    let onSummariesChanged: (() => void) | undefined;
+    channel.onmessage = ({ data }) => {
+      if (data === 'journal') onJournalChanged?.();
+      if (data === 'summaries') onSummariesChanged?.();
+    };
     const client = connectSharedWorkerRuntime(worker.port, {
       lockName: sqliteEntityWorkerName,
       createWorker: () =>
@@ -44,8 +50,11 @@ export const connectJournalRuntime = async (params: URLSearchParams) => {
       durableSummaries: true,
       requestExecutionPlacement: false,
       runtimeActivityTransport: client.transport,
+      onJournalChanged: (refresh: () => void) => {
+        onJournalChanged = refresh;
+      },
       onSummariesChanged: (refresh: () => void) => {
-        channel.onmessage = refresh;
+        onSummariesChanged = refresh;
       },
     };
   }

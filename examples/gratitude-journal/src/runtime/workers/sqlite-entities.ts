@@ -9,9 +9,11 @@ import { createBrowserEntityTaskWorker, serveDedicatedWorker } from '@ontahi/run
 import { createSqliteEntityTaskPersistence } from '@ontahi/sqlite/tasks/persistence';
 import { Effect, Stream } from 'effect';
 
+import { Gratitude } from '../../entities/gratitude.js';
 import { JournalSummary, publishJournalSummary } from '../../entities/summary.js';
+import { tagsWithGratitudes } from '../../entities/tag.js';
 import { createSqliteJournalGraph, openOpfsJournalDatabase } from '../../storage/sqlite.js';
-import { sqliteEntitySummaryChannel } from '../activity.js';
+import { sqliteEntityChangeChannel } from '../activity.js';
 import { createEntityJournalApplication } from '../entity-journal.js';
 
 serveDedicatedWorker(self as unknown as DedicatedWorkerGlobalScope, async () => {
@@ -25,12 +27,19 @@ serveDedicatedWorker(self as unknown as DedicatedWorkerGlobalScope, async () => 
     input => graphRuntime.transaction(graph => publishJournalSummary(graph, input)),
   );
 
-  const channel = new BroadcastChannel(sqliteEntitySummaryChannel);
+  const channel = new BroadcastChannel(sqliteEntityChangeChannel);
+  const observeJournal = Stream.merge(
+    host.observe(query(Gratitude), undefined),
+    host.observe(tagsWithGratitudes(), undefined),
+  ).pipe(Stream.as('journal'));
+  const observeSummaries = host
+    .observe(query(JournalSummary), undefined)
+    .pipe(Stream.as('summaries'));
   void Effect.runPromise(
-    host
-      .observe(query(JournalSummary), undefined)
-      .pipe(Stream.runForEach(() => Effect.sync(() => channel.postMessage(null)))),
-  ).catch(error => console.error('No se pudieron observar los resúmenes.', error));
+    Stream.merge(observeJournal, observeSummaries).pipe(
+      Stream.runForEach(change => Effect.sync(() => channel.postMessage(change))),
+    ),
+  ).catch(error => console.error('No se pudieron observar los cambios del diario.', error));
   void Effect.runPromise(worker.runWorker({ pollIntervalMs: 100 })).catch(error =>
     console.error('No se pudo ejecutar el worker de resúmenes.', error),
   );

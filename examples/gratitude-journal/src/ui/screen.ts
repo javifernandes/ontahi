@@ -15,6 +15,7 @@ export const mount = async () => {
     consoleEntities,
     onSharedActivity,
     onSummariesChanged,
+    onJournalChanged,
   } = await createLocalJournalRuntime();
   const form = document.querySelector<HTMLFormElement>('#form')!;
   const input = document.querySelector<HTMLTextAreaElement>('#gratitude')!;
@@ -183,6 +184,9 @@ export const mount = async () => {
     }
   });
 
+  onJournalChanged?.(() => {
+    void refresh().catch(cause => console.error('No se pudo actualizar el diario.', cause));
+  });
   await refresh();
   onSummariesChanged?.(() => {
     void refreshSummaries().catch(cause =>

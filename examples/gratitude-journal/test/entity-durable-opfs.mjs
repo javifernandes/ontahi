@@ -56,8 +56,14 @@ test('the Journal resumes the same SQLite WASM execution after Chromium closes',
         .getAttribute('title');
 
     const first = await launch();
-    await write(first, 'Una llamada');
     const second = await open(await browser.newPage());
+    await write(first, 'Una llamada');
+    const peerEntry = second.locator('#entries li').filter({ hasText: 'Una llamada' });
+    await peerEntry.waitFor();
+    await peerEntry.getByLabel('Crear o reutilizar una etiqueta').fill('Amigos');
+    await peerEntry.getByRole('button', { name: 'Agregar etiqueta' }).click();
+    const ownerEntry = first.locator('#entries li').filter({ hasText: 'Una llamada' });
+    await ownerEntry.getByRole('button', { name: 'Quitar etiqueta Amigos' }).waitFor();
     await first.getByRole('button', { name: 'Generar resumen' }).click();
     const activity = await showActivity(first);
     const waiting = activity.getByRole('button', { name: /JournalSummary\.generate waiting/ });
@@ -69,6 +75,7 @@ test('the Journal resumes the same SQLite WASM execution after Chromium closes',
 
     // Changing the source before shutdown makes replaying the count step detectable.
     await write(second, 'Una caminata');
+    await first.locator('#entries li').filter({ hasText: 'Una caminata' }).waitFor();
     assert.equal(await waiting.count(), 1);
     assert.equal(await second.locator('#journal-summary p').count(), 0);
     await browser.close();
