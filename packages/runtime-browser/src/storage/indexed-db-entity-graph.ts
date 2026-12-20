@@ -29,6 +29,13 @@ export class IndexedDbGraphConflict extends Error {
   }
 }
 
+/** Retry only IndexedDB snapshot conflicts. The caller must supply replay-safe work. */
+export const retryIndexedDbGraphConflict = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.retry(effect, {
+    schedule: Schedule.spaced(5).pipe(Schedule.intersect(Schedule.recurs(8))),
+    while: error => error instanceof IndexedDbGraphConflict,
+  });
+
 type Graph = ReturnType<ReturnType<typeof createInMemoryDataGraphStorage>['createRuntime']>;
 
 export const createIndexedDbEntityGraph = ({

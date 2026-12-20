@@ -16,6 +16,7 @@ import {
   captureRuntimeTraceContext,
   deferredTaskRuntimeName,
   executeEntityMutationLifecycle,
+  isTaskExecutionState,
   notifyInMemoryGraphRestored,
   resolveGraphReadRequest,
   type EntityRefInputResolver,
@@ -28,7 +29,7 @@ import {
   createRuntimeProtocolExchange,
   type RuntimeTransport,
 } from '@ontahi/core/runtime/protocol';
-import { isJsonValue } from '@ontahi/core/value/json';
+import { cloneJson, isJsonValue } from '@ontahi/core/value/json';
 import { hasOwn } from '@ontahi/core/value/object';
 import { Effect, FiberRef, Stream } from 'effect';
 
@@ -84,7 +85,7 @@ export const createBrowserApplicationHost = async ({
   readonly graphRuntime?: BrowserGraphRuntime;
   readonly durableTasks?: {
     registerTask(task: TaskDefinition<any, any>): void;
-    taskStorage: TaskStorage;
+    taskStorage: Pick<TaskStorage, 'create'>;
   };
   readonly bind: (context: { graph: Graph; runNested: RunNested }) => OperationBindings;
 }): Promise<BrowserApplication> => {
@@ -204,6 +205,10 @@ export const createBrowserApplicationHost = async ({
           const admit = async () => {
             try {
               const input = parsed.data;
+              const state = durable.execution?.initial(input);
+              if (!isTaskExecutionState(state)) {
+                throw new Error('Worker execution requires a valid explicit Task.');
+              }
               const ref = {
                 taskId: durable.taskId ?? request.operationId,
                 runId: crypto.randomUUID(),
@@ -219,7 +224,7 @@ export const createBrowserApplicationHost = async ({
                       : durable.trigger,
                   runtime: { name: deferredTaskRuntimeName },
                   enqueueTrace: captureRuntimeTraceContext(),
-                  checkpoint: { version: 1, state: durable.execution!.initial(input) },
+                  checkpoint: { version: 1, state: cloneJson(state) },
                 }),
               );
               return {

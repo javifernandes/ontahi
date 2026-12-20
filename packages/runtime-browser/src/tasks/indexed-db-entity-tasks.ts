@@ -24,7 +24,7 @@ import {
   runEntityTaskWorker,
   runFencedCheckpoint,
 } from '@ontahi/sql/tasks/persistence';
-import { Effect } from 'effect';
+import { Cause, Effect, Option } from 'effect';
 
 import {
   createIndexedDbEntityGraph,
@@ -117,7 +117,7 @@ export const createIndexedDbEntityTasks = ({
             if (!source.checkpoint || source.runtime?.name !== deferredTaskRuntimeName)
               return false;
 
-            const { transition } = yield* executeTaskCheckpointStep({
+            const step = yield* executeTaskCheckpointStep({
               task,
               input: source.input,
               checkpoint: source.checkpoint,
@@ -128,7 +128,26 @@ export const createIndexedDbEntityTasks = ({
                 progress: progress => write({ progress }),
                 sleep: Effect.sleep,
               },
-            });
+            }).pipe(
+              Effect.catchAllCause(cause => {
+                if (Cause.isInterrupted(cause)) return Effect.failCause(cause);
+                const failure = Cause.failureOption(cause);
+                const error = toTaskFailure(
+                  Option.isSome(failure) ? failure.value : Cause.squash(cause),
+                );
+                if (error.reason === 'task_worker_lease_lost') return Effect.fail(error);
+                return write({
+                  status: 'failed',
+                  completedAt: new Date(now()).toISOString(),
+                  ...(error.reason === 'task_effect_outcome_ambiguous'
+                    ? {}
+                    : { checkpoint: undefined }),
+                  error: { code: error.reason, message: error.message },
+                }).pipe(Effect.as(undefined));
+              }),
+            );
+            if (!step) return true;
+            const { transition } = step;
             if (transition.kind === 'complete') {
               yield* write({
                 status: 'completed',

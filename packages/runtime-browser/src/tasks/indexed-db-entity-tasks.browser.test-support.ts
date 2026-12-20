@@ -28,7 +28,13 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   const release = await Effect.runPromise(Deferred.make<void>());
 
   type State = { step: 'prepare' } | { step: 'finish'; draft: string };
-  type ReportInput = { title: string; dueAt?: string; approval?: boolean; waitForEvent?: boolean };
+  type ReportInput = {
+    title: string;
+    dueAt?: string;
+    approval?: boolean;
+    waitForEvent?: boolean;
+    failStep?: boolean;
+  };
   const task = defineTask<ReportInput, string>({
     id: 'IndexedDbReport.prepare',
     run: () => Effect.dieMessage('Expected checkpoint execution'),
@@ -37,33 +43,39 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
       steps: {
         prepare: defineTaskExecutionStep({
           run: ({ input }) =>
-            Effect.sync(() => {
-              prepared += 1;
-              const state = { step: 'finish', draft: input.title.toUpperCase() } as const;
-              if (input.approval)
-                return {
-                  kind: 'interaction',
-                  state,
-                  interaction: {
-                    id: 'report-approval',
-                    prompt: 'Approve this report?',
-                    proposal: { id: 'report', summary: 'Publish the saved draft', requests: [{}] },
-                  },
-                };
-              if (input.waitForEvent)
-                return {
-                  kind: 'event',
-                  state,
-                  event: {
-                    id: 'report-ready',
-                    declaration: ReportReady,
-                    correlation: { report: input.title },
-                  },
-                };
-              return input.dueAt === undefined
-                ? { kind: 'continue', state }
-                : { kind: 'timer', state, dueAt: input.dueAt };
-            }),
+            input.failStep
+              ? Effect.fail({ reason: 'report_unavailable', message: 'Could not prepare report' })
+              : Effect.sync(() => {
+                  prepared += 1;
+                  const state = { step: 'finish', draft: input.title.toUpperCase() } as const;
+                  if (input.approval)
+                    return {
+                      kind: 'interaction',
+                      state,
+                      interaction: {
+                        id: 'report-approval',
+                        prompt: 'Approve this report?',
+                        proposal: {
+                          id: 'report',
+                          summary: 'Publish the saved draft',
+                          requests: [{}],
+                        },
+                      },
+                    };
+                  if (input.waitForEvent)
+                    return {
+                      kind: 'event',
+                      state,
+                      event: {
+                        id: 'report-ready',
+                        declaration: ReportReady,
+                        correlation: { report: input.title },
+                      },
+                    };
+                  return input.dueAt === undefined
+                    ? { kind: 'continue', state }
+                    : { kind: 'timer', state, dueAt: input.dueAt };
+                }),
         }),
         finish: defineTaskExecutionStep({
           run: ({ state, response, event }) =>
@@ -134,9 +146,9 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
     setClock: (ms: number) => {
       now = ms;
     },
-    start: async (dueAt?: string, approval = false, waitForEvent = false) => {
+    start: async (dueAt?: string, approval = false, waitForEvent = false, failStep = false) => {
       const ref = { taskId: task.id, runId: crypto.randomUUID() };
-      const input = { title: 'Report', dueAt, approval, waitForEvent };
+      const input = { title: 'Report', dueAt, approval, waitForEvent, failStep };
       await Effect.runPromise(
         binding.taskStorage.create({
           ...ref,
@@ -147,6 +159,9 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
         }),
       );
       return ref;
+    },
+    startWorker: () => {
+      Effect.runFork(binding.runWorker({ pollIntervalMs: 20 }));
     },
     beginWorker: () => {
       const worker = Effect.runPromise(binding.runWorker({ pollIntervalMs: 20 }));

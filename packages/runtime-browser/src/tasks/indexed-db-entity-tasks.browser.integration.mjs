@@ -393,6 +393,29 @@ test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
           await observer.close();
         },
       );
+      await t.test('settles failed checkpoints and keeps the worker running', async () => {
+        const page = await open('worker', `${namespace}-failures`, 300);
+        await page.evaluate(() => globalThis.host.startWorker());
+        const readStatus = (ref, status) =>
+          waitFor(
+            () => page.evaluate(ref => globalThis.host.source(ref), ref),
+            value => value.status === status,
+          );
+        const failing = await page.evaluate(() =>
+          globalThis.host.start(undefined, false, false, true),
+        );
+        const failed = await readStatus(failing, 'failed');
+        assert.equal(failed.status, 'failed');
+        assert.equal(failed.error.code, 'report_unavailable');
+        assert.equal(failed.checkpoint, undefined);
+
+        await page.evaluate(() => globalThis.host.finish());
+        const next = await page.evaluate(() => globalThis.host.start());
+        const completed = await readStatus(next, 'completed');
+        assert.equal(completed.status, 'completed');
+        assert.equal(completed.result, 'worker: REPORT');
+        await page.close();
+      });
     } finally {
       await browser.close();
     }

@@ -5,7 +5,11 @@ import {
   defineTaskExecutionStep,
   toTaskFailure,
 } from '@ontahi/core/runtime/operation-host';
-import { createBrowserApplicationHost, createIndexedDbEntityTasks } from '@ontahi/runtime-browser';
+import {
+  createBrowserApplicationHost,
+  createIndexedDbEntityTasks,
+  retryIndexedDbGraphConflict,
+} from '@ontahi/runtime-browser';
 import { Effect, Stream } from 'effect';
 
 import { gratitudeOperations, gratitudesOn } from '../entities/gratitude.js';
@@ -63,6 +67,7 @@ export const createEntityJournalHost = async (signal: AbortSignal, delayMs: numb
                   }),
                 )
                 .pipe(
+                  retryIndexedDbGraphConflict,
                   Effect.mapError(toTaskFailure),
                   Effect.as({ kind: 'complete', result: state.entryCount } as const),
                 );

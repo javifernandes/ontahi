@@ -51,6 +51,7 @@ export type { TaskFailure, TaskSnapshot } from './server/tasks/types.js';
 
 export {
   materializeTaskExecutionInteraction,
+  isTaskExecutionState,
   validateTaskInteractionResponse,
 } from './server/tasks/execution-interactions.js';
 export type {

@@ -19,10 +19,10 @@ import {
   type TaskEventWaitDelivery,
   type TaskRunIdentity,
 } from '@ontahi/core/runtime/operation-host';
-import { Effect, Schedule } from 'effect';
+import { Effect } from 'effect';
 
 import {
-  IndexedDbGraphConflict,
+  retryIndexedDbGraphConflict,
   type createIndexedDbEntityGraph,
 } from './indexed-db-entity-graph.js';
 
@@ -124,10 +124,7 @@ export const createIndexedDbTaskEvents = (
     transaction,
     retain: (emission: EventEmission) =>
       transaction(({ publishEventAtomically }) => publishEventAtomically(emission)).pipe(
-        Effect.retry({
-          schedule: Schedule.spaced(5).pipe(Schedule.intersect(Schedule.recurs(8))),
-          while: error => error instanceof IndexedDbGraphConflict,
-        }),
+        retryIndexedDbGraphConflict,
       ),
     get: (occurrenceId: string) =>
       storage

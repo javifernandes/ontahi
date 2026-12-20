@@ -82,6 +82,12 @@ test('the Journal resumes its Entity-backed Durable Operation after closing the 
       assert.equal((await readRun(second)).status, 'waiting');
       assert.equal(await second.locator('#journal-summary p').count(), 0);
 
+      const focusedTag = second
+        .locator('#entries li')
+        .first()
+        .getByLabel('Crear o reutilizar una etiqueta');
+      await focusedTag.fill('Amigos');
+      await focusedTag.evaluate(input => input.setSelectionRange(1, 4));
       await second.clock.setFixedTime(waiting.checkpoint.timer.dueAtMs);
       const summary = second.locator('#journal-summary p');
       await summary.filter({ hasText: 'Resumen · 1 gratitudes' }).waitFor();
@@ -92,6 +98,15 @@ test('the Journal resumes its Entity-backed Durable Operation after closing the 
       assert.equal(completed.runId, waiting.runId);
       assert.equal(completed.checkpoint, undefined);
       assert.equal(completed.result, 1);
+      assert.deepEqual(
+        await focusedTag.evaluate(input => [
+          input === document.activeElement,
+          input.value,
+          input.selectionStart,
+          input.selectionEnd,
+        ]),
+        [true, 'Amigos', 1, 4],
+      );
 
       await second.reload();
       await summary.filter({ hasText: 'Resumen · 1 gratitudes' }).waitFor();

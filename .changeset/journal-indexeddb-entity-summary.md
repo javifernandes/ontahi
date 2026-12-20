@@ -1,4 +1,5 @@
 ---
+'@ontahi/core': patch
 ---
 
-Demonstrate explicit Durable Operations through the browser host by running the Gratitude Journal summary on Entity-backed IndexedDB checkpoints.
+Expose the shared checkpoint-state validator to browser hosts. The Gratitude Journal demonstrates explicit Durable Operations through Entity-backed IndexedDB checkpoints.

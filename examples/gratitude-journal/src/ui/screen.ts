@@ -81,15 +81,30 @@ export const mount = async () => {
     }
   };
 
+  let summaryRevision = 0;
+  const refreshSummaries = async (date = today()) => {
+    if (!durableSummaries) return;
+    const revision = ++summaryRevision;
+    const savedSummaries = await summaries(date);
+    if (revision !== summaryRevision) return;
+    summaryResult.replaceChildren(
+      ...savedSummaries.map(summary => {
+        const item = document.createElement('p');
+        item.textContent = `Resumen · ${summary.entryCount} gratitudes`;
+        item.dataset.runId = summary.id;
+        return item;
+      }),
+    );
+  };
   let refreshRevision = 0;
   const refresh = async () => {
     const revision = ++refreshRevision;
     const date = today();
     const tagId = filter.value;
-    const [items, availableTags, savedSummaries] = await Promise.all([
+    const [items, availableTags] = await Promise.all([
       read(date, tagId || undefined),
       tags(),
-      durableSummaries ? summaries(date) : [],
+      refreshSummaries(date),
     ]);
     if (revision !== refreshRevision) return;
     const drafts = new Map(
@@ -118,14 +133,6 @@ export const mount = async () => {
             change: changeTag,
           }),
         );
-        return item;
-      }),
-    );
-    summaryResult.replaceChildren(
-      ...savedSummaries.map(summary => {
-        const item = document.createElement('p');
-        item.textContent = `Resumen · ${summary.entryCount} gratitudes`;
-        item.dataset.runId = summary.id;
         return item;
       }),
     );
@@ -178,7 +185,9 @@ export const mount = async () => {
 
   await refresh();
   onSummariesChanged?.(() => {
-    void refresh().catch(cause => console.error('No se pudo actualizar el diario.', cause));
+    void refreshSummaries().catch(cause =>
+      console.error('No se pudo actualizar el resumen.', cause),
+    );
   });
   const activity = document.querySelector<HTMLElement>('#shared-activity')!;
   let revision: number | undefined;
