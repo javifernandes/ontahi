@@ -2,11 +2,17 @@ import type { AnyEntityDefinition } from '@ontahi/core';
 import {
   deferredTaskRuntimeName,
   executeTaskCheckpointStep,
+  materializeTaskExecutionInteraction,
+  taskInteractionAccessDeniedFailure,
   taskTimerDueAtMs,
   traceRuntimeEffect,
+  validateTaskInteractionResponse,
   type TaskDefinition,
   type TaskFailure,
+  type TaskInteractionResponse,
+  type TaskInteractionResponseContext,
   type TaskRunIdentity,
+  type TaskSnapshot,
   type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 import { cloneJson } from '@ontahi/core/value/json';
@@ -31,6 +37,11 @@ type IndexedDbEntityTaskBinding = Pick<
   'storage' | 'entity' | 'checkpointPersistence'
 > & {
   taskStorage: TaskStorage;
+  respondToInteraction(
+    ref: TaskRunIdentity,
+    response: TaskInteractionResponse,
+    context: TaskInteractionResponseContext,
+  ): Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
   runCheckpoint(ref: TaskRunIdentity): Effect.Effect<boolean, TaskFailure>;
   runNextCheckpoint(): Effect.Effect<TaskRunIdentity | undefined, TaskFailure>;
   runWorker(options?: { pollIntervalMs?: number }): Effect.Effect<never, TaskFailure>;
@@ -72,6 +83,13 @@ export const createIndexedDbEntityTasks = ({
         const storage = binding.makeTaskStorage(attempt);
         const write = (changes: Parameters<typeof storage.update>[1]) =>
           storage.update(ref, changes);
+        const fail = (code: string, message: string) =>
+          write({
+            status: 'failed',
+            completedAt: new Date(now()).toISOString(),
+            checkpoint: undefined,
+            error: { code, message },
+          });
         const execute = Effect.gen(function* () {
           const started = yield* storage.loadSource(ref);
           if (started.status === 'queued') {
@@ -107,15 +125,7 @@ export const createIndexedDbEntityTasks = ({
             if (transition.kind === 'timer') {
               const dueAtMs = taskTimerDueAtMs(transition.dueAt);
               if (dueAtMs === undefined) {
-                yield* write({
-                  status: 'failed',
-                  completedAt: new Date(now()).toISOString(),
-                  checkpoint: undefined,
-                  error: {
-                    code: 'task_definition_invalid',
-                    message: 'A Task timer requires a UTC ISO instant.',
-                  },
-                });
+                yield* fail('task_definition_invalid', 'A Task timer requires a UTC ISO instant.');
               } else {
                 yield* write({
                   status: 'waiting',
@@ -128,11 +138,30 @@ export const createIndexedDbEntityTasks = ({
               }
               return true;
             }
+            if (transition.kind === 'interaction') {
+              const interaction = yield* Effect.either(
+                materializeTaskExecutionInteraction(ref, transition.interaction, {
+                  now: () => new Date(now()).toISOString(),
+                }),
+              );
+              if (interaction._tag === 'Left') {
+                yield* fail(interaction.left.reason, interaction.left.message);
+              } else {
+                yield* write({
+                  status: 'waiting',
+                  checkpoint: {
+                    version: 1,
+                    state: cloneJson(transition.state),
+                    interaction: interaction.right,
+                  },
+                });
+              }
+              return true;
+            }
             if (transition.kind !== 'continue') {
               return yield* Effect.fail({
                 reason: 'task_wait_unavailable',
-                message:
-                  'This IndexedDB Entity worker supports durable Timers. Event and Interaction waits are unavailable.',
+                message: 'This IndexedDB Entity worker does not support retained Event waits.',
               } satisfies TaskFailure);
             }
             yield* write({ checkpoint: { version: 1, state: cloneJson(transition.state) } });
@@ -148,10 +177,30 @@ export const createIndexedDbEntityTasks = ({
       ? binding.runNextCheckpoint(ref => driveCheckpoint(ref, renew))
       : Effect.succeed(undefined);
 
+  const respondToInteraction: IndexedDbEntityTaskBinding['respondToInteraction'] = (
+    ref,
+    response,
+    { actor },
+  ) =>
+    Effect.gen(function* () {
+      const { status, checkpoint, trigger } = yield* binding.control.loadSource(ref);
+      if (trigger.actor?.kind !== actor.kind || trigger.actor.id !== actor.id) {
+        return yield* Effect.fail(taskInteractionAccessDeniedFailure(ref));
+      }
+      if (status !== 'waiting' || !checkpoint?.interaction) return undefined;
+      yield* validateTaskInteractionResponse(ref, checkpoint.interaction, response);
+      return yield* binding.control.claimInteraction(ref, response.interactionId, {
+        version: 1,
+        state: checkpoint.state,
+        response: cloneJson(response),
+      });
+    });
+
   return {
     storage: binding.storage,
     entity: binding.entity,
     taskStorage: binding.control,
+    respondToInteraction,
     checkpointPersistence: persistence,
     runCheckpoint: ref => driveCheckpoint(ref, false),
     runNextCheckpoint: () => driveNextCheckpoint(false),

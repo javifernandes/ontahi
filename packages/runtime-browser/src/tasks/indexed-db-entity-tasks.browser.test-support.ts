@@ -20,7 +20,7 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   const release = await Effect.runPromise(Deferred.make<void>());
 
   type State = { step: 'prepare' } | { step: 'finish'; draft: string };
-  type ReportInput = { title: string; dueAt?: string };
+  type ReportInput = { title: string; dueAt?: string; approval?: boolean };
   const task = defineTask<ReportInput, string>({
     id: 'IndexedDbReport.prepare',
     run: () => Effect.dieMessage('Expected checkpoint execution'),
@@ -32,18 +32,34 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
             Effect.sync(() => {
               prepared += 1;
               const state = { step: 'finish', draft: input.title.toUpperCase() } as const;
+              if (input.approval)
+                return {
+                  kind: 'interaction',
+                  state,
+                  interaction: {
+                    id: 'report-approval',
+                    prompt: 'Approve this report?',
+                    proposal: { id: 'report', summary: 'Publish the saved draft', requests: [{}] },
+                  },
+                };
               return input.dueAt === undefined
                 ? { kind: 'continue', state }
                 : { kind: 'timer', state, dueAt: input.dueAt };
             }),
         }),
         finish: defineTaskExecutionStep({
-          run: ({ state }) =>
+          run: ({ state, response }) =>
             Effect.gen(function* () {
               if (state.step !== 'finish') return yield* Effect.dieMessage('Missing draft');
               yield* Deferred.succeed(entered, undefined);
               yield* Deferred.await(release);
-              return { kind: 'complete', result: `${host}: ${state.draft}` };
+              return {
+                kind: 'complete',
+                result:
+                  response && 'decision' in response
+                    ? `${response.decision}: ${state.draft}`
+                    : `${host}: ${state.draft}`,
+              };
             }),
         }),
       },
@@ -95,13 +111,14 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
     setClock: (ms: number) => {
       now = ms;
     },
-    start: async (dueAt?: string) => {
+    start: async (dueAt?: string, approval = false) => {
       const ref = { taskId: task.id, runId: crypto.randomUUID() };
-      const input = { title: 'Report', dueAt };
+      const input = { title: 'Report', dueAt, approval };
       await Effect.runPromise(
         binding.taskStorage.create({
           ...ref,
           input,
+          trigger: { cause: 'user_request', actor: { kind: 'user', id: 'report-owner' } },
           runtime: { name: deferredTaskRuntimeName },
           checkpoint: { version: 1, state: task.execution!.initial(input) },
         }),
@@ -144,6 +161,23 @@ export const mount = async (namespace: string, host: string, leaseMs = 10) => {
       await Effect.runPromise(Deferred.succeed(release, undefined));
       return attempt;
     },
+    respond: (ref: TaskRunIdentity, decision: 'approve' | 'reject', id = 'report-owner') =>
+      Effect.runPromise(
+        binding
+          .respondToInteraction(
+            ref,
+            { interactionId: 'report-approval', decision },
+            {
+              actor: { kind: 'user', id },
+            },
+          )
+          .pipe(
+            Effect.match({
+              onFailure: failure => ({ error: failure.reason }),
+              onSuccess: snapshot => snapshot && { taskId: snapshot.taskId, runId: snapshot.runId },
+            }),
+          ),
+      ),
     runNext: () => Effect.runPromise(binding.runNextCheckpoint()),
     snapshot: (ref: TaskRunIdentity) => Effect.runPromise(binding.taskStorage.getSnapshot(ref)),
     claim: (ref: TaskRunIdentity) => Effect.runPromise(binding.checkpointPersistence.claim(ref)),

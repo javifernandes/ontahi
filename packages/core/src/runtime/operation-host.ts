@@ -34,6 +34,7 @@ export {
 } from './server/tasks/storage-adapter.js';
 export {
   duplicateTaskRunFailure,
+  taskInteractionAccessDeniedFailure,
   missingTaskRunFailure,
   toTaskFailure,
 } from './server/tasks/failures.js';

@@ -553,7 +553,7 @@ opens independent tabs, parks a running checkpoint in one tab, recovers it at le
 expiry in the other, and verifies that the first tab cannot complete it. It reloads the
 second tab and reads the original ref and committed outcome. The proof admits an explicit
 Task directly and exercises the portable checkpoint-step contract. Domain Operation
-composition, Interaction and Event waits, and Gratitude Journal adoption are follow-ups.
+composition, retained Event waits, and Gratitude Journal adoption are follow-ups.
 The snapshot format gives the namespace one conflict boundary. Measure contention before choosing a per-Entity layout.
 
 The IndexedDB worker loop also reuses fenced renewal from the SQL hosts. In the Chromium
@@ -568,6 +568,13 @@ is due. The shared claim consumes the Timer and assigns the next execution lease
 The Chromium proof closes the tab that parked the run, verifies both discovery and direct
 claim fail before the deadline, and resumes the same ref from the saved checkpoint at the
 deadline. An invalid Timer instant records a failed run without scheduling a wait.
+
+Interaction waits persist the prompt and continuation and release the execution lease.
+The responding browser host checks the Task actor and validates the response against
+the pending Interaction. The shared conditional claim commits one response and makes
+the same run runnable. A worker then acquires the next lease and receives the saved
+response in the checkpoint step. The Chromium proof races different approval decisions
+across tabs and verifies that only the committed response reaches the continuation.
 
 ### Naming at the boundary
 

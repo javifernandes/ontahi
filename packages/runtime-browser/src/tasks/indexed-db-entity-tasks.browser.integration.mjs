@@ -200,6 +200,70 @@ test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
         assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
         await second.close();
       });
+      await t.test(
+        'accepts one competing Interaction response and resumes the original run',
+        async () => {
+          const interactionNamespace = `${namespace}-interaction`;
+          const first = await open('first', interactionNamespace, 300);
+          const second = await open('second', interactionNamespace, 300);
+          const ref = await first.evaluate(() => globalThis.host.start(undefined, true));
+          assert.deepEqual(await first.evaluate(() => globalThis.host.runNext()), ref);
+          const parked = await second.evaluate(ref => globalThis.host.snapshot(ref), ref);
+          assert.equal(parked.status, 'waiting');
+          assert.equal(parked.interaction.id, 'report-approval');
+          assert.equal(parked.interaction.kind, 'approval');
+          assert.equal(await second.evaluate(() => globalThis.host.runNext()), undefined);
+          assert.deepEqual(
+            await second.evaluate(
+              ref => globalThis.host.respond(ref, 'approve', 'different-user'),
+              ref,
+            ),
+            { error: 'task_interaction_access_denied' },
+          );
+          assert.deepEqual(
+            await second.evaluate(ref => globalThis.host.respond(ref, 'invalid'), ref),
+            { error: 'invalid_task_interaction_response' },
+          );
+
+          const decisions = ['approve', 'reject'];
+          const responses = await Promise.all(
+            [first, second].map((page, index) =>
+              page.evaluate(({ ref, decision }) => globalThis.host.respond(ref, decision), {
+                ref,
+                decision: decisions[index],
+              }),
+            ),
+          );
+          assert.deepEqual(responses.filter(Boolean), [ref]);
+          const accepted = decisions[responses.findIndex(Boolean)];
+          const recorded = await second.evaluate(ref => globalThis.host.source(ref), ref);
+          assert.equal(recorded.status, 'running');
+          assert.deepEqual(recorded.checkpoint.response, {
+            interactionId: 'report-approval',
+            decision: accepted,
+          });
+          assert.equal(recorded.checkpoint.interaction, undefined);
+          await Promise.all(
+            [first, second].map(page => page.evaluate(() => globalThis.host.finish())),
+          );
+          const runs = await Promise.all(
+            [first, second].map(page => page.evaluate(() => globalThis.host.runNext())),
+          );
+          assert.deepEqual(runs.filter(Boolean), [ref]);
+          const completed = await second.evaluate(ref => globalThis.host.source(ref), ref);
+          assert.equal(completed.taskId, ref.taskId);
+          assert.equal(completed.runId, ref.runId);
+          assert.equal(completed.status, 'completed');
+          assert.equal(completed.result, `${accepted}: REPORT`);
+          assert.equal(completed.checkpoint, undefined);
+          assert.equal(await first.evaluate(() => globalThis.host.preparations()), 1);
+          assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
+          assert.equal(
+            await second.evaluate(ref => globalThis.host.respond(ref, 'reject'), ref),
+            undefined,
+          );
+        },
+      );
     } finally {
       await browser.close();
     }
