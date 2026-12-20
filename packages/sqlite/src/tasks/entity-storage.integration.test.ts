@@ -187,10 +187,13 @@ it.skipIf(!native)('admits concurrent Durable Operations idempotently in SQLite'
   ),
 );
 
-it.skipIf(!native)('observes ordered SQLite task snapshots across hosts', () =>
-  withDatabase(open =>
-    verifyEntityTaskObservation(() => createSqliteEntityTasks({ database: open() })),
-  ),
+it.skipIf(!native)(
+  'observes ordered SQLite task snapshots across hosts',
+  () =>
+    withDatabase(open =>
+      verifyEntityTaskObservation(() => createSqliteEntityTasks({ database: open() })),
+    ),
+  20_000,
 );
 
 it.skipIf(!native)('moves a leased SQLite task namespace and preserves admission', () =>

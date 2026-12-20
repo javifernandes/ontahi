@@ -1004,6 +1004,9 @@ importers:
       '@ontahi/core':
         specifier: workspace:*
         version: link:../core
+      '@ontahi/sql':
+        specifier: workspace:*
+        version: link:../sql
       effect:
         specifier: 3.21.0
         version: 3.21.0

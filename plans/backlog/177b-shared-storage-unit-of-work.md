@@ -428,6 +428,117 @@ workers participate in its lease protocol.
 | 177b.2 | Use the generic binding in every app and example that runs Durable Operations.       | Inventory each composition and migrate it, starting with Todo Express on SQL and Gratitude Journal on IndexedDB. Run the existing host and browser restart demos against the new binding. Verify an upgrade of existing runs per storage with preserved refs, admission keys and pending deliveries.                                                                  |
 | 177b.3 | Retire redundant Task persistence paths after adoption.                              | Check all callers, including external execution adapters such as LangGraph and Vercel Workflows. Validate that the configured Entity storage preserves execution identity and observable status where Ontahí owns those records. Document the supported rollout and compatibility window before retiring legacy bindings.                                             |
 
+#### 177b.1 Supabase server connection
+
+The [PostgreSQL and PostgREST proof](../../packages/postgres/src/tasks/entity-storage.postgrest.integration.test.ts)
+reuses the Entity binding over a private PostgreSQL schema in the same database. A dedicated
+server role executes the shared retained Event contract. A forced error after acknowledgement
+rolls back the checkpoint and delivery together. A second binding takes over and consumes
+the original delivery once. PostgREST still applies its own role and row-level policies to
+public reads and cannot address the runtime schema.
+
+The server connection is the transaction boundary for this composition. The existing
+Supabase/PostgREST adapter retains its per-request semantics. Migration of existing runs
+stays in 177b.2.
+
+#### 177b.1 Retained Event settlement over PostgREST
+
+The [PostgREST integration proof](../../packages/supabase/src/tasks/task-run-store.postgrest.integration.test.ts)
+starts with a waiting execution and a pending delivery. It verifies acquisition and renewal
+through HTTP, takeover after expiry, and fencing of the previous worker. Two requests compete
+for the delivery and only one claims it. An invoker-rights RPC advances the checkpoint and
+acknowledges that delivery under the current execution lease. A forced acknowledgement failure
+reverts both writes. A retry settles the original delivery with the same attempt and resume
+metadata. The test compares the persisted resume metadata with Core's
+`createTaskEventResume` contract and checks that RLS hides unrelated runs.
+
+The shared runtime already owns task dispatch, checkpoint semantics, Event resume metadata
+and observation semantics. SQL adapters with a checked-out connection can execute its guarded
+reads and writes inside a shared transaction callback. PostgREST needs a bounded command per
+atomic state change. Preserve the same observable semantics and conformance cases. Keep the
+SQL conditions, row locks, server time and invoker policies at the database boundary. Once
+publication and observation complete the proof, compare the resulting commands against the
+direct SQL binding before promoting a shared persistence interface.
+
+#### 177b.1 Publication and observation over PostgREST
+
+The same proof starts with a waiting run and publishes a retained Event together with an
+application write in one invoker-rights RPC. It uses waiting runs as existing subscriptions.
+A trigger fails delivery insertion after the order and occurrence were inserted. Neither row
+survives. A successful retry creates one visible delivery and the hidden run receives none.
+The proof then consumes the Event and completes the execution through its current lease.
+
+The observer opens with a committed snapshot and its cursor, then reads pages in sequence
+order. A settlement that rolls back leaves no observation row. A reader can retry a page
+from the same cursor, catch up on two committed transitions, and detect a missing retained
+sequence. The fixture uses single-entry pages to exercise the cursor boundary. Direct SQL
+uses the same baseline, ordered pages, and gap rule behind its Effect stream.
+
+| Shared primitive                          | Direct SQL binding                                                                                                                | PostgREST boundary                                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Acquire or renew execution ownership      | Guarded Entity update using status, lease deadline, owner and epoch.                                                              | RPC evaluates the same predicates using database time. The host owns the worker's authorization.                                                                                                               |
+| Persist a checkpoint or settle a wait     | Apply the transition under the current lease. Changes to the delivery, checkpoint and observation use the checked-out connection. | One command per transition with explicit execution revision and fencing values. SQL owns the locks and atomic writes.                                                                                          |
+| Open observations and read after a cursor | Read the committed snapshot and sequence, then read ascending journal pages.                                                      | Same read shapes over HTTP. Core can share cursor progression, reconnect behavior and the gap failure independently of transport.                                                                              |
+| Accept an Event in a business transaction | The Operation runs its writes and Event acceptance inside a transaction supplied by the graph runtime.                            | A host-owned business RPC includes the Event write and fan-out in its database transaction. A portable helper can define Event acceptance semantics, while the RPC owns the business write and its privileges. |
+
+#### Shared checkpoint persistence contract
+
+The experimental `CheckpointPersistence` contract names three worker-scoped commands.
+`claim(ref)` obtains a fence and, for a matching retained Event, moves the checkpoint and
+acknowledges the delivery in the same transaction. `renew(ref, lease)` extends only a live,
+matching fence. `write(ref, lease, changes)` updates the checkpoint or outcome under that
+fence. The acquired lease belongs to the adapter instance. A worker cannot use a previous
+epoch to write after another worker recovers the run. A write omits `checkpoint` to preserve
+it and sends `checkpoint: null` to clear it, including across JSON.
+
+The direct worker uses these methods on `createEntityTasks`, so the PostgreSQL integration
+runs the production transaction and mutation path. The PostgREST fixture implements the
+same type with HTTP calls. Its claim RPC wraps acquisition, delivery claim and settlement
+in a single database transaction. If settlement fails, it rolls back both claims as well as
+the checkpoint. The [shared scenario](../../packages/sql/src/tasks/checkpoint-persistence.test-support.ts)
+drives both implementations through renewal, takeover, stale writes, and Event settlement
+with fault injection. The HTTP fixture implements the checkpoint and completion writes
+exercised by the shared case.
+
+Keep observer cursor reads and application-owned atomic Event publication as separate
+capabilities. General interactive Graph transactions remain available to adapters that
+can provide a pinned connection or equivalent execution boundary.
+
+The Supabase worker now uses `CheckpointPersistence` over PostgREST and shares the fenced
+execution and heartbeat driver with direct SQL. The conformance scenario calls the same
+persistence instance used by that worker. A separate end-to-end case uses two worker
+instances to discover and finish a queued run and resume a retained Event once, without a
+PostgreSQL client in either worker. Fenced reads before each step prevent an old worker
+from dispatching another step after takeover.
+
+The [installable migration](../../packages/supabase/migrations/001-checkpoint-worker.sql)
+provides default RPCs and separates producer and worker privileges. The host binds trusted
+identities to those roles and keeps the checkpoint schema private. The
+[clean database proof](../../packages/supabase/src/tasks/checkpoint-worker.migration.integration.test.ts)
+uses only PostgREST for admission, execution, retained Event recovery, and outcome inspection.
+The worker migration also installs database-clock Timer claims and atomic Interaction responses. The same clean
+database proof parks both waits from real checkpoints, then competes for their
+continuations through PostgREST. The host authorizes each Interaction response
+before submitting it with producer credentials.
+Subscription registration and backfill, Event timeouts, retention, complete
+discovery pagination, and a supported rollout remain follow-ups.
+
+#### 177b.2 Supabase legacy wait migration pilot
+
+The [pilot migration](../../packages/supabase/migrations/003-legacy-checkpoint-pilot.sql)
+moves a Task run waiting on an Interaction through one operator-only PostgREST RPC.
+It preserves the ref and checkpoint, retires the locked legacy row atomically, and
+rejects late legacy writes. The clean database proof creates the wait with the previous
+TaskStorage and resumes it through the new worker. The
+[Event extension](../../packages/supabase/migrations/004-legacy-event-checkpoint-pilot.sql)
+also transfers one never-claimed retained delivery from the default PostgreSQL Event
+tables. The test preserves the run ref, rejects an in-flight delivery without
+retiring the old run, and verifies exclusive consumption of the original occurrence
+through PostgREST. The same pilot migrates Timers and preserves the original deadline and ref, retires the legacy run, and uses the same
+database-clock claim as newly parked Timers. The PostgREST proof checks discovery
+and claims before and after the deadline. Migrating active runs and admission keys
+remains open.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

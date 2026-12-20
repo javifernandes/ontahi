@@ -38,6 +38,9 @@ import {
 } from '@ontahi/core/runtime/server/tasks';
 import { Effect, Schedule, Stream } from 'effect';
 
+import { runFencedCheckpoint, type CheckpointAttempt } from './checkpoint-driver.js';
+import type { CheckpointLease, CheckpointPersistence } from './checkpoint-persistence.js';
+
 const Execution = entity({
   name: 'OntahiTaskExecution',
   exposure: 'server-only',
@@ -117,8 +120,6 @@ const canReuseAdmission = (source: TaskRunSource, policy: TaskStartAdmission['po
   (policy === 'skip-if-completed' && source.status === 'completed');
 
 type ExecutionRecord = InferEntityRecord<typeof Execution.fields>;
-type LeaseIdentity = { id: string; epoch: number };
-type WorkerLease = LeaseIdentity & { settled: boolean; lock: Effect.Semaphore };
 const mutations = mutateEntity(Execution);
 const leaseLost: TaskFailure = {
   reason: 'task_worker_lease_lost',
@@ -196,6 +197,8 @@ export type EntityTaskBinding<TStorage extends GraphStorage> = {
   entity: AnyOntahiEntityDeclaration & { name: 'OntahiTaskExecution' };
   tasks: TaskConfig & { storage: TaskStorage };
   eventRuntime?: EventRuntime;
+  /** Experimental persistence boundary used by the checkpoint worker. */
+  checkpointPersistence: CheckpointPersistence;
   runCheckpoint: (ref: TaskRunIdentity) => Effect.Effect<boolean, TaskFailure>;
   runNextCheckpoint: () => Effect.Effect<TaskRunIdentity | undefined, TaskFailure>;
   runWorker: (options?: { pollIntervalMs?: number }) => Effect.Effect<never, TaskFailure>;
@@ -229,10 +232,10 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
   let createExecutionContext: TaskRuntimeHostOptions['createExecutionContext'];
   let eventHost: TaskRuntimeHostOptions['events'];
 
-  const matchesLease = (record: ExecutionRecord, lease: LeaseIdentity) =>
+  const matchesLease = (record: ExecutionRecord, lease: CheckpointLease) =>
     record.id === lease.id && record.owner === owner && record.epoch === lease.epoch;
 
-  const ownsLease = (record: ExecutionRecord, lease: LeaseIdentity, currentTime: number) =>
+  const ownsLease = (record: ExecutionRecord, lease: CheckpointLease, currentTime: number) =>
     matchesLease(record, lease) && record.leaseUntil > currentTime;
 
   const retryStorageConflict = <A>(work: Effect.Effect<A, Error | TaskFailure>) =>
@@ -288,7 +291,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     graph: GraphRuntime,
     ref: TaskRunIdentity,
     changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined,
-    lease?: LeaseIdentity,
+    lease?: CheckpointLease,
     heldByTransaction = false,
   ) =>
     Effect.gen(function* () {
@@ -390,7 +393,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       return { source, created: true };
     });
 
-  const makeTaskStorage = (lease?: WorkerLease) => {
+  const makeTaskStorage = (lease?: CheckpointAttempt) => {
     const list = (target: ReturnType<typeof byIdentity> | undefined, limit: number) =>
       runPersistence(
         storage.createRuntime().run(
@@ -410,18 +413,18 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
         .createRuntime()
         .transaction(graph => patchOn(graph, ref, changes, lease))
         .pipe(retryStorageConflict);
-
-      if (!lease) return runPersistence(write);
       return runPersistence(
-        lease.lock.withPermits(1)(
-          write.pipe(
-            Effect.tap(source =>
-              Effect.sync(() => {
-                if (source && source.status !== 'running') lease.settled = true;
-              }),
-            ),
-          ),
-        ),
+        lease
+          ? lease.lock.withPermits(1)(
+              write.pipe(
+                Effect.tap(source =>
+                  Effect.sync(() => {
+                    if (source && source.status !== 'running') lease.settled = true;
+                  }),
+                ),
+              ),
+            )
+          : write,
       );
     };
 
@@ -441,14 +444,32 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
             .pipe(retryStorageConflict),
         ),
       load: async ref => {
+        if (lease) return runPersistence(checkpointPersistence.load(ref, lease));
         const record = await runPersistence(
           read(storage.createRuntime(), ref).pipe(retryStorageConflict),
         );
         if (!record) throw missingTaskRunFailure(ref);
-        if (lease && !ownsLease(record, lease, now())) throw leaseLost;
         return record.source;
       },
       update: async (ref, changes) => {
+        if (lease) {
+          return runPersistence(
+            lease.lock.withPermits(1)(
+              checkpointPersistence
+                .write(ref, lease, {
+                  ...changes,
+                  ...('checkpoint' in changes ? { checkpoint: changes.checkpoint ?? null } : {}),
+                })
+                .pipe(
+                  Effect.tap(source =>
+                    Effect.sync(() => {
+                      if (source.status !== 'running') lease.settled = true;
+                    }),
+                  ),
+                ),
+            ),
+          );
+        }
         const source = await patch(ref, () => changes);
         if (!source) throw leaseLost;
         return source;
@@ -506,48 +527,6 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       },
     },
   } satisfies TaskConfig;
-
-  const keepLease = (ref: TaskRunIdentity, lease: WorkerLease) =>
-    Effect.gen(function* () {
-      const interval = Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)));
-      while (true) {
-        yield* Effect.sleep(interval);
-        const active = yield* lease.lock.withPermits(1)(
-          Effect.suspend(() => {
-            if (lease.settled) return Effect.succeed(false);
-            return storage
-              .createRuntime()
-              .transaction(graph =>
-                Effect.gen(function* () {
-                  const record = yield* read(graph, ref);
-                  const currentTime = now();
-                  if (!record || !ownsLease(record, lease, currentTime))
-                    return yield* Effect.fail(leaseLost);
-                  const delta = yield* graph.runEntityMutationCommand(
-                    mutations.updateSelection(
-                      byIdentity(ref)
-                        .and(row => row.revision.eq(record.revision))
-                        .and(row => row.owner.eq(owner))
-                        .and(row => row.epoch.eq(lease.epoch))
-                        .and(row => row.leaseUntil.gt(currentTime))
-                        .toAst(),
-                      {
-                        leaseUntil: Math.max(record.leaseUntil, currentTime + leaseMs),
-                        revision: record.revision + 1,
-                      },
-                    ),
-                  );
-                  if (!delta.updated.length) return yield* Effect.fail(writeConflict);
-                  return true;
-                }),
-              )
-              .pipe(retryStorageConflict, Effect.mapError(asTaskFailure), Effect.uninterruptible);
-          }),
-        );
-        // A parked or completed checkpoint has already released the lease.
-        if (!active) return yield* Effect.never;
-      }
-    });
 
   const acquire = (graph: GraphRuntime, ref: TaskRunIdentity, events?: EventRuntime) =>
     Effect.gen(function* () {
@@ -669,34 +648,99 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
       return undefined;
     });
 
+  const checkpointPersistence: CheckpointPersistence = {
+    claim: ref =>
+      (retainedEvents && eventHost
+        ? retainedEvents
+            .transaction((graph, events) => acquire(graph, ref, events))
+            .pipe(Effect.uninterruptible)
+        : storage.createRuntime().transaction(graph => acquire(graph, ref))
+      ).pipe(retryStorageConflict, Effect.mapError(asTaskFailure)),
+    load: (ref, lease) =>
+      read(storage.createRuntime(), ref).pipe(
+        retryStorageConflict,
+        Effect.flatMap(record =>
+          record && ownsLease(record, lease, now())
+            ? Effect.succeed(record.source)
+            : Effect.fail(leaseLost),
+        ),
+        Effect.mapError(asTaskFailure),
+      ),
+    renew: (ref, lease) =>
+      storage
+        .createRuntime()
+        .transaction(graph =>
+          Effect.gen(function* () {
+            const record = yield* read(graph, ref);
+            const currentTime = now();
+            if (!record || !ownsLease(record, lease, currentTime))
+              return yield* Effect.fail(leaseLost);
+            const delta = yield* graph.runEntityMutationCommand(
+              mutations.updateSelection(
+                byIdentity(ref)
+                  .and(row => row.revision.eq(record.revision))
+                  .and(row => row.owner.eq(owner))
+                  .and(row => row.epoch.eq(lease.epoch))
+                  .and(row => row.leaseUntil.gt(currentTime))
+                  .toAst(),
+                {
+                  leaseUntil: Math.max(record.leaseUntil, currentTime + leaseMs),
+                  revision: record.revision + 1,
+                },
+              ),
+            );
+            if (!delta.updated.length) return yield* Effect.fail(writeConflict);
+            return true;
+          }),
+        )
+        .pipe(retryStorageConflict, Effect.mapError(asTaskFailure), Effect.uninterruptible)
+        .pipe(Effect.asVoid),
+    write: (ref, lease, command) => {
+      const { checkpoint, ...changes } = command;
+      return storage
+        .createRuntime()
+        .transaction(graph =>
+          patchOn(
+            graph,
+            ref,
+            () => ({
+              ...changes,
+              ...('checkpoint' in command ? { checkpoint: checkpoint ?? undefined } : {}),
+            }),
+            lease,
+          ),
+        )
+        .pipe(
+          retryStorageConflict,
+          Effect.flatMap(source => (source ? Effect.succeed(source) : Effect.fail(leaseLost))),
+          Effect.mapError(asTaskFailure),
+        );
+    },
+  };
+
   const driveCheckpoint = (ref: TaskRunIdentity, renew: boolean) =>
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       const task = definitions.get(ref.taskId);
-      if (!task?.execution) return false;
-      const claim = yield* (
-        retainedEvents && eventHost
-          ? retainedEvents
-              .transaction((graph, events) => acquire(graph, ref, events))
-              .pipe(Effect.uninterruptible)
-          : storage.createRuntime().transaction(graph => acquire(graph, ref))
-      ).pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
-      if (!claim) return false;
-      const { lease } = claim;
-      if (!lease) return true;
-      const attempt = { ...lease, settled: false, lock: yield* Effect.makeSemaphore(1) };
-      const worker = createInProcessTaskRuntime({
-        storage: makeTaskStorage(attempt),
-        deferExplicitExecution: true,
-        supportsDurableTimers: true,
-        readTimerClock: async () => now(),
-        events: eventHost,
-        createExecutionContext,
+      if (!task?.execution) return Effect.succeed(false);
+      return runFencedCheckpoint({
+        persistence: checkpointPersistence,
+        ref,
+        renewalIntervalMs: renew
+          ? Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)))
+          : undefined,
+        execute: attempt => {
+          const worker = createInProcessTaskRuntime({
+            storage: makeTaskStorage(attempt),
+            deferExplicitExecution: true,
+            supportsDurableTimers: true,
+            readTimerClock: async () => now(),
+            events: eventHost,
+            createExecutionContext,
+          });
+          worker.register?.(task);
+          return worker.runCheckpoint(ref);
+        },
       });
-      worker.register?.(task);
-      const execution = worker.runCheckpoint(ref);
-      return yield* (renew ? Effect.raceFirst(execution, keepLease(ref, attempt)) : execution).pipe(
-        Effect.ensuring(attempt.lock.withPermits(1)(Effect.void)),
-      );
     });
 
   const driveNextCheckpoint = (renew: boolean) =>
@@ -774,6 +818,7 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     entity: Execution,
     tasks,
     eventRuntime: retainedEvents?.runtime,
+    checkpointPersistence,
     runCheckpoint: ref => driveCheckpoint(ref, false),
     runNextCheckpoint: () => driveNextCheckpoint(false),
     runWorker,

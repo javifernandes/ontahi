@@ -12,6 +12,7 @@
   },
   "files": [
     "dist",
+    "migrations",
     "LICENSE",
     "NOTICE"
   ],
@@ -33,7 +34,10 @@
       "types": "./dist/tasks/index.d.ts",
       "import": "./dist/tasks/index.js",
       "require": "./dist/tasks/index.js"
-    }
+    },
+    "./migrations/001-checkpoint-worker.sql": "./migrations/001-checkpoint-worker.sql",
+    "./migrations/003-legacy-checkpoint-pilot.sql": "./migrations/003-legacy-checkpoint-pilot.sql",
+    "./migrations/004-legacy-event-checkpoint-pilot.sql": "./migrations/004-legacy-event-checkpoint-pilot.sql"
   },
   "publishConfig": {
     "access": "public",
@@ -51,6 +55,7 @@
   },
   "dependencies": {
     "@ontahi/core": "workspace:*",
+    "@ontahi/sql": "workspace:*",
     "effect": "^3.21.0"
   },
   "devDependencies": {

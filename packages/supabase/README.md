@@ -47,6 +47,171 @@ separately configured durable Event Runtime. A future `@ontahi/supabase/events` 
 define its own PostgREST/RPC, grant, RLS, lease, and stale-claim contract; direct PostgreSQL session
 assumptions are not inherited through the Supabase client.
 
+## Entity-backed Durable Operations with a server connection
+
+A Supabase application can use `createPostgresEntityTasks` from `@ontahi/postgres/tasks`
+in its server runtime. Use a PostgreSQL connection pool to the same database and give the
+server role a private runtime schema. The pool must open every connection with that schema
+first in its search path. This binding initializes its execution and Event tables in that schema,
+so the role needs the privileges to create and maintain those tables.
+
+```ts
+import { createPostgresEntityTasks } from '@ontahi/postgres/tasks';
+import { ontahi } from '@ontahi/core/runtime/server';
+
+const binding = await createPostgresEntityTasks({ pool, retainedEvents: true });
+const app = ontahi({
+  storage: binding.storage,
+  entities: [binding.entity, ...workerEntities],
+  tasks: binding.tasks,
+  events: eventDeclarations,
+  eventRuntime: binding.eventRuntime,
+});
+```
+
+Keep the pool in the server host. Client-facing PostgREST requests use their existing
+roles and RLS policies. Keep the runtime schema outside PostgREST's exposed schemas.
+When publishing an Event atomically with a business write, that write also needs to
+run through the transaction-capable server binding. The server role needs the corresponding
+privileges and the business tables must resolve on that connection.
+
+The [integration proof](../postgres/src/tasks/entity-storage.postgrest.integration.test.ts)
+runs real PostgreSQL and PostgREST side by side using separate roles. It forces an error
+after acknowledging the retained delivery and verifies that the acknowledgement and
+checkpoint roll back together. A retry resumes the same execution and acknowledges the
+original delivery once. Public PostgREST reads still honor RLS and the API role cannot
+access the runtime schema. This is a fresh-store composition. The rollout from the
+existing PostgREST Task Storage remains work for the adapter adoption plan.
+
+The [PostgREST-only settlement proof](src/tasks/task-run-store.postgrest.integration.test.ts)
+tests a separate route for hosts without a PostgreSQL connection. The worker acquires
+and renews an execution lease, then claims a retained delivery through PostgREST. A
+settlement RPC advances the checkpoint and acknowledges the delivery in one request.
+The test verifies fencing after lease expiry, rollback after a forced acknowledgement
+failure, a single winner under concurrent retries, and RLS. It checks the stored resume
+payload against Core's existing Event resume contract. It also verifies rollback of an
+application write, occurrence and delivery in a single publication RPC. An independent
+observer reads committed transitions in cursor order and detects a gap in retained history.
+The RPC fixture also exercises the experimental `CheckpointPersistence` contract exported by
+`@ontahi/sql/tasks`. The PostgreSQL binding exposes it as `binding.checkpointPersistence`;
+the PostgREST fixture implements the same methods over HTTP. Both run the shared conformance
+scenario for lease renewal, fenced takeover, checkpoint recovery, and atomic Event settlement.
+
+### Install the PostgREST checkpoint worker
+
+Resolve the [packaged SQL migration](migrations/001-checkpoint-worker.sql) from your application:
+
+```sh
+node -p 'require.resolve("@ontahi/supabase/migrations/001-checkpoint-worker.sql")'
+```
+
+Copy the file into your project's SQL migrations. The migration role needs permission to
+create roles, schemas, and functions in `public`. The migration creates the private
+`ontahi_checkpoint` schema and two NOLOGIN roles. Keep the private schema out of the
+PostgREST exposed schemas. With the migration administrator, grant both roles to your
+PostgREST authenticator (substitute its actual database role name if it differs):
+
+```sql
+grant ontahi_checkpoint_worker, ontahi_checkpoint_producer to authenticator;
+```
+
+Give each server-side client a JWT accepted by your PostgREST deployment with the matching
+`role` claim. Keep these credentials on the server. The worker role can list, claim, load,
+renew, and write runs. The producer role can enqueue, publish Events, inspect outcomes,
+and submit Interaction responses.
+Both roles have application-wide scope. Grant neither role to browser-facing identities.
+Applications that share a database across tenants need their own authorization boundary.
+
+Run the worker with the worker-role client and a distinct ID for each live instance:
+
+```ts
+import { createSupabaseCheckpointWorker } from '@ontahi/supabase/tasks';
+import { Effect } from 'effect';
+
+const worker = createSupabaseCheckpointWorker({
+  client: workerClient,
+  workerId,
+  tasks: [PrepareReport],
+  renewalIntervalMs: 1_000,
+});
+
+await Effect.runPromise(worker.runWorker({ pollIntervalMs: 1_000 }), { signal });
+```
+
+Renew more frequently than the migration's 30-second lease. With the producer-role client,
+call `ontahi_enqueue_checkpoint` with `task_id`, `run_id`, `checkpoint`, and optional
+`input`. Use the registered Task ID and the Task's valid initial checkpoint. Publish
+retained Events through `ontahi_publish_checkpoint_event({ event })`. Use
+`ontahi_inspect_checkpoint({ task_id, run_id })` to read the outcome and settled Event IDs.
+
+A Task can park on a Timer or Interaction. Workers pick up due Timers using the database
+clock. The claim saves the continuation and acquires its lease in the same transaction.
+Use the inspect RPC to read `dueAtMs` or the pending `interaction`. After the host has
+authorized the caller, submit `ontahi_respond_checkpoint_interaction({ task_id, run_id, response })`
+with the Interaction's ID and a choice, typed value, or approval decision. The first valid
+response returns the execution ref and makes its saved continuation runnable. A stale or
+already answered ID returns `null`.
+
+New Event wait registration requires the host's Event declarations and durable Event runtime.
+Event timeouts, retention, and atomic publication alongside business writes remain follow-ups.
+
+The default RPC names and response contract are:
+
+| RPC                           | Accepted input and response                                                                                                                                                                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ontahi_list_checkpoint_runs` | `task_ids` and `page_size`. Return eligible Task refs as `{ taskId, runId }[]`.                                                                                                                                                                   |
+| `ontahi_claim_checkpoint`     | `execution_id` and `worker_id`. Return `null` for no work, `{ lease: null }` for a settled wait with no continuation, or `{ lease: { id, epoch } }`. Settle a matching retained Event in the same transaction as acquiring and advancing its run. |
+| `ontahi_load_checkpoint`      | The execution and worker identity, plus `expected_epoch`. Return the current `TaskRunSource` under that fence or `null` if ownership was lost.                                                                                                    |
+| `ontahi_renew_checkpoint`     | The same fence. Return `{ epoch }` for successful renewal, or `null` if ownership was lost.                                                                                                                                                       |
+| `ontahi_write_checkpoint`     | The same fence and `changes`. Return the committed `TaskRunSource` or `null` if ownership was lost. Omit `checkpoint` to preserve it, and use `null` to clear it.                                                                                 |
+
+`execution_id` is the JSON encoding of `[taskId, runId]`. Hosts can override the names
+with `rpcNames`. The [clean database integration test](src/tasks/checkpoint-worker.migration.integration.test.ts)
+exercises admission, competing workers, Timers, Interactions, Event recovery, and explicit
+legacy migration through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
+continues to use its own Task Storage RPC.
+
+### Pilot migration from legacy TaskStorage
+
+On a host with the legacy `public.task_runs` schema below, apply
+[003-legacy-checkpoint-pilot.sql](migrations/003-legacy-checkpoint-pilot.sql) after installing the checkpoint worker.
+Use the same migration owner, with permission to alter the legacy table
+and read and update its rows under the host's RLS configuration. Grant
+`ontahi_checkpoint_migrator` to the PostgREST authenticator and issue that role's JWT
+only to the operator running the pilot.
+
+Call `ontahi_migrate_legacy_checkpoint({ task_id, run_id })` over PostgREST. The RPC
+locks the legacy row, copies the suspended checkpoint with the same ref, and retires
+the legacy row in one transaction. Retired rows reserve the ID and appear as cancelled
+to the legacy adapter. Their checkpoint is cleared and late updates are rejected. Route
+observation and responses for the migrated ref to the checkpoint RPCs. Retrying the
+migration returns the same ref. A conflicting target row leaves the legacy run in place.
+
+Migration 003 accepts explicit checkpoints parked on an Interaction or Timer. To also transfer a
+retained Event, apply [004-legacy-event-checkpoint-pilot.sql](migrations/004-legacy-event-checkpoint-pilot.sql)
+with the same owner on a host that uses the default PostgreSQL Event tables in `public`
+(`ontahi_event_occurrences`, `ontahi_event_subscriptions`, and `ontahi_event_deliveries`).
+The owner needs access to lock the legacy subscription and read and retire its delivery.
+Supabase TaskStorage stores the checkpoint. The legacy host supplies the Event store.
+
+Call the same migration RPC with the run's ref. The Event pilot requires one ready,
+never-claimed delivery and an active matching subscription. It carries the original
+occurrence and delivery IDs into a record scoped to this run and wait, then permanently deactivates
+the subscription and retires the old delivery as failed with reason
+`ontahi-checkpoint-transfer`. The new worker records consumption when it acquires the
+execution lease. A matching wait on another run does not receive the transferred delivery.
+The migration shares the default PostgreSQL Event runtime's writer lock. Legacy publishers
+and subscription writers that bypass that lock must be paused for the cutover.
+
+To transfer a Timer, call the same migration RPC after applying migration 003. It preserves the ref, checkpoint state, and original `dueAtMs`. The old worker loses
+access to the continuation as soon as the transfer commits. The new worker can discover
+or claim it only once the database clock reaches that instant. Runs that already
+consumed their Timer are outside the pilot.
+
+Legacy execution leases, acknowledged or in-flight Event deliveries, Event timeouts,
+active executions, custom legacy tables, and application-specific admission keys are
+outside this pilot.
+
 ## Task run storage
 
 `createSupabaseTaskStorage` persists explicit execution state in nullable `checkpoint jsonb` and
