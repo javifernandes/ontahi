@@ -103,10 +103,12 @@ Resolve the [packaged SQL migration](migrations/001-checkpoint-worker.sql) from 
 
 ```sh
 node -p 'require.resolve("@ontahi/supabase/migrations/001-checkpoint-worker.sql")'
+node -p 'require.resolve("@ontahi/supabase/migrations/002-checkpoint-waits.sql")'
 ```
 
-Copy it into your project's SQL migrations and apply it as a PostgreSQL migration role
-that can create roles, schemas, and functions in `public`. It creates the private
+Copy both files into your project's SQL migrations and apply them in order with the same
+PostgreSQL migration role. The first migration needs permission to create roles, schemas,
+and functions in `public`. It creates the private
 `ontahi_checkpoint` schema and two NOLOGIN roles. Keep the private schema out of the
 PostgREST exposed schemas. With the migration administrator, grant both roles to your
 PostgREST authenticator (substitute its actual database role name if it differs):
@@ -117,7 +119,8 @@ grant ontahi_checkpoint_worker, ontahi_checkpoint_producer to authenticator;
 
 Give each server-side client a JWT accepted by your PostgREST deployment with the matching
 `role` claim. Keep these credentials on the server. The worker role can list, claim, load,
-renew, and write runs. The producer role can enqueue, publish Events, and inspect outcomes.
+renew, and write runs. The producer role can enqueue, publish Events, inspect outcomes,
+and submit Interaction responses.
 Both roles have application-wide scope. Grant neither role to browser-facing identities.
 Applications that share a database across tenants need their own authorization boundary.
 
@@ -143,10 +146,17 @@ call `ontahi_enqueue_checkpoint` with `task_id`, `run_id`, `checkpoint`, and opt
 retained Events through `ontahi_publish_checkpoint_event({ event })`. Use
 `ontahi_inspect_checkpoint({ task_id, run_id })` to read the outcome and settled Event IDs.
 
-This migration covers explicit checkpoints and already-parked waits for retained Events.
+A Task can park on a Timer or Interaction. Workers pick up due Timers using the database
+clock. The claim saves the continuation and acquires its lease in the same transaction.
+Use the inspect RPC to read `dueAtMs` or the pending `interaction`. After the host has
+authorized the caller, submit `ontahi_respond_checkpoint_interaction({ task_id, run_id, response })`
+with the Interaction's ID and a choice, typed value, or approval decision. The first valid
+response returns the execution ref and makes its saved continuation runnable. A stale or
+already answered ID returns `null`.
+
 New Event wait registration requires the host's Event declarations and durable Event runtime.
-Timers, Interaction responses, Event retention, atomic publication alongside business writes,
-and migration of existing TaskStorage runs remain follow-ups.
+Event timeouts, retention, atomic publication alongside business writes, and migration
+of existing TaskStorage runs remain follow-ups.
 
 The default RPC names and response contract are:
 
@@ -160,7 +170,8 @@ The default RPC names and response contract are:
 
 `execution_id` is the JSON encoding of `[taskId, runId]`. Hosts can override the names
 with `rpcNames`. The [clean database integration test](src/tasks/checkpoint-worker.migration.integration.test.ts)
-installs the migration and exercises admission, competing workers, and Event recovery
+installs both migrations and exercises admission, competing workers, Timers, Interactions,
+and Event recovery
 through PostgREST with separate credentials. The legacy `createSupabaseTaskStorage`
 continues to use its own Task Storage RPC.
 

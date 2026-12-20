@@ -46,12 +46,11 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
             grant execute on functions to anon, authenticated, service_role;
           create role checkpoint_authenticator login noinherit password '${restPassword}';
         `);
-        await administrator.query(
-          await readFile(
-            new URL('../../migrations/001-checkpoint-worker.sql', import.meta.url),
-            'utf8',
-          ),
-        );
+        for (const migration of ['001-checkpoint-worker.sql', '002-checkpoint-waits.sql']) {
+          await administrator.query(
+            await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'),
+          );
+        }
         await administrator.query(`
           grant anon, authenticated, service_role, ontahi_checkpoint_worker, ontahi_checkpoint_producer
             to checkpoint_authenticator;
@@ -81,11 +80,12 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         const producer = connect('ontahi_checkpoint_producer');
         const workerClient = connect('ontahi_checkpoint_worker');
         const publicClient = new PostgrestClient(baseUrl);
-        const task = defineTask<{ title: string }, string>({
+        type ReportInput = { title: string; review?: boolean; dueAt?: string };
+        const task = defineTask<ReportInput, string>({
           id: 'Reports.prepare',
           run: () => Effect.dieMessage('Expected explicit checkpoint execution.'),
           execution: defineTaskExecution<
-            { title: string },
+            ReportInput,
             { step: 'prepare' } | { step: 'finish'; title: string },
             string
           >({
@@ -93,17 +93,37 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
             steps: {
               prepare: defineTaskExecutionStep({
                 run: ({ input }) =>
-                  Effect.succeed({
-                    kind: 'continue',
-                    state: { step: 'finish', title: input.title },
+                  Effect.sync(() => {
+                    const state = { step: 'finish', title: input.title } as const;
+                    if (input.dueAt) return { kind: 'timer', dueAt: input.dueAt, state };
+                    if (input.review)
+                      return {
+                        kind: 'interaction',
+                        state,
+                        interaction: {
+                          id: 'review-report',
+                          prompt: 'Approve report?',
+                          proposal: {
+                            id: 'report-review',
+                            summary: 'Review report',
+                            requests: [{}],
+                          },
+                        },
+                      };
+                    return { kind: 'continue', state };
                   }),
               }),
               finish: defineTaskExecutionStep({
-                run: ({ state, event }) =>
+                run: ({ state, event, response }) =>
                   state.step === 'finish'
-                    ? Effect.succeed(event?.occurrenceId ?? state.title).pipe(
-                        Effect.map(result => ({ kind: 'complete', result }) as const),
-                      )
+                    ? Effect.succeed({
+                        kind: 'complete',
+                        result:
+                          event?.occurrenceId ??
+                          (response && 'decision' in response
+                            ? `${response.decision}: ${state.title}`
+                            : state.title),
+                      } as const)
                     : Effect.dieMessage('Expected saved report title.'),
               }),
             },
@@ -213,6 +233,102 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           },
         });
         await expect(run(second.runOnce())).resolves.toBeUndefined();
+
+        const enqueue = (runId: string, input: ReportInput) =>
+          producer.rpc('ontahi_enqueue_checkpoint', { ...queued, run_id: runId, input });
+        const runRace = async (runId: string) => {
+          const candidates = await Promise.all([run(first.runOnce()), run(second.runOnce())]);
+          expect(candidates.filter(Boolean)).toEqual([{ taskId: task.id, runId }]);
+        };
+
+        const dueAt = new Date(Date.now() + 5_000).toISOString();
+        await expect(enqueue('timer', { title: 'Scheduled report', dueAt })).resolves.toMatchObject(
+          {
+            error: null,
+          },
+        );
+        await expect(run(first.runOnce())).resolves.toEqual({ taskId: task.id, runId: 'timer' });
+        await expect(inspect('timer')).resolves.toMatchObject({
+          error: null,
+          data: { status: 'waiting', dueAtMs: Date.parse(dueAt) },
+        });
+        await expect(run(second.runOnce())).resolves.toBeUndefined();
+        await expect(run(second.runCheckpoint({ taskId: task.id, runId: 'timer' }))).resolves.toBe(
+          false,
+        );
+        await new Promise(resolve =>
+          setTimeout(resolve, Math.max(0, Date.parse(dueAt) - Date.now()) + 100),
+        );
+        // Reopen with independent workers after the timer has been persisted.
+        const reopened = createSupabaseCheckpointWorker({
+          client: connect('ontahi_checkpoint_worker'),
+          workerId: 'reopened',
+          tasks: [task],
+        });
+        const timerClaims = await Promise.all([run(reopened.runOnce()), run(second.runOnce())]);
+        expect(timerClaims.filter(Boolean)).toEqual([{ taskId: task.id, runId: 'timer' }]);
+        await expect(inspect('timer')).resolves.toMatchObject({
+          error: null,
+          data: { status: 'completed', dueAtMs: null, result: 'Scheduled report' },
+        });
+
+        await expect(
+          enqueue('review', { title: 'Draft report', review: true }),
+        ).resolves.toMatchObject({
+          error: null,
+        });
+        await expect(run(first.runOnce())).resolves.toEqual({ taskId: task.id, runId: 'review' });
+        await expect(inspect('review')).resolves.toMatchObject({
+          error: null,
+          data: { status: 'waiting', interaction: { id: 'review-report', kind: 'approval' } },
+        });
+        await expect(run(reopened.runOnce())).resolves.toBeUndefined();
+
+        const respond = (
+          client: PostgrestClient,
+          decision: string,
+          interactionId = 'review-report',
+        ) =>
+          client.rpc('ontahi_respond_checkpoint_interaction', {
+            task_id: task.id,
+            run_id: 'review',
+            response: { interactionId, decision },
+          });
+        for (const client of [
+          publicClient,
+          connect('authenticated'),
+          connect('service_role'),
+          workerClient,
+        ]) {
+          expect((await respond(client, 'approve')).error).not.toBeNull();
+        }
+        await expect(respond(producer, 'approve', 'old-review')).resolves.toMatchObject({
+          error: null,
+          data: null,
+        });
+        await expect(respond(producer, 'invalid')).resolves.toMatchObject({
+          error: { code: '22023' },
+        });
+        const decisions = ['approve', 'reject'];
+        const replies = await Promise.all(
+          decisions.map(decision => respond(connect('ontahi_checkpoint_producer'), decision)),
+        );
+        expect(replies.map(reply => reply.error)).toEqual([null, null]);
+        expect(replies.filter(reply => reply.data !== null)).toHaveLength(1);
+        const recordedDecision = decisions[replies.findIndex(reply => reply.data !== null)];
+        await runRace('review');
+        await expect(inspect('review')).resolves.toMatchObject({
+          error: null,
+          data: {
+            status: 'completed',
+            interaction: null,
+            result: `${recordedDecision}: Draft report`,
+          },
+        });
+        await expect(respond(producer, recordedDecision!)).resolves.toMatchObject({
+          error: null,
+          data: null,
+        });
       } finally {
         await gateway.stop();
       }

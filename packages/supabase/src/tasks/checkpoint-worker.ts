@@ -86,6 +86,7 @@ export const createSupabaseCheckpointWorker = ({
         const worker = createInProcessTaskRuntime({
           storage,
           deferExplicitExecution: true,
+          supportsDurableTimers: true,
           events,
           createExecutionContext,
         });

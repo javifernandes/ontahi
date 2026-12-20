@@ -516,8 +516,13 @@ provides default RPCs and separates producer and worker privileges. The host bin
 identities to those roles and keeps the checkpoint schema private. The
 [clean database proof](../../packages/supabase/src/tasks/checkpoint-worker.migration.integration.test.ts)
 uses only PostgREST for admission, execution, retained Event recovery, and outcome inspection.
-Subscription registration and backfill, retention, complete discovery pagination, timer
-and Interaction control, and a supported rollout remain follow-ups. Migrating existing
+The [waits migration](../../packages/supabase/migrations/002-checkpoint-waits.sql)
+adds database-clock Timer claims and atomic Interaction responses. The same clean
+database proof parks both waits from real checkpoints, then competes for their
+continuations through PostgREST. The host authorizes each Interaction response
+before submitting it with producer credentials.
+Subscription registration and backfill, Event timeouts, retention, complete
+discovery pagination, and a supported rollout remain follow-ups. Migrating existing
 PostgREST TaskStorage data remains in 177b.2.
 
 ### Naming at the boundary

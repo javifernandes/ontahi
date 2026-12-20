@@ -35,7 +35,8 @@
       "import": "./dist/tasks/index.js",
       "require": "./dist/tasks/index.js"
     },
-    "./migrations/001-checkpoint-worker.sql": "./migrations/001-checkpoint-worker.sql"
+    "./migrations/001-checkpoint-worker.sql": "./migrations/001-checkpoint-worker.sql",
+    "./migrations/002-checkpoint-waits.sql": "./migrations/002-checkpoint-waits.sql"
   },
   "publishConfig": {
     "access": "public",
