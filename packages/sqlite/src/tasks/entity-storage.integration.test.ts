@@ -22,6 +22,7 @@ import {
 import type { SqliteDataGraphDatabase } from '../data-graph/index.js';
 import type { SqliteEventDatabase } from '../events/index.js';
 
+import { createSqliteEntityTaskPersistence } from './entity-persistence.js';
 import { verifySqliteEntityTaskMigration } from './entity-storage-migration.test-support.js';
 
 import { createSqliteEntityTasks } from './index.js';
@@ -55,6 +56,27 @@ it.skipIf(!native)('preserves the existing TaskStorage persistence contract', ()
         return backend.tasks.storage;
       },
     });
+  }),
+);
+
+it.skipIf(!native)('provides the TaskStorage contract without a server executor', () =>
+  withDatabase(open =>
+    verifyTaskStorageConformance({
+      createStorage: () => createSqliteEntityTaskPersistence({ database: open() }).control,
+    }),
+  ),
+);
+
+it.skipIf(!native)('rolls back SQLite task schema changes on initialization failure', () =>
+  withDatabase(async open => {
+    const database = open();
+    database.exec('CREATE TABLE ontahi_task_executions (id TEXT PRIMARY KEY)');
+    expect(() => createSqliteEntityTaskPersistence({ database })).toThrow(/status/);
+    expect(
+      database.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'ontahi_task_%'").all(),
+    ).toEqual([{ name: 'ontahi_task_executions' }]);
+    database.exec('DROP TABLE ontahi_task_executions');
+    expect(() => createSqliteEntityTaskPersistence({ database })).not.toThrow();
   }),
 );
 
