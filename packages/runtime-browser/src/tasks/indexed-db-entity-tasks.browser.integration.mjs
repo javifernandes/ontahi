@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
-test('two browser hosts recover the same IndexedDB Entity checkpoint and fence the former owner', async () => {
+const waitFor = async (read, matches) => {
+  const deadline = Date.now() + 10_000;
+  let value = await read();
+  while (!matches(value) && Date.now() < deadline) {
+    await setTimeout(25);
+    value = await read();
+  }
+  return value;
+};
+
+test('IndexedDB Entity checkpoint ownership across browser tabs', async t => {
   const server = await createServer({
     configFile: false,
     root: fileURLToPath(new URL('../..', import.meta.url)),
@@ -31,67 +42,115 @@ test('two browser hosts recover the same IndexedDB Entity checkpoint and fence t
     try {
       const context = await browser.newContext();
       const namespace = `ontahi-entity-tasks-${randomUUID()}`;
-      const open = async host => {
+      const open = async (host, fixtureNamespace = namespace, leaseMs = 10) => {
         const page = await context.newPage();
         await page.goto(`http://127.0.0.1:${address.port}/`);
         await page.evaluate(
-          async ({ namespace, host }) => {
+          async ({ namespace, host, leaseMs }) => {
             const { mount } =
               await import('/src/tasks/indexed-db-entity-tasks.browser.test-support.ts');
-            globalThis.host = await mount(namespace, host);
+            globalThis.host = await mount(namespace, host, leaseMs);
           },
-          { namespace, host },
+          { namespace: fixtureNamespace, host, leaseMs },
         );
         return page;
       };
 
-      const first = await open('first');
-      const ref = await first.evaluate(() => globalThis.host.start());
-      await first.evaluate(ref => globalThis.host.begin(ref), ref);
-      const second = await open('second');
-      const parked = await second.evaluate(ref => globalThis.host.source(ref), ref);
-      assert.equal(parked.status, 'running');
-      assert.deepEqual(parked.checkpoint.state, { step: 'finish', draft: 'REPORT' });
+      await t.test('recovers a checkpoint and fences the former owner', async () => {
+        const first = await open('first');
+        const ref = await first.evaluate(() => globalThis.host.start());
+        await first.evaluate(ref => globalThis.host.begin(ref), ref);
+        const second = await open('second');
+        const parked = await second.evaluate(ref => globalThis.host.source(ref), ref);
+        assert.equal(parked.status, 'running');
+        assert.deepEqual(parked.checkpoint.state, { step: 'finish', draft: 'REPORT' });
 
-      await second.evaluate(() => globalThis.host.setClock(109));
-      assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
+        await second.evaluate(() => globalThis.host.setClock(109));
+        assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
 
-      await second.evaluate(() => globalThis.host.setClock(110));
-      await second.evaluate(ref => globalThis.host.begin(ref), ref);
-      // The old host still believes its deadline has not elapsed. The persisted epoch fences it.
-      const late = await first.evaluate(() => globalThis.host.finish());
-      assert.deepEqual(late, { ok: false, reason: 'task_worker_lease_lost' });
+        await second.evaluate(() => globalThis.host.setClock(110));
+        await second.evaluate(ref => globalThis.host.begin(ref), ref);
+        // The old host still believes its deadline has not elapsed. The persisted epoch fences it.
+        const late = await first.evaluate(() => globalThis.host.finish());
+        assert.deepEqual(late, { ok: false, reason: 'task_worker_lease_lost' });
 
-      assert.deepEqual(await second.evaluate(() => globalThis.host.finish()), {
-        ok: true,
-        executed: true,
+        assert.deepEqual(await second.evaluate(() => globalThis.host.finish()), {
+          ok: true,
+          executed: true,
+        });
+        assert.equal(await first.evaluate(() => globalThis.host.preparations()), 1);
+        assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
+
+        await first.evaluate(() => globalThis.host.stageReport());
+        await second.evaluate(() => globalThis.host.writeReport());
+        assert.match(
+          await first.evaluate(() => globalThis.host.commitStagedReport()),
+          /committed changes/,
+        );
+        assert.deepEqual(await second.evaluate(() => globalThis.host.readReports()), [
+          { id: 'winner', title: 'Committed' },
+        ]);
+
+        await first.close();
+        await second.reload();
+        await second.evaluate(async namespace => {
+          const { mount } =
+            await import('/src/tasks/indexed-db-entity-tasks.browser.test-support.ts');
+          globalThis.host = await mount(namespace, 'reopened');
+        }, namespace);
+        const completed = await second.evaluate(ref => globalThis.host.source(ref), ref);
+        assert.equal(completed.taskId, ref.taskId);
+        assert.equal(completed.runId, ref.runId);
+        assert.equal(completed.status, 'completed');
+        assert.equal(completed.result, 'second: REPORT');
+        assert.equal(completed.checkpoint, undefined);
+        await second.close();
       });
-      assert.equal(await first.evaluate(() => globalThis.host.preparations()), 1);
-      assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
 
-      await first.evaluate(() => globalThis.host.stageReport());
-      await second.evaluate(() => globalThis.host.writeReport());
-      assert.match(
-        await first.evaluate(() => globalThis.host.commitStagedReport()),
-        /committed changes/,
-      );
-      assert.deepEqual(await second.evaluate(() => globalThis.host.readReports()), [
-        { id: 'winner', title: 'Committed' },
-      ]);
+      await t.test('renews across deadlines and recovers after closing the owner tab', async () => {
+        const renewalNamespace = `${namespace}-renewal`;
+        const first = await open('first', renewalNamespace, 300);
+        const second = await open('second', renewalNamespace, 300);
+        const ref = await first.evaluate(() => globalThis.host.start());
+        await first.evaluate(() => globalThis.host.beginWorker());
+        const lease = () => second.evaluate(ref => globalThis.host.lease(ref), ref);
+        const initial = await lease();
+        assert.equal(initial.leaseUntil, 400);
+        assert.equal(initial.epoch, 1);
 
-      await first.close();
-      await second.reload();
-      await second.evaluate(async namespace => {
-        const { mount } =
-          await import('/src/tasks/indexed-db-entity-tasks.browser.test-support.ts');
-        globalThis.host = await mount(namespace, 'reopened');
-      }, namespace);
-      const completed = await second.evaluate(ref => globalThis.host.source(ref), ref);
-      assert.equal(completed.taskId, ref.taskId);
-      assert.equal(completed.runId, ref.runId);
-      assert.equal(completed.status, 'completed');
-      assert.equal(completed.result, 'second: REPORT');
-      assert.equal(completed.checkpoint, undefined);
+        for (const [clock, deadline] of [
+          [300, 600],
+          [500, 800],
+        ]) {
+          await first.evaluate(clock => globalThis.host.setClock(clock), clock);
+          const renewed = await waitFor(lease, value => value?.leaseUntil === deadline);
+          assert.deepEqual(renewed, { ...initial, leaseUntil: deadline });
+          await second.evaluate(clock => globalThis.host.setClock(clock), clock + 101);
+          assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
+        }
+
+        await first.close();
+        await second.evaluate(() => globalThis.host.setClock(799));
+        assert.equal(await second.evaluate(ref => globalThis.host.claim(ref), ref), undefined);
+        assert.deepEqual(await lease(), { ...initial, leaseUntil: 800 });
+
+        await second.evaluate(() => globalThis.host.setClock(800));
+        await second.evaluate(() => globalThis.host.beginWorker());
+        const takeover = await lease();
+        assert.notEqual(takeover.owner, initial.owner);
+        assert.equal(takeover.epoch, initial.epoch + 1);
+        assert.equal(await second.evaluate(() => globalThis.host.preparations()), 0);
+        await second.evaluate(() => globalThis.host.finish());
+        const completed = await waitFor(
+          () => second.evaluate(ref => globalThis.host.source(ref), ref),
+          value => value.status === 'completed',
+        );
+        assert.equal(completed.status, 'completed');
+        assert.equal(completed.taskId, ref.taskId);
+        assert.equal(completed.runId, ref.runId);
+        assert.equal(completed.result, 'second: REPORT');
+        await second.close();
+      });
     } finally {
       await browser.close();
     }

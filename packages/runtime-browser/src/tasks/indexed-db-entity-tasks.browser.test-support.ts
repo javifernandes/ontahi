@@ -13,7 +13,7 @@ import { createIndexedDbEntityTasks } from '../index.js';
 const Report = entity('IndexedDbReport', { id: field.id(), title: field.string() });
 const reports = mutateEntity(Report);
 
-export const mount = async (namespace: string, host: string) => {
+export const mount = async (namespace: string, host: string, leaseMs = 10) => {
   let now = 100;
   let prepared = 0;
   const entered = await Effect.runPromise(Deferred.make<void>());
@@ -52,7 +52,7 @@ export const mount = async (namespace: string, host: string) => {
     namespace,
     tasks: [task],
     entities: [Report],
-    leaseMs: 10,
+    leaseMs,
     now: () => now,
   });
   const graph = binding.storage.createRuntime();
@@ -107,6 +107,20 @@ export const mount = async (namespace: string, host: string) => {
       );
       return ref;
     },
+    beginWorker: () => {
+      const worker = Effect.runPromise(binding.runWorker({ pollIntervalMs: 20 }));
+      return Promise.race([
+        Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout('10 seconds'))),
+        worker,
+      ]);
+    },
+    lease: (ref: TaskRunIdentity) =>
+      Effect.runPromise(
+        graph.get(
+          query(binding.entity).where(row => row.id.eq(JSON.stringify([ref.taskId, ref.runId]))),
+          undefined,
+        ),
+      ).then(row => row && { owner: row.owner, epoch: row.epoch, leaseUntil: row.leaseUntil }),
     begin: (ref: TaskRunIdentity) => {
       attempt = Effect.runPromise(
         binding.runCheckpoint(ref).pipe(

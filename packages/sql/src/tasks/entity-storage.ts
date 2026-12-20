@@ -18,7 +18,7 @@ import { runFencedCheckpoint } from './checkpoint-driver.js';
 import type { CheckpointPersistence } from './checkpoint-persistence.js';
 import {
   createEntityTaskPersistence,
-  entityTaskLeaseLost,
+  runEntityTaskWorker,
   TaskExecutionEntity,
   type EntityTaskGraphStorage,
 } from './entity-persistence.js';
@@ -143,29 +143,6 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
       ? binding.runNextCheckpoint(ref => driveCheckpoint(ref, renew))
       : Effect.succeed(undefined);
 
-  const runWorker = ({ pollIntervalMs = 1_000 } = {}) =>
-    Effect.gen(function* () {
-      if (
-        !Number.isSafeInteger(pollIntervalMs) ||
-        pollIntervalMs <= 0 ||
-        pollIntervalMs > 2_147_483_647
-      )
-        return yield* Effect.fail({
-          reason: 'task_worker_invalid_poll_interval',
-          message: 'Task worker poll interval must be between 1 and 2147483647 milliseconds.',
-        } satisfies TaskFailure);
-      while (true) {
-        const ref = yield* driveNextCheckpoint(true).pipe(
-          Effect.catchAll(error =>
-            error.reason === entityTaskLeaseLost.reason
-              ? Effect.succeed(undefined)
-              : Effect.fail(error),
-          ),
-        );
-        if (!ref) yield* Effect.sleep(pollIntervalMs);
-      }
-    });
-
   return {
     storage: binding.storage,
     entity: Execution,
@@ -174,6 +151,6 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
     checkpointPersistence: binding.checkpointPersistence,
     runCheckpoint: ref => driveCheckpoint(ref, false),
     runNextCheckpoint: () => driveNextCheckpoint(false),
-    runWorker,
+    runWorker: options => runEntityTaskWorker(() => driveNextCheckpoint(true), options),
   };
 };

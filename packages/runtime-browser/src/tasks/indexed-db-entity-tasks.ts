@@ -9,7 +9,11 @@ import {
   type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 import { cloneJson } from '@ontahi/core/value/json';
-import { createEntityTaskPersistence, runFencedCheckpoint } from '@ontahi/sql/tasks/persistence';
+import {
+  createEntityTaskPersistence,
+  runEntityTaskWorker,
+  runFencedCheckpoint,
+} from '@ontahi/sql/tasks/persistence';
 import { Effect } from 'effect';
 
 import {
@@ -28,6 +32,7 @@ type IndexedDbEntityTaskBinding = Pick<
   taskStorage: TaskStorage;
   runCheckpoint(ref: TaskRunIdentity): Effect.Effect<boolean, TaskFailure>;
   runNextCheckpoint(): Effect.Effect<TaskRunIdentity | undefined, TaskFailure>;
+  runWorker(options?: { pollIntervalMs?: number }): Effect.Effect<never, TaskFailure>;
 };
 
 /** Experimental Entity-backed checkpoint execution in a dedicated IndexedDB namespace. */
@@ -53,12 +58,15 @@ export const createIndexedDbEntityTasks = ({
   const definitions = new Map(tasks.map(task => [task.id, task]));
   const persistence = binding.checkpointPersistence;
 
-  const runCheckpoint = (ref: TaskRunIdentity) => {
+  const driveCheckpoint = (ref: TaskRunIdentity, renew: boolean) => {
     const task = definitions.get(ref.taskId);
     if (!task?.execution) return Effect.succeed(false);
     return runFencedCheckpoint({
       persistence,
       ref,
+      renewalIntervalMs: renew
+        ? Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)))
+        : undefined,
       execute: attempt => {
         const storage = binding.makeTaskStorage(attempt);
         const write = (changes: Parameters<typeof storage.update>[1]) =>
@@ -110,12 +118,18 @@ export const createIndexedDbEntityTasks = ({
     });
   };
 
+  const driveNextCheckpoint = (renew: boolean) =>
+    definitions.size
+      ? binding.runNextCheckpoint(ref => driveCheckpoint(ref, renew))
+      : Effect.succeed(undefined);
+
   return {
     storage: binding.storage,
     entity: binding.entity,
     taskStorage: binding.control,
     checkpointPersistence: persistence,
-    runCheckpoint,
-    runNextCheckpoint: () => binding.runNextCheckpoint(runCheckpoint),
+    runCheckpoint: ref => driveCheckpoint(ref, false),
+    runNextCheckpoint: () => driveNextCheckpoint(false),
+    runWorker: options => runEntityTaskWorker(() => driveNextCheckpoint(true), options),
   };
 };
