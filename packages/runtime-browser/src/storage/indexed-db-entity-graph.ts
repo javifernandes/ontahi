@@ -5,9 +5,12 @@ import {
   type GraphCommandSpec,
   type InMemoryDataset,
   type QueryOrView,
+  type OrderedRelationshipCommandExecutionRuntime,
+  type ManyToManyRelationshipCommandExecutionRuntime,
+  type RelationshipCommandExecutionRuntime,
   type RelationshipFact,
 } from '@ontahi/core';
-import { Effect, Stream } from 'effect';
+import { Effect, Schedule, Stream } from 'effect';
 
 import { result, settled } from './indexed-db-requests.js';
 
@@ -108,6 +111,23 @@ export const createIndexedDbEntityGraph = ({
       transaction(runtime =>
         runtime.runEntityMutationCommand(command),
       )) satisfies EntityMutationCommandExecutionRuntime<Error>['runEntityMutationCommand'],
+    runRelationshipCommand: (command =>
+      transaction(runtime =>
+        runtime.runRelationshipCommand(command),
+      )) satisfies RelationshipCommandExecutionRuntime<Error>['runRelationshipCommand'],
+    runManyToManyRelationshipCommand: (command =>
+      transaction(runtime =>
+        runtime.runManyToManyRelationshipCommand(command),
+      )) satisfies ManyToManyRelationshipCommandExecutionRuntime<Error>['runManyToManyRelationshipCommand'],
+    runOrderedRelationshipCommand: (command =>
+      transaction(runtime =>
+        runtime.runOrderedRelationshipCommand(command),
+      )) satisfies OrderedRelationshipCommandExecutionRuntime<Error>['runOrderedRelationshipCommand'],
+    observe: <P, A>(read: QueryOrView<P, A>, params: P) =>
+      Stream.repeatEffectWithSchedule(io(readSnapshot), Schedule.spaced(250)).pipe(
+        Stream.changesWith((left, right) => left.revision === right.revision),
+        Stream.mapEffect(snapshot => memory(snapshot).createRuntime().run(read, params)),
+      ),
     transaction,
   });
   return {

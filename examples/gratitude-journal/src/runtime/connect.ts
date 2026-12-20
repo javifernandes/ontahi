@@ -20,6 +20,27 @@ import { createJournalHost } from './host.js';
 import { journalLocalTopology } from './topology.js';
 
 export const connectJournalRuntime = async (params: URLSearchParams) => {
+  if (params.get('storage') === 'indexeddb-entities') {
+    const controller = new AbortController();
+    window.addEventListener('pagehide', event => {
+      if (!event.persisted) controller.abort();
+    });
+    const delay = Number(params.get('delay'));
+    const { createEntityJournalHost } = await import('./entity-journal.js');
+    const host = await createEntityJournalHost(
+      controller.signal,
+      Number.isSafeInteger(delay) ? Math.max(0, Math.min(15_000, delay)) : 0,
+    );
+    return {
+      transport: {
+        descriptor: { kind: 'in-process' },
+        request: host.dispatch,
+      } satisfies RuntimeTransport,
+      durableSummaries: true,
+      requestExecutionPlacement: false,
+      onSummariesChanged: host.onSummariesChanged,
+    };
+  }
   const requestedTransport = params.get('transport');
   const opfs = params.get('storage') === 'sqlite';
   const shared = requestedTransport === 'shared-worker';

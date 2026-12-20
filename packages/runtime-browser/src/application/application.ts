@@ -13,11 +13,15 @@ import {
 } from '@ontahi/core';
 import { runBrowserEffect } from '@ontahi/core/runtime/browser';
 import {
+  captureRuntimeTraceContext,
+  deferredTaskRuntimeName,
   executeEntityMutationLifecycle,
   notifyInMemoryGraphRestored,
   resolveGraphReadRequest,
   type EntityRefInputResolver,
   type ImmediateOperation,
+  type TaskDefinition,
+  type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 import {
   createRuntimeProtocolDispatcher,
@@ -72,11 +76,16 @@ export const createBrowserApplicationHost = async ({
   entities,
   storage,
   graphRuntime,
+  durableTasks,
   bind,
 }: {
   readonly entities: readonly BrowserEntityRegistration[];
   readonly storage?: BrowserSnapshotStorage;
   readonly graphRuntime?: BrowserGraphRuntime;
+  readonly durableTasks?: {
+    registerTask(task: TaskDefinition<any, any>): void;
+    taskStorage: TaskStorage;
+  };
   readonly bind: (context: { graph: Graph; runNested: RunNested }) => OperationBindings;
 }): Promise<BrowserApplication> => {
   const definitions = entities.map(({ definition }) => definition);
@@ -144,7 +153,30 @@ export const createBrowserApplicationHost = async ({
     domain: Object.fromEntries(
       Object.entries(bindings[definition.name] ?? {}).map(([name, operation]) => {
         const id = `${definition.name}.${name}`;
-        assertBrowserOperation(operation, id);
+        assertBrowserOperation(operation, id, Boolean(durableTasks));
+        if (operation.durable) {
+          const durable = operation.durable;
+          if (
+            durable.runtime !== 'in-process' ||
+            !durable.execution ||
+            durable.steps?.length ||
+            durable.idempotency ||
+            durable.externalEffects?.length ||
+            durable.source
+          ) {
+            throw new Error(
+              `Browser durable Operation ${id} requires an explicit in-process checkpoint definition.`,
+            );
+          }
+          durableTasks!.registerTask({
+            id: durable.taskId ?? id,
+            input: operation.input,
+            output: durable.finalOutput,
+            progress: durable.progress,
+            execution: durable.execution,
+            run: () => Effect.dieMessage('Expected explicit checkpoint execution'),
+          });
+        }
         operations.set(id, operation);
         return [name, { name, id, entityName: definition.name, input: operation.input }];
       }),
@@ -160,6 +192,56 @@ export const createBrowserApplicationHost = async ({
             kind: 'invocation-result',
             result: { ok: false, message: 'Operation unavailable' },
           };
+        if (operation.durable && durableTasks) {
+          const durable = operation.durable;
+          const parsed = operation.input.safeParse(request.input ?? {});
+          if (!parsed.success || !isJsonValue(parsed.data)) {
+            return {
+              kind: 'invocation-result',
+              result: { ok: false, message: 'Invalid operation input' },
+            };
+          }
+          const admit = async () => {
+            try {
+              const input = parsed.data;
+              const ref = {
+                taskId: durable.taskId ?? request.operationId,
+                runId: crypto.randomUUID(),
+              };
+              const source = await runBrowserEffect(
+                durableTasks.taskStorage.create({
+                  ...ref,
+                  input,
+                  subject: durable.subject?.(input),
+                  trigger:
+                    typeof durable.trigger === 'function'
+                      ? durable.trigger(input)
+                      : durable.trigger,
+                  runtime: { name: deferredTaskRuntimeName },
+                  enqueueTrace: captureRuntimeTraceContext(),
+                  checkpoint: { version: 1, state: durable.execution!.initial(input) },
+                }),
+              );
+              return {
+                kind: 'invocation-result' as const,
+                result: { ok: true as const, value: { ...ref, status: source.status } },
+              };
+            } catch (error) {
+              const message = (error as { message?: unknown } | null)?.message;
+              return {
+                kind: 'invocation-result' as const,
+                result: {
+                  ok: false as const,
+                  message:
+                    typeof message === 'string' ? message : 'Could not start durable Operation',
+                },
+              };
+            }
+          };
+          const result = pending.then(admit);
+          pending = result.catch(() => undefined);
+          return result;
+        }
         const execute = async () => {
           const before = graphRuntime ? undefined : structuredClone(dataset);
           const priorRelationships = graphRuntime

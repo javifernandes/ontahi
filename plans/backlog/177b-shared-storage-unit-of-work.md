@@ -552,8 +552,7 @@ The [Chromium proof](../../packages/runtime-browser/src/tasks/indexed-db-entity-
 opens independent tabs, parks a running checkpoint in one tab, recovers it at lease
 expiry in the other, and verifies that the first tab cannot complete it. It reloads the
 second tab and reads the original ref and committed outcome. The proof admits an explicit
-Task directly and exercises the portable checkpoint-step contract. Domain Operation
-composition and Gratitude Journal adoption are follow-ups.
+Task directly and exercises the portable checkpoint-step contract. The Journal composition below uses the same binding.
 The snapshot format gives the namespace one conflict boundary. Measure contention before choosing a per-Entity layout.
 
 The IndexedDB worker loop also reuses fenced renewal from the SQL hosts. In the Chromium
@@ -590,8 +589,18 @@ verifies that the other tab sees neither. A failed transaction leaves both absen
 the Task waiting. A failed graph write or publication aborts the transaction even if the
 callback handles the error. A successful transaction makes both visible, and the second tab can
 resume from the committed Event. Conflicts surface to the caller without replaying its
-business logic. Browser Domain Operation integration and live Event subscriptions remain
-follow-ups.
+business logic. Live Event subscriptions remain a follow-up.
+
+#### 177b.2 Gratitude Journal Entity binding pilot
+
+The Journal's opt-in IndexedDB Entity mode admits `JournalSummary.generate` as an
+explicit Durable Operation through the existing browser Runtime Protocol. The worker
+saves the entry count before a demo Timer and publishes the summary using the run ID
+as its Entity identity. The [two-tab Journal proof](../../examples/gratitude-journal/test/entity-durable-indexed-db.mjs)
+closes the initiating tab, adds a gratitude in the remaining tab, and checks that the
+same run publishes the original checkpointed count. The Entity mode starts with a fresh
+demo database. Existing demo data remains accessible in its original modes. Adoption
+as the default remains open.
 
 ### Naming at the boundary
 

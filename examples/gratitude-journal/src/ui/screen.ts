@@ -14,6 +14,7 @@ export const mount = async () => {
     runtimeTopologyTransport,
     consoleEntities,
     onSharedActivity,
+    onSummariesChanged,
   } = await createLocalJournalRuntime();
   const form = document.querySelector<HTMLFormElement>('#form')!;
   const input = document.querySelector<HTMLTextAreaElement>('#gratitude')!;
@@ -176,6 +177,9 @@ export const mount = async () => {
   });
 
   await refresh();
+  onSummariesChanged?.(() => {
+    void refresh().catch(cause => console.error('No se pudo actualizar el diario.', cause));
+  });
   const activity = document.querySelector<HTMLElement>('#shared-activity')!;
   let revision: number | undefined;
   onSharedActivity?.(snapshot => {
