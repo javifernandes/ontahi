@@ -1,4 +1,4 @@
--- Install after 002-checkpoint-waits.sql on a host with the documented legacy public.task_runs.
+-- Install after 001-checkpoint-worker.sql on a host with the documented legacy public.task_runs.
 create role ontahi_checkpoint_migrator nologin;
 alter table public.task_runs add column ontahi_checkpoint_migrated boolean not null default false;
 
@@ -55,10 +55,10 @@ begin
      or legacy.runtime ->> 'name' is distinct from 'deferred-worker'
      or (legacy.runtime ? 'executionLease') is distinct from false
      or not ontahi_checkpoint.valid_checkpoint(legacy.checkpoint, true)
-     or not (legacy.checkpoint ? 'interaction')
+     or not (legacy.checkpoint ?| array['interaction', 'eventWait', 'timer'])
      or legacy.checkpoint ?| array['eventOccurrence', 'eventResume', 'eventSettled', 'timerResume']
   then
-    raise exception 'Pilot requires a parked legacy Interaction without an execution lease'
+    raise exception 'Pilot requires a parked legacy Interaction, Event, or Timer without an execution lease'
       using errcode = '55000';
   end if;
 
@@ -77,6 +77,18 @@ begin
     from jsonb_each(source) as field where field.value <> 'null'::jsonb;
   insert into ontahi_checkpoint.executions (id, task_id, run_id, status, source, created_at)
   values (execution_id, legacy.task_id, legacy.run_id, legacy.status, source, legacy.created_at);
+
+  if legacy.checkpoint ? 'eventWait' then
+    if to_regprocedure('ontahi_checkpoint.transfer_legacy_event(text,text,jsonb)') is null then
+      raise exception 'Install the legacy Event transfer migration before transferring an Event'
+        using errcode = '55000';
+    end if;
+    perform ontahi_checkpoint.transfer_legacy_event(
+      execution_id,
+      'task:' || legacy.task_id || ':' || legacy.run_id || ':event-wait:' || (legacy.checkpoint #>> '{eventWait,id}'),
+      legacy.checkpoint -> 'eventWait'
+    );
+  end if;
 
   update public.task_runs as run
      set status = 'cancelled', checkpoint = null, ontahi_checkpoint_migrated = true,

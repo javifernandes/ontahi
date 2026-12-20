@@ -105,6 +105,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
             unique (subscription_id, occurrence_id)
           );
           grant select, insert on public.ontahi_event_occurrences, public.ontahi_event_subscriptions to legacy_task_worker;
+          grant update on public.ontahi_event_subscriptions to legacy_task_worker;
           grant select, insert, update on public.ontahi_event_deliveries to legacy_task_worker;
           ${supabaseTaskClaimRpcSql}
           revoke all on function public.ontahi_claim_task_run(jsonb)
@@ -113,15 +114,28 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         `);
         for (const migration of [
           '001-checkpoint-worker.sql',
-          '002-checkpoint-waits.sql',
           '003-legacy-checkpoint-pilot.sql',
           '004-legacy-event-checkpoint-pilot.sql',
-          '005-legacy-timer-checkpoint-pilot.sql',
         ]) {
           await administrator.query(
             await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'),
           );
         }
+        // Only the disposable database overrides the Timer clock. The real claim and list RPCs stay installed.
+        await administrator.query(`
+          create table ontahi_checkpoint.test_timer_clock (now_ms bigint not null);
+          insert into ontahi_checkpoint.test_timer_clock values (0);
+          grant select, update on ontahi_checkpoint.test_timer_clock to ontahi_checkpoint_worker;
+          create or replace function ontahi_checkpoint.timer_now_ms()
+          returns numeric language sql stable security invoker set search_path = ''
+          as $$ select now_ms from ontahi_checkpoint.test_timer_clock $$;
+          create function public.ontahi_test_set_timer_clock(current_ms bigint)
+          returns void language sql volatile security invoker set search_path = ''
+          as $$ update ontahi_checkpoint.test_timer_clock set now_ms = current_ms $$;
+          revoke all on function public.ontahi_test_set_timer_clock(bigint)
+            from public, anon, authenticated, service_role;
+          grant execute on function public.ontahi_test_set_timer_clock(bigint) to ontahi_checkpoint_worker;
+        `);
         await administrator.query(`
           grant anon, authenticated, service_role, ontahi_checkpoint_worker, ontahi_checkpoint_producer,
             legacy_task_worker, ontahi_checkpoint_migrator
@@ -306,6 +320,45 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         });
         await expect(run(second.runOnce())).resolves.toBeUndefined();
 
+        const ingressRef = { taskId: 'Ingress.resume', runId: 'ingress' };
+        const ingress = {
+          provider: 'test',
+          receivedAt: event.occurredAt,
+          event: 'report.ready',
+          deliveryId: 'ingress-delivery',
+        };
+        await expect(
+          producer.rpc('ontahi_enqueue_checkpoint', {
+            task_id: ingressRef.taskId,
+            run_id: ingressRef.runId,
+            checkpoint: {
+              version: 1,
+              state: { step: 'finish' },
+              eventWait: {
+                kind: 'event',
+                id: 'ingress-ready',
+                eventId: 'IngressReady',
+                eventVersion: 1,
+              },
+            },
+          }),
+        ).resolves.toMatchObject({ error: null });
+        await expect(
+          producer.rpc('ontahi_publish_checkpoint_event', {
+            event: {
+              ...event,
+              eventId: 'IngressReady',
+              occurrenceId: 'original-ingress',
+              causation: { kind: 'ingress', ...ingress },
+            },
+          }),
+        ).resolves.toMatchObject({ error: null });
+        const ingressClaim = await run(first.checkpointPersistence.claim(ingressRef));
+        if (!ingressClaim?.lease) throw new Error('Expected the ingress Event claim.');
+        await expect(
+          run(first.checkpointPersistence.load(ingressRef, ingressClaim.lease)),
+        ).resolves.toMatchObject({ checkpoint: { eventResume: { ingress } } });
+
         const enqueue = (runId: string, input: ReportInput) =>
           producer.rpc('ontahi_enqueue_checkpoint', { ...queued, run_id: runId, input });
         const runRace = async (runId: string) => {
@@ -313,7 +366,15 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           expect(candidates.filter(Boolean)).toEqual([{ taskId: task.id, runId }]);
         };
 
-        const dueAt = new Date(Date.now() + 5_000).toISOString();
+        const setTimerClock = async (currentMs: number) =>
+          expect(
+            await workerClient.rpc('ontahi_test_set_timer_clock', {
+              current_ms: currentMs,
+            }),
+          ).toMatchObject({ error: null });
+        const dueMs = Date.UTC(2027, 0, 1);
+        const dueAt = new Date(dueMs).toISOString();
+        await setTimerClock(dueMs - 1);
         await expect(enqueue('timer', { title: 'Scheduled report', dueAt })).resolves.toMatchObject(
           {
             error: null,
@@ -328,9 +389,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         await expect(run(second.runCheckpoint({ taskId: task.id, runId: 'timer' }))).resolves.toBe(
           false,
         );
-        await new Promise(resolve =>
-          setTimeout(resolve, Math.max(0, Date.parse(dueAt) - Date.now()) + 100),
-        );
+        await setTimerClock(dueMs);
         // Reopen with independent workers after the timer has been persisted.
         const reopened = createSupabaseCheckpointWorker({
           client: connect('ontahi_checkpoint_worker'),
@@ -618,6 +677,12 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           error: null,
           data: { ...originalEventRef, status: 'waiting', settledEvents: [] },
         });
+        await expect(
+          legacyClient
+            .from('ontahi_event_subscriptions')
+            .update({ active: true })
+            .eq('subscription_id', taskEventWaitSubscriptionId(originalEventRef, eventWait.id)),
+        ).resolves.toMatchObject({ error: { code: '55000' } });
         // The old Event claim and the old TaskStorage claim both lose after the transfer.
         await expect(
           legacyClient
@@ -674,7 +739,8 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
         });
 
         const legacyTimerRef = { taskId: task.id, runId: 'legacy-timer' };
-        const legacyDueMs = Date.now() + 6_000;
+        const legacyDueMs = dueMs + 10_000;
+        await setTimerClock(legacyDueMs - 1);
         const legacyDueAt = new Date(legacyDueMs).toISOString();
         await run(
           legacyStorage.create({
@@ -718,9 +784,7 @@ it('installs the checkpoint worker on a clean database and runs only through Pos
           error: null,
           data: { status: 'waiting', dueAtMs: legacyDueMs },
         });
-        await new Promise(resolve =>
-          setTimeout(resolve, Math.max(0, legacyDueMs - Date.now()) + 100),
-        );
+        await setTimerClock(legacyDueMs);
         const afterDeadline = await run(first.checkpointPersistence.listRunnable([task.id], 32));
         expect(afterDeadline).toContainEqual(legacyTimerRef);
         const timerTakeover = await Promise.all([

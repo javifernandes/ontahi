@@ -5,7 +5,12 @@ import type { Effect } from 'effect';
 /** An execution fence tied to the worker instance that acquired it. */
 export type CheckpointLease = { readonly id: string; readonly epoch: number };
 
-export type CheckpointChanges = Omit<Partial<TaskRunSource>, 'checkpoint'> & {
+export type CheckpointChanges = Partial<
+  Pick<
+    TaskRunSource,
+    'status' | 'result' | 'progress' | 'startedAt' | 'completedAt' | 'error' | 'executionMetadata'
+  >
+> & {
   /** Omit to preserve the checkpoint. Send null to clear it, including over JSON. */
   checkpoint?: TaskExecutionCheckpoint | null;
 };

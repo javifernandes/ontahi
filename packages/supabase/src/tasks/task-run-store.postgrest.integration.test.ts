@@ -207,6 +207,13 @@ describe('Supabase Task Storage through PostgREST', () => {
       eventId: 'ReportReady',
       eventVersion: 1,
       occurredAt: '2026-10-15T00:00:00.000Z',
+      causation: {
+        kind: 'ingress' as const,
+        provider: 'test',
+        receivedAt: '2026-10-15T00:00:00.000Z',
+        event: 'report.ready',
+        deliveryId: 'original-ingress',
+      },
       correlation: { reportId: 'report-1' },
       payload: { approved: true },
     } as const;
@@ -462,7 +469,7 @@ describe('Supabase Task Storage through PostgREST', () => {
         worker_id: 'second',
         expected_epoch: 2,
         expected_revision: 8,
-        result: { report: 'finished' },
+        result: { report: 'finished', note: null },
       }),
     ).resolves.toMatchObject({ error: null, data: true });
 
@@ -472,7 +479,7 @@ describe('Supabase Task Storage through PostgREST', () => {
       snapshot: {
         executionId: 'original-run',
         status: 'completed',
-        result: { report: 'finished' },
+        result: { report: 'finished', note: null },
       },
     };
     const firstPage = await observe(0);

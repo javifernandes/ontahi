@@ -28,76 +28,70 @@ export const verifyPostgrestCheckpointPersistence = async ({
   first: PostgrestClient;
   second: PostgrestClient;
 }) => {
-  const fencing = id(checkpointRef('fencing'));
   const event = id(checkpointRef('event'));
-  let originalDeadline: Date;
+  const start = Date.UTC(2027, 0, 1);
+  const setClock = (instant: number | null) =>
+    administrator.query('update rpc_task_fixture.clock set instant = $1', [
+      instant === null ? null : new Date(instant),
+    ]);
 
-  await verifyCheckpointPersistence({
-    first: createSupabaseCheckpointWorker({
-      tasks: [],
-      client: first,
-      workerId: 'contract-first',
-      rpcNames: checkpointRpcNames,
-    }).checkpointPersistence,
-    second: createSupabaseCheckpointWorker({
-      tasks: [],
-      client: second,
-      workerId: 'contract-second',
-      rpcNames: checkpointRpcNames,
-    }).checkpointPersistence,
-    async seed(ref, checkpoint) {
-      await administrator.query(
-        `insert into rpc_task_fixture.executions (id, status, revision, checkpoint, worker_visible, task_id, run_id)
+  await setClock(start);
+  try {
+    await verifyCheckpointPersistence({
+      first: createSupabaseCheckpointWorker({
+        tasks: [],
+        client: first,
+        workerId: 'contract-first',
+        rpcNames: checkpointRpcNames,
+      }).checkpointPersistence,
+      second: createSupabaseCheckpointWorker({
+        tasks: [],
+        client: second,
+        workerId: 'contract-second',
+        rpcNames: checkpointRpcNames,
+      }).checkpointPersistence,
+      async seed(ref, checkpoint) {
+        await administrator.query(
+          `insert into rpc_task_fixture.executions (id, status, revision, checkpoint, worker_visible, task_id, run_id)
          values ($1, $2, 0, $3, true, $4, $5)`,
-        [id(ref), checkpoint.eventWait ? 'waiting' : 'queued', checkpoint, ref.taskId, ref.runId],
-      );
-    },
-    async moveBeforeRenewal() {
-      const { rows } = await administrator.query<{ lease_until: Date }>(
-        `update rpc_task_fixture.executions set lease_until = clock_timestamp() + interval '2 seconds'
-          where id = $1 returning lease_until`,
-        [fencing],
-      );
-      originalDeadline = rows[0].lease_until;
-    },
-    async movePastOriginalDeadline() {
-      await administrator.query(
-        'select pg_sleep(greatest(0, extract(epoch from ($1::timestamptz - clock_timestamp()))))',
-        [originalDeadline],
-      );
-    },
-    async expireRenewedLease() {
-      await administrator.query(
-        "update rpc_task_fixture.executions set lease_until = clock_timestamp() - interval '1 second' where id = $1",
-        [fencing],
-      );
-    },
-    async read(ref) {
-      const { rows } = await administrator.query(
-        'select status, checkpoint, result from rpc_task_fixture.executions where id = $1',
-        [id(ref)],
-      );
-      return { ...rows[0], checkpoint: rows[0].checkpoint ?? undefined };
-    },
-    async publishRetainedEvent() {
-      const occurrenceId = 'contract-event';
-      const { error } = await first.rpc('ontahi_test_publish_order_event', {
-        order_id: 'contract-order',
-        event: {
-          kind: 'event-occurrence',
-          occurrenceId,
-          eventId: 'PersistenceReportReady',
-          eventVersion: 1,
-          occurredAt: '2026-10-15T00:00:00.000Z',
-          correlation: { reportId: 'persistence' },
-          payload: {},
-        },
-      });
-      expect(error).toBeNull();
-      return occurrenceId;
-    },
-    async failAfterCheckpoint() {
-      await administrator.query(`
+          [id(ref), checkpoint.eventWait ? 'waiting' : 'queued', checkpoint, ref.taskId, ref.runId],
+        );
+      },
+      async moveBeforeRenewal() {
+        await setClock(start + 50_000);
+      },
+      async movePastOriginalDeadline() {
+        await setClock(start + 60_001);
+      },
+      async expireRenewedLease() {
+        await setClock(start + 110_001);
+      },
+      async read(ref) {
+        const { rows } = await administrator.query(
+          'select status, checkpoint, result from rpc_task_fixture.executions where id = $1',
+          [id(ref)],
+        );
+        return { ...rows[0], checkpoint: rows[0].checkpoint ?? undefined };
+      },
+      async publishRetainedEvent() {
+        const occurrenceId = 'contract-event';
+        const { error } = await first.rpc('ontahi_test_publish_order_event', {
+          order_id: 'contract-order',
+          event: {
+            kind: 'event-occurrence',
+            occurrenceId,
+            eventId: 'PersistenceReportReady',
+            eventVersion: 1,
+            occurredAt: '2026-10-15T00:00:00.000Z',
+            correlation: { reportId: 'persistence' },
+            payload: {},
+          },
+        });
+        expect(error).toBeNull();
+        return occurrenceId;
+      },
+      async failAfterCheckpoint() {
+        await administrator.query(`
         create function rpc_task_fixture.reject_contract_settlement() returns trigger
         language plpgsql set search_path = '' as $$
         begin
@@ -114,18 +108,21 @@ export const verifyPostgrestCheckpointPersistence = async ({
         for each row when (new.state = 'acknowledged')
         execute function rpc_task_fixture.reject_contract_settlement();
       `);
-      return async () => {
-        await administrator.query(
-          'drop trigger reject_contract_settlement on rpc_task_fixture.deliveries',
+        return async () => {
+          await administrator.query(
+            'drop trigger reject_contract_settlement on rpc_task_fixture.deliveries',
+          );
+        };
+      },
+      async delivery() {
+        const { rows } = await administrator.query(
+          'select state, attempt, occurrence_id as "occurrenceId" from rpc_task_fixture.deliveries where execution_id = $1',
+          [event],
         );
-      };
-    },
-    async delivery() {
-      const { rows } = await administrator.query(
-        'select state, attempt, occurrence_id as "occurrenceId" from rpc_task_fixture.deliveries where execution_id = $1',
-        [event],
-      );
-      return rows[0];
-    },
-  });
+        return rows[0];
+      },
+    });
+  } finally {
+    await setClock(null);
+  }
 };

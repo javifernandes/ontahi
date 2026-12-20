@@ -718,29 +718,30 @@ export const createEntityTasks = <TStorage extends GraphStorage>({
     },
   };
 
-  const driveCheckpoint = (ref: TaskRunIdentity, renew: boolean) => {
-    const task = definitions.get(ref.taskId);
-    if (!task?.execution) return Effect.succeed(false);
-    return runFencedCheckpoint({
-      persistence: checkpointPersistence,
-      ref,
-      renewalIntervalMs: renew
-        ? Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)))
-        : undefined,
-      execute: attempt => {
-        const worker = createInProcessTaskRuntime({
-          storage: makeTaskStorage(attempt),
-          deferExplicitExecution: true,
-          supportsDurableTimers: true,
-          readTimerClock: async () => now(),
-          events: eventHost,
-          createExecutionContext,
-        });
-        worker.register?.(task);
-        return worker.runCheckpoint(ref);
-      },
+  const driveCheckpoint = (ref: TaskRunIdentity, renew: boolean) =>
+    Effect.suspend(() => {
+      const task = definitions.get(ref.taskId);
+      if (!task?.execution) return Effect.succeed(false);
+      return runFencedCheckpoint({
+        persistence: checkpointPersistence,
+        ref,
+        renewalIntervalMs: renew
+          ? Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)))
+          : undefined,
+        execute: attempt => {
+          const worker = createInProcessTaskRuntime({
+            storage: makeTaskStorage(attempt),
+            deferExplicitExecution: true,
+            supportsDurableTimers: true,
+            readTimerClock: async () => now(),
+            events: eventHost,
+            createExecutionContext,
+          });
+          worker.register?.(task);
+          return worker.runCheckpoint(ref);
+        },
+      });
     });
-  };
 
   const driveNextCheckpoint = (renew: boolean) =>
     Effect.gen(function* () {

@@ -103,12 +103,10 @@ Resolve the [packaged SQL migration](migrations/001-checkpoint-worker.sql) from 
 
 ```sh
 node -p 'require.resolve("@ontahi/supabase/migrations/001-checkpoint-worker.sql")'
-node -p 'require.resolve("@ontahi/supabase/migrations/002-checkpoint-waits.sql")'
 ```
 
-Copy both files into your project's SQL migrations and apply them in order with the same
-PostgreSQL migration role. The first migration needs permission to create roles, schemas,
-and functions in `public`. It creates the private
+Copy the file into your project's SQL migrations. The migration role needs permission to
+create roles, schemas, and functions in `public`. The migration creates the private
 `ontahi_checkpoint` schema and two NOLOGIN roles. Keep the private schema out of the
 PostgREST exposed schemas. With the migration administrator, grant both roles to your
 PostgREST authenticator (substitute its actual database role name if it differs):
@@ -176,8 +174,8 @@ continues to use its own Task Storage RPC.
 ### Pilot migration from legacy TaskStorage
 
 On a host with the legacy `public.task_runs` schema below, apply
-[003-legacy-checkpoint-pilot.sql](migrations/003-legacy-checkpoint-pilot.sql) after the first
-two migrations. Use the same migration owner, with permission to alter the legacy table
+[003-legacy-checkpoint-pilot.sql](migrations/003-legacy-checkpoint-pilot.sql) after installing the checkpoint worker.
+Use the same migration owner, with permission to alter the legacy table
 and read and update its rows under the host's RLS configuration. Grant
 `ontahi_checkpoint_migrator` to the PostgREST authenticator and issue that role's JWT
 only to the operator running the pilot.
@@ -189,7 +187,7 @@ to the legacy adapter. Their checkpoint is cleared and late updates are rejected
 observation and responses for the migrated ref to the checkpoint RPCs. Retrying the
 migration returns the same ref. A conflicting target row leaves the legacy run in place.
 
-Migration 003 accepts explicit checkpoints parked on an Interaction. To also transfer a
+Migration 003 accepts explicit checkpoints parked on an Interaction or Timer. To also transfer a
 retained Event, apply [004-legacy-event-checkpoint-pilot.sql](migrations/004-legacy-event-checkpoint-pilot.sql)
 with the same owner on a host that uses the default PostgreSQL Event tables in `public`
 (`ontahi_event_occurrences`, `ontahi_event_subscriptions`, and `ontahi_event_deliveries`).
@@ -198,17 +196,14 @@ Supabase TaskStorage stores the checkpoint. The legacy host supplies the Event s
 
 Call the same migration RPC with the run's ref. The Event pilot requires one ready,
 never-claimed delivery and an active matching subscription. It carries the original
-occurrence and delivery IDs into a record scoped to this run and wait, then deactivates
+occurrence and delivery IDs into a record scoped to this run and wait, then permanently deactivates
 the subscription and retires the old delivery as failed with reason
 `ontahi-checkpoint-transfer`. The new worker records consumption when it acquires the
 execution lease. A matching wait on another run does not receive the transferred delivery.
 The migration shares the default PostgreSQL Event runtime's writer lock. Legacy publishers
 and subscription writers that bypass that lock must be paused for the cutover.
 
-To transfer a Timer, apply
-[005-legacy-timer-checkpoint-pilot.sql](migrations/005-legacy-timer-checkpoint-pilot.sql)
-after 003 and after 004 if the Event pilot is enabled. Call the same migration RPC.
-It preserves the ref, checkpoint state, and original `dueAtMs`. The old worker loses
+To transfer a Timer, call the same migration RPC after applying migration 003. It preserves the ref, checkpoint state, and original `dueAtMs`. The old worker loses
 access to the continuation as soon as the transfer commits. The new worker can discover
 or claim it only once the database clock reaches that instant. Runs that already
 consumed their Timer are outside the pilot.

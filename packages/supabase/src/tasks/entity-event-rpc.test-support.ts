@@ -4,6 +4,12 @@ import { deferredTaskRuntimeName } from '@ontahi/core/runtime/server/tasks';
 export const entityEventRpcFixtureSql = `
 create schema rpc_task_fixture;
 
+create table rpc_task_fixture.clock (instant timestamptz);
+insert into rpc_task_fixture.clock values (null);
+create function rpc_task_fixture.now() returns timestamptz
+language sql volatile security invoker set search_path = ''
+as $$ select coalesce(instant, clock_timestamp()) from rpc_task_fixture.clock $$;
+
 create table rpc_task_fixture.executions (
   id text primary key,
   task_id text,
@@ -114,9 +120,9 @@ stable
 security invoker
 set search_path = ''
 as $$
-  select jsonb_strip_nulls(jsonb_build_object(
-    'executionId', task.id, 'status', task.status, 'result', task.result
-  ));
+  select jsonb_build_object('executionId', task.id, 'status', task.status)
+    || case when task.result is not null then jsonb_build_object('result', task.result)
+            else '{}'::jsonb end;
 $$;
 
 create function rpc_task_fixture.append_observation()
@@ -192,7 +198,7 @@ begin
          revision = task.revision + 1, owner = null, lease_until = null
    where task.id = execution_id and task.status = 'running'
      and task.owner = worker_id and task.epoch = expected_epoch
-     and task.revision = expected_revision and task.lease_until > clock_timestamp();
+     and task.revision = expected_revision and task.lease_until > rpc_task_fixture.now();
   return found;
 end;
 $$;
@@ -213,11 +219,11 @@ begin
   update rpc_task_fixture.executions as task
      set owner = worker_id,
          epoch = case when expected_epoch is null then task.epoch + 1 else task.epoch end,
-         lease_until = clock_timestamp() + interval '1 minute'
+         lease_until = rpc_task_fixture.now() + interval '1 minute'
    where task.id = execution_id and task.status in ('queued', 'waiting', 'running')
      and (
-       (expected_epoch is null and (task.lease_until is null or task.lease_until <= clock_timestamp()))
-       or (task.owner = worker_id and task.epoch = expected_epoch and task.lease_until > clock_timestamp())
+       (expected_epoch is null and (task.lease_until is null or task.lease_until <= rpc_task_fixture.now()))
+       or (task.owner = worker_id and task.epoch = expected_epoch and task.lease_until > rpc_task_fixture.now())
      )
    returning * into execution;
   if not found then return null; end if;
@@ -245,7 +251,7 @@ begin
      and task.owner = worker_id and task.epoch = expected_epoch
      and task.checkpoint #>> '{eventWait,id}' = wait_id
    for update;
-  if not found or execution.lease_until is null or execution.lease_until <= clock_timestamp()
+  if not found or execution.lease_until is null or execution.lease_until <= rpc_task_fixture.now()
     then return null;
   end if;
 
@@ -255,16 +261,16 @@ begin
     join rpc_task_fixture.occurrences as event on event.id = candidate.occurrence_id
    where candidate.execution_id = execution.id and candidate.wait_id = pending ->> 'id'
      and (candidate.state = 'pending'
-          or (candidate.state = 'claimed' and candidate.lease_until <= clock_timestamp()))
+          or (candidate.state = 'claimed' and candidate.lease_until <= rpc_task_fixture.now()))
      and rpc_task_fixture.matches_wait(pending, event.event)
    order by candidate.id
    limit 1
    for update of candidate;
-  if not found then return null; end if;
+  if not found or execution.lease_until <= rpc_task_fixture.now() then return null; end if;
 
   update rpc_task_fixture.deliveries as candidate
      set state = 'claimed', claim_id = gen_random_uuid()::text, consumer_id = worker_id,
-         lease_until = least(execution.lease_until, clock_timestamp() + interval '1 minute'),
+         lease_until = least(execution.lease_until, rpc_task_fixture.now() + interval '1 minute'),
          attempt = candidate.attempt + 1
    where candidate.id = delivery.id
    returning * into delivery;
@@ -299,7 +305,7 @@ begin
      and task.owner = consumer_id and task.epoch = expected_epoch
      and task.revision = expected_revision and task.checkpoint #>> '{eventWait,id}' = wait_id
    for update;
-  if not found or execution.lease_until is null or execution.lease_until <= clock_timestamp()
+  if not found or execution.lease_until is null or execution.lease_until <= rpc_task_fixture.now()
     then return null;
   end if;
 
@@ -312,7 +318,7 @@ begin
      and claimed.claim_id = ontahi_test_consume_task_event.claim_id
      and claimed.consumer_id = ontahi_test_consume_task_event.consumer_id
    for update;
-  if not found or delivery.lease_until is null or delivery.lease_until <= clock_timestamp()
+  if not found or delivery.lease_until is null or delivery.lease_until <= rpc_task_fixture.now()
     then return null;
   end if;
 
@@ -333,7 +339,14 @@ begin
       'deliveryId', delivery.id, 'subscriptionId', delivery.subscription_id,
       'attempt', delivery.attempt, 'claimId', delivery.claim_id,
       'consumerId', delivery.consumer_id, 'leaseExpiresAt', delivery.lease_until
-    )
+    ) || case when occurrence #>> '{causation,kind}' = 'ingress' then
+      jsonb_build_object('ingress', jsonb_strip_nulls(jsonb_build_object(
+        'provider', occurrence #> '{causation,provider}',
+        'receivedAt', occurrence #> '{causation,receivedAt}',
+        'event', nullif(occurrence #>> '{causation,event}', ''),
+        'deliveryId', nullif(occurrence #>> '{causation,deliveryId}', '')
+      )))
+    else '{}'::jsonb end
   );
   update rpc_task_fixture.executions as task
      set status = 'running', revision = task.revision + 1, checkpoint = resumed
@@ -341,7 +354,7 @@ begin
   if not found then raise exception 'Task checkpoint could not be advanced'; end if;
 
   update rpc_task_fixture.deliveries as claimed
-     set state = 'acknowledged', acknowledged_at = clock_timestamp(),
+     set state = 'acknowledged', acknowledged_at = rpc_task_fixture.now(),
          claim_id = null, consumer_id = null, lease_until = null
    where claimed.id = delivery.id;
   if not found then raise exception 'Event delivery could not be acknowledged'; end if;
@@ -400,7 +413,7 @@ as $$
     'status', task.status, 'checkpoint', task.checkpoint, 'result', task.result,
     'runtime', jsonb_build_object('name', '${deferredTaskRuntimeName}'),
     'trigger', jsonb_build_object('cause', 'system'),
-    'updatedAt', statement_timestamp()
+    'updatedAt', rpc_task_fixture.now()
   );
 $$;
 
@@ -416,7 +429,7 @@ as $$
   select rpc_task_fixture.checkpoint_source(task)
     from rpc_task_fixture.executions as task
    where task.id = execution_id and task.owner = worker_id
-     and task.epoch = expected_epoch and task.lease_until > statement_timestamp();
+     and task.epoch = expected_epoch and task.lease_until > rpc_task_fixture.now();
 $$;
 
 create function public.ontahi_test_list_checkpoint_runs(task_ids text[], page_size integer)
@@ -431,7 +444,7 @@ as $$
     from (
       select task.id, task.task_id, task.run_id
         from rpc_task_fixture.executions as task
-       where task.task_id = any(task_ids) and (task.lease_until is null or task.lease_until <= statement_timestamp())
+       where task.task_id = any(task_ids) and (task.lease_until is null or task.lease_until <= rpc_task_fixture.now())
          and (task.status in ('queued', 'running') or (
            task.status = 'waiting' and task.checkpoint ? 'eventWait' and exists (
              select 1 from rpc_task_fixture.deliveries as delivery
@@ -440,7 +453,7 @@ as $$
               and delivery.wait_id = task.checkpoint #>> '{eventWait,id}'
               and rpc_task_fixture.matches_wait(task.checkpoint -> 'eventWait', event.event)
               and (delivery.state = 'pending'
-                   or (delivery.state = 'claimed' and delivery.lease_until <= statement_timestamp()))
+                   or (delivery.state = 'claimed' and delivery.lease_until <= rpc_task_fixture.now()))
            )
          ))
        order by task.id
@@ -479,7 +492,7 @@ begin
          owner = case when next_status in ('completed', 'waiting', 'failed', 'cancelled') then null else task.owner end,
          lease_until = case when next_status in ('completed', 'waiting', 'failed', 'cancelled') then null else task.lease_until end
    where task.id = execution_id and task.owner = worker_id and task.epoch = expected_epoch
-     and task.lease_until > clock_timestamp()
+     and task.lease_until > rpc_task_fixture.now()
    returning * into execution;
   if not found then return null; end if;
   return rpc_task_fixture.checkpoint_source(execution);

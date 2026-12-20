@@ -516,8 +516,7 @@ provides default RPCs and separates producer and worker privileges. The host bin
 identities to those roles and keeps the checkpoint schema private. The
 [clean database proof](../../packages/supabase/src/tasks/checkpoint-worker.migration.integration.test.ts)
 uses only PostgREST for admission, execution, retained Event recovery, and outcome inspection.
-The [waits migration](../../packages/supabase/migrations/002-checkpoint-waits.sql)
-adds database-clock Timer claims and atomic Interaction responses. The same clean
+The worker migration also installs database-clock Timer claims and atomic Interaction responses. The same clean
 database proof parks both waits from real checkpoints, then competes for their
 continuations through PostgREST. The host authorizes each Interaction response
 before submitting it with producer credentials.
@@ -535,8 +534,7 @@ TaskStorage and resumes it through the new worker. The
 also transfers one never-claimed retained delivery from the default PostgreSQL Event
 tables. The test preserves the run ref, rejects an in-flight delivery without
 retiring the old run, and verifies exclusive consumption of the original occurrence
-through PostgREST. The [Timer extension](../../packages/supabase/migrations/005-legacy-timer-checkpoint-pilot.sql)
-preserves the original deadline and ref, retires the legacy run, and uses the same
+through PostgREST. The same pilot migrates Timers and preserves the original deadline and ref, retires the legacy run, and uses the same
 database-clock claim as newly parked Timers. The PostgREST proof checks discovery
 and claims before and after the deadline. Migrating active runs and admission keys
 remains open.
