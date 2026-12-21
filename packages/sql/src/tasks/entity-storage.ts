@@ -18,6 +18,7 @@ import { runFencedCheckpoint } from './checkpoint-driver.js';
 import type { CheckpointPersistence } from './checkpoint-persistence.js';
 import {
   createEntityTaskPersistence,
+  entityHostTaskRuntimeName,
   runEntityTaskWorker,
   TaskExecutionEntity,
   type EntityTaskGraphStorage,
@@ -87,6 +88,7 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
   const definitions = new Map<string, TaskDefinition<any, any>>();
   let createExecutionContext: TaskRuntimeHostOptions['createExecutionContext'];
   let eventHost: TaskRuntimeHostOptions['events'];
+  const renewalIntervalMs = Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)));
   const tasks = {
     storage: binding.control,
     executor: {
@@ -100,7 +102,19 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
         const runtime = createInProcessTaskRuntime({
           storage: binding.control,
           deferExplicitExecution: true,
-          allowImplicitExecution: true,
+          implicitExecution: {
+            runtimeName: entityHostTaskRuntimeName,
+            run: (ref, execute) =>
+              runFencedCheckpoint({
+                persistence: {
+                  ...binding.checkpointPersistence,
+                  claim: binding.claimHostExecution,
+                },
+                ref,
+                renewalIntervalMs,
+                execute: attempt => execute(binding.makeTaskStorage(attempt)).pipe(Effect.as(true)),
+              }).pipe(Effect.asVoid),
+          },
           createExecutionContext,
         });
         return {
@@ -121,9 +135,7 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
       return runFencedCheckpoint({
         persistence: binding.checkpointPersistence,
         ref,
-        renewalIntervalMs: renew
-          ? Math.min(2_147_483_647, Math.max(1, Math.floor(leaseMs / 3)))
-          : undefined,
+        renewalIntervalMs: renew ? renewalIntervalMs : undefined,
         execute: attempt => {
           const worker = createInProcessTaskRuntime({
             storage: binding.makeTaskStorage(attempt),
@@ -140,9 +152,7 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
     });
 
   const driveNextCheckpoint = (renew: boolean) =>
-    definitions.size
-      ? binding.runNextCheckpoint(ref => driveCheckpoint(ref, renew))
-      : Effect.succeed(undefined);
+    binding.runNextCheckpoint(ref => driveCheckpoint(ref, renew));
 
   return {
     storage: binding.storage,

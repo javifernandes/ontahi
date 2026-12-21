@@ -171,6 +171,8 @@ execution Entities, and retained Events use the configured SQL database. Start a
 wait for **Waiting…**, restart the server, then click **Simulate ready**. The restarted checkpoint
 worker resumes the same execution. Durable Operations without an explicit checkpoint definition,
 such as `TodoList.completeAll`, run in the host and record their runs in Entity storage.
+If the host stops renewing its lease, the checkpoint worker marks the run as failed with an
+ambiguous outcome. Check whether its effects committed before retrying.
 
 Runs created by the previous TaskStorage remain in their original tables. Set
 `TODO_TASK_STORAGE=legacy` when opening an existing database to finish those runs before switching.

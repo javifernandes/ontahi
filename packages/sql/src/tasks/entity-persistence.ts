@@ -117,6 +117,14 @@ const metadata = (source: TaskRunSource) => ({
   subjectId: source.subject?.id ?? null,
 });
 
+export const entityHostTaskRuntimeName = 'entity-host-task';
+
+const isHostExecution = (source: TaskRunSource) =>
+  source.runtime?.name === entityHostTaskRuntimeName;
+
+const releasesLease = (source: TaskRunSource) =>
+  source.status !== 'running' && !(isHostExecution(source) && source.status === 'waiting');
+
 const canClaim = (
   { checkpoint, runtime, status }: TaskRunSource,
   currentTime: number,
@@ -266,7 +274,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         new Date(currentTime).toISOString(),
       );
       // A second writer can change the row after the read in a READ COMMITTED transaction.
-      const parked = source.status !== 'running';
+      const parked = releasesLease(source);
       const delta = yield* graph.runEntityMutationCommand(
         mutations.updateSelection(
           byIdentity(ref)
@@ -289,7 +297,8 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
   const createOn = (graph: GraphRuntime, input: TaskRunCreateInput) =>
     Effect.gen(function* () {
       if (yield* read(graph, input)) return yield* Effect.fail(duplicateTaskRunFailure(input));
-      const createdAt = new Date(now()).toISOString();
+      const createdAtMs = now();
+      const createdAt = new Date(createdAtMs).toISOString();
       const source: TaskRunSource = {
         ...input,
         input: input.input,
@@ -298,17 +307,18 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         createdAt,
         updatedAt: createdAt,
       };
+      const hosted = isHostExecution(source);
       yield* graph
         .runEntityMutationCommand(
           mutations.create({
             id: JSON.stringify([input.taskId, input.runId]),
             ...metadata(source),
             createdAt,
-            owner: null,
-            epoch: 0,
+            owner: hosted ? owner : null,
+            epoch: hosted ? 1 : 0,
             revision: 0,
             observationSequence: 0,
-            leaseUntil: 0,
+            leaseUntil: hosted ? createdAtMs + leaseMs : 0,
             source,
           }),
         )
@@ -372,7 +382,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
               write.pipe(
                 Effect.tap(source =>
                   Effect.sync(() => {
-                    if (source && source.status !== 'running') lease.settled = true;
+                    if (source && releasesLease(source)) lease.settled = true;
                   }),
                 ),
               ),
@@ -416,7 +426,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
                 .pipe(
                   Effect.tap(source =>
                     Effect.sync(() => {
-                      if (source.status !== 'running') lease.settled = true;
+                      if (releasesLease(source)) lease.settled = true;
                     }),
                   ),
                 ),
@@ -658,6 +668,40 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
     },
   };
 
+  const claimHostExecution: CheckpointPersistence['claim'] = ref =>
+    read(storage.createRuntime(), ref).pipe(
+      retryStorageConflict,
+      Effect.flatMap(record =>
+        record &&
+        isHostExecution(record.source) &&
+        record.source.status === 'queued' &&
+        ownsLease(record, { id: record.id, epoch: 1 }, now())
+          ? Effect.succeed({ lease: { id: record.id, epoch: 1 } })
+          : Effect.fail(entityTaskLeaseLost),
+      ),
+      Effect.mapError(asTaskFailure),
+    );
+
+  const failExpiredHostExecution = (ref: TaskRunIdentity) =>
+    storage
+      .createRuntime()
+      .transaction(graph =>
+        patchOn(graph, ref, ({ source }) => {
+          if (!isHostExecution(source) || !['queued', 'running', 'waiting'].includes(source.status))
+            return undefined;
+          return {
+            status: 'failed',
+            completedAt: new Date(now()).toISOString(),
+            error: {
+              code: 'task_effect_outcome_ambiguous',
+              message:
+                'The execution host stopped renewing its lease. Check its effects before retrying.',
+            },
+          };
+        }),
+      )
+      .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+
   const runNextCheckpoint = (
     execute: (ref: TaskRunIdentity) => Effect.Effect<boolean, TaskFailure>,
   ) =>
@@ -668,6 +712,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       );
       const eligible = selection(Execution, row => row.status.in(['queued', 'running']))
         .or(eventHostActive ? selection(Execution, row => row.status.eq('waiting')) : dueTimers)
+        .or(selection(Execution, row => row.status.eq('waiting')).and(row => row.leaseUntil.gt(0)))
         .and(row => row.leaseUntil.lte(cutoff))
         .and(row => row.createdAt.lte(new Date(cutoff).toISOString()));
       const pageSize = 32;
@@ -695,9 +740,12 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
           )
           .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
         for (const { source } of candidates) {
-          if (!canClaim(source, cutoff, eventHostActive)) continue;
           const ref = { taskId: source.taskId, runId: source.runId };
-          if (yield* execute(ref)) return ref;
+          if (isHostExecution(source)) {
+            if (yield* failExpiredHostExecution(ref)) return ref;
+          } else if (canClaim(source, cutoff, eventHostActive) && (yield* execute(ref))) {
+            return ref;
+          }
         }
         if (candidates.length < pageSize) return undefined;
         cursor = candidates[candidates.length - 1];
@@ -718,6 +766,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         retainedEventDelivery !== undefined || (enabled && retainedEvents !== undefined);
     },
     checkpointPersistence,
+    claimHostExecution,
     runNextCheckpoint,
   };
 };

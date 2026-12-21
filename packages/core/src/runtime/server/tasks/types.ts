@@ -358,8 +358,6 @@ export type TaskConfig = {
 export type InProcessTaskExecutorOptions = {
   /** Persist explicit Tasks for an external worker. */
   deferExplicitExecution?: boolean;
-  /** Allow Tasks without an explicit checkpoint definition to run in this host. */
-  allowImplicitExecution?: boolean;
   sleep?: (milliseconds: number) => Promise<void>;
   createRunId?: () => string;
   onBackgroundError?: (error: unknown) => void;
@@ -373,6 +371,14 @@ export type InProcessTasksOptions = InProcessTaskExecutorOptions &
 export type InProcessTaskRuntimeOptions = InProcessTaskExecutorOptions &
   TaskRuntimeHostOptions & {
     storage: TaskStorage;
+    /** Run a non-checkpointed Task with host-owned persistence. */
+    implicitExecution?: {
+      runtimeName: string;
+      run(
+        ref: TaskRunIdentity,
+        execute: (writes: Pick<TaskStorage, 'update'>) => Effect.Effect<void, TaskFailure>,
+      ): Effect.Effect<void, TaskFailure>;
+    };
     /** The external worker can atomically claim a persisted timer and resume its checkpoint. */
     supportsDurableTimers?: boolean;
     readTimerClock?: () => Promise<number>;

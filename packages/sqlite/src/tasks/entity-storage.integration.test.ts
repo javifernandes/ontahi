@@ -2,9 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ontahi } from '@ontahi/core/runtime/server';
+import { defineTask, ontahi } from '@ontahi/core/runtime/server';
 import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks';
-import { Effect } from 'effect';
+import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
 
 import {
@@ -78,6 +78,76 @@ it.skipIf(!native)('rolls back SQLite task schema changes on initialization fail
     database.exec('DROP TABLE ontahi_task_executions');
     expect(() => createSqliteEntityTaskPersistence({ database })).not.toThrow();
   }),
+);
+
+it.skipIf(!native)(
+  'marks an expired host execution for reconciliation without replaying its effects',
+  () =>
+    withDatabase(async open => {
+      let clock = 100;
+      const first = createSqliteEntityTasks({
+        database: open(),
+        now: () => clock,
+        leaseMs: 30_000,
+      });
+      const second = createSqliteEntityTasks({
+        database: open(),
+        now: () => clock,
+        leaseMs: 30_000,
+      });
+      for (const binding of [first, second]) binding.storage.bindEntities([binding.entity]);
+
+      const started = await Effect.runPromise(Deferred.make<void>());
+      const finish = await Effect.runPromise(Deferred.make<string>());
+      let executions = 0;
+      const task = defineTask({
+        id: 'Fixture.hostOnly',
+        run: () =>
+          Effect.gen(function* () {
+            executions += 1;
+            yield* Deferred.succeed(started, undefined);
+            return yield* Deferred.await(finish);
+          }),
+      });
+      const runtime = first.tasks.executor!.createRuntime(first.tasks.storage);
+      const ref = await Effect.runPromise(runtime.start(task, {}));
+      try {
+        await Effect.runPromise(Deferred.await(started).pipe(Effect.timeout('5 seconds')));
+        clock = 30_099;
+        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toBeUndefined();
+        expect(await Effect.runPromise(runtime.getSnapshot(ref))).toMatchObject({
+          status: 'running',
+        });
+        clock = 30_100;
+        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toEqual({
+          taskId: ref.taskId,
+          runId: ref.runId,
+        });
+        const failed = await Effect.runPromise(
+          runtime.observe!(ref).pipe(Stream.take(1), Stream.runCollect),
+        );
+        expect(Chunk.toReadonlyArray(failed)).toMatchObject([
+          { status: 'failed', error: { code: 'task_effect_outcome_ambiguous' } },
+        ]);
+        await expect(
+          Effect.runPromise(
+            first.checkpointPersistence.write(
+              ref,
+              { id: JSON.stringify([ref.taskId, ref.runId]), epoch: 1 },
+              { status: 'completed', result: 'late' },
+            ),
+          ),
+        ).rejects.toThrow(/lease/i);
+        await Effect.runPromise(Deferred.succeed(finish, 'late'));
+        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toBeUndefined();
+        expect(executions).toBe(1);
+        expect(await Effect.runPromise(runtime.getSnapshot(ref))).toMatchObject({
+          status: 'failed',
+        });
+      } finally {
+        await Effect.runPromise(Deferred.succeed(finish, 'cleanup'));
+      }
+    }),
 );
 
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
