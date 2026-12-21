@@ -162,7 +162,7 @@ unless the execution boundary enforces that all relevant effects go through decl
 - [Core ingress admission](../../packages/core/src/runtime/server/durable-ingress.integration.test.ts)
   records distinct request, delivery, admission key, and run identities for concurrent repeats
   and observes the created and reused dispositions.
-- [Todo Express PostgreSQL export](../../examples/todo-express/src/postgres-durable-export.integration.test.ts)
+- [Todo Express SQL export](../../examples/todo-express/src/sql-durable-export.integration.test.ts)
   uses the existing `TodoList.export` definition behind an authenticated fixture webhook. A
   separate worker persists the Event wait; a recreated worker completes the same run once after
   duplicate callbacks while the worker was offline.

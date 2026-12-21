@@ -6,7 +6,7 @@ import {
 } from '@ontahi/core';
 import { createMysqlDataGraphStorage } from '@ontahi/mysql/data-graph';
 import { createMysqlEventRuntime } from '@ontahi/mysql/events';
-import { createMysqlTaskStorage } from '@ontahi/mysql/tasks';
+import { createMysqlEntityTasks, createMysqlTaskStorage } from '@ontahi/mysql/tasks';
 import { createPostgresDataGraphStorage } from '@ontahi/postgres/data-graph';
 import { createPostgresEventRuntime } from '@ontahi/postgres/events';
 import { createPostgresEntityTasks, createPostgresTaskStorage } from '@ontahi/postgres/tasks';
@@ -107,12 +107,14 @@ const mysqlPool = (() => {
 })();
 
 // Existing databases can keep their current TaskStorage until their runs have been migrated.
-export const todoEntityTasks =
-  postgresPool &&
-  process.env.TODO_TASK_STORAGE === 'entities' &&
-  process.env.TODO_TASK_RUNTIME !== 'langgraph'
-    ? await createPostgresEntityTasks({ pool: postgresPool, retainedEvents: true })
-    : undefined;
+const createConfiguredEntityTasks = async () => {
+  if (process.env.TODO_TASK_STORAGE === 'legacy' || process.env.TODO_TASK_RUNTIME === 'langgraph')
+    return undefined;
+  if (postgresPool) return createPostgresEntityTasks({ pool: postgresPool, retainedEvents: true });
+  if (mysqlPool) return createMysqlEntityTasks({ pool: mysqlPool, retainedEvents: true });
+  return undefined;
+};
+export const todoEntityTasks = await createConfiguredEntityTasks();
 
 const createDefaultStorage = () => {
   if (todoEntityTasks) return todoEntityTasks.storage;

@@ -615,17 +615,17 @@ parks a summary on a Timer, changes the Journal count, closes the browser with a
 and reopens the same profile. A new runtime completes the original execution and saves
 one summary with the checkpointed count. The profile starts from a separate demo database.
 
-#### 177b.2 Todo Express PostgreSQL Entity binding pilot
+#### 177b.2 Todo Express PostgreSQL and MySQL Entity binding pilot
 
-The opt-in `TODO_TASK_STORAGE=entities` profile uses the PostgreSQL Entity binding
-for the Todo graph, execution records, and retained Events. The export integration
+Todo Express uses the configured SQL Entity binding by default on PostgreSQL and MySQL
+for the Todo graph, execution records, and retained Events. The shared PostgreSQL and MySQL export
 proof admits `TodoList.export` through Express, parks it on a retained Event, and
 closes the worker connection. Fresh workers race to continue the saved checkpoint.
 The original reference completes once. `TodoList.completeAll` still runs inline
 in the host with its run recorded in the shared storage.
 
-Application migration of existing Todo runs, MySQL adoption, and external executor
-adoption remain open.
+Applications with existing Todo runs can select `TODO_TASK_STORAGE=legacy` to finish them.
+Demo databases can start clean. External executor adoption remains open.
 
 ### Naming at the boundary
 

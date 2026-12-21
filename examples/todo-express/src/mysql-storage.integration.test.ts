@@ -58,6 +58,7 @@ it('runs Todo graph mutations and preserves tags and ordering across Express hos
           env: {
             ...process.env,
             TODO_STORAGE: 'mysql',
+            TODO_TASK_STORAGE: phase === 'read' ? undefined : 'legacy',
             DATABASE_URL: uri,
             TODO_AUTH_MODE: 'disabled',
           },
