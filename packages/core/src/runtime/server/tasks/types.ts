@@ -358,6 +358,8 @@ export type TaskConfig = {
 export type InProcessTaskExecutorOptions = {
   /** Persist explicit Tasks for an external worker. */
   deferExplicitExecution?: boolean;
+  /** Allow Tasks without an explicit checkpoint definition to run in this host. */
+  allowImplicitExecution?: boolean;
   sleep?: (milliseconds: number) => Promise<void>;
   createRunId?: () => string;
   onBackgroundError?: (error: unknown) => void;

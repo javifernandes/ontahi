@@ -100,6 +100,7 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
         const runtime = createInProcessTaskRuntime({
           storage: binding.control,
           deferExplicitExecution: true,
+          allowImplicitExecution: true,
           createExecutionContext,
         });
         return {

@@ -1,13 +1,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 
-import { createEntityRef, createInMemoryDataGraphStorage } from '@ontahi/core';
-import {
-  createTaskDefinitionFromDurableDomainOperation,
-  inProcessTasks,
-  ontahi,
-} from '@ontahi/core/runtime/server';
-import { createPostgresEventRuntime } from '@ontahi/postgres/events';
-import { createPostgresTaskStorage, createPostgresTaskWorker } from '@ontahi/postgres/tasks';
+import { createEntityRef } from '@ontahi/core';
+import { ontahi } from '@ontahi/core/runtime/server';
+import { taskEventWaitSubscriptionId } from '@ontahi/core/runtime/server/tasks';
+import { createPostgresEntityTasks } from '@ontahi/postgres/tasks';
 import { ontahiExpress } from '@ontahi/runtime-express';
 import { Chunk, Deferred, Effect, Stream } from 'effect';
 import express from 'express';
@@ -33,57 +29,49 @@ it('starts TodoList.export through Express and resumes it once in a new PostgreS
     .withExposedPorts(5432)
     .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
     .start();
-  const pool = new Pool({
+  const connection = {
     host: container.getHost(),
     port: container.getMappedPort(5432),
     database: 'todo_export_test',
     user: 'postgres',
     password: 'fixture',
-  });
+  };
+  const pool = new Pool(connection);
   try {
     const migrations = new URL('../migrations/', import.meta.url);
     const files = (await readdir(migrations)).filter(file => file.endsWith('.sql')).sort();
     for (const file of files) {
       await pool.query(await readFile(new URL(file, migrations), 'utf8'));
     }
-    const declarations = [TodoListExportReady] as const;
-    const storage = createPostgresTaskStorage({ pool });
-    const app = ontahi({
-      storage: createInMemoryDataGraphStorage({
-        dataset: { TodoList: [{ id: 'list-inbox', name: 'Inbox', color: '#f5ddd5' }] },
-      }),
-      tasks: inProcessTasks({ storage, deferExplicitExecution: true }),
-      eventRuntime: createPostgresEventRuntime({ pool }),
-      events: [TodoListCreated, TodoListCompleted, ...declarations],
-      capabilities: { runtime: { model: { provider: undefined } } },
-      entities: [TodoList, TodoItem, TodoItemSchedule, Tag],
-    });
-    const operation = app.graph
-      .listDurableDomainOperations()
-      .find(entry => entry.id === 'TodoList.export');
-    const task = createTaskDefinitionFromDurableDomainOperation(
-      operation as Parameters<typeof createTaskDefinitionFromDurableDomainOperation>[0],
+    await pool.query(
+      `INSERT INTO todo_lists (id, name, color) VALUES ('list-inbox', 'Inbox', '#f5ddd5')`,
     );
-    const execution = task.execution!;
-    const step = execution.steps['wait-for-export']!;
-    const continuations = vi.fn();
-    const observedTask = {
-      ...task,
-      execution: {
-        ...execution,
-        steps: {
-          ...execution.steps,
-          'wait-for-export': {
-            run: (args: Parameters<typeof step.run>[0]) => {
-              if (args.event) continuations(args.event.occurrenceId);
-              return step.run(args);
-            },
-          },
-        },
-      },
+    const mount = async (database: Pool) => {
+      const binding = await createPostgresEntityTasks({ pool: database, retainedEvents: true });
+      const app = ontahi({
+        storage: binding.storage,
+        tasks: binding.tasks,
+        eventRuntime: binding.eventRuntime,
+        events: [TodoListCreated, TodoListCompleted, TodoListExportReady],
+        capabilities: { runtime: { model: { provider: undefined } } },
+        entities: [TodoList, TodoItem, TodoItemSchedule, Tag, binding.entity],
+      });
+      return { app, binding };
     };
-    const createWorker = () =>
-      createPostgresTaskWorker({ pool, tasks: [observedTask], events: { declarations } });
+    const { app, binding } = await mount(pool);
+    const storage = binding.tasks.storage;
+    const withWorker = async <A>(
+      use: (worker: Awaited<ReturnType<typeof mount>>['binding']) => Promise<A>,
+    ) => {
+      const workerPool = new Pool(connection);
+      try {
+        const { binding: worker } = await mount(workerPool);
+        return await use(worker);
+      } finally {
+        await workerPool.end();
+      }
+    };
+    const runOnce = () => withWorker(worker => Effect.runPromise(worker.runNextCheckpoint()));
 
     vi.spyOn(app.graph, 'listHttpIngress').mockReturnValue([
       {
@@ -156,6 +144,20 @@ it('starts TodoList.export through Express and resumes it once in a new PostgreS
       const [queued] = await Effect.runPromise(storage.listRecent());
       const ref = { taskId: queued!.taskId, runId: queued!.runId };
       expect(queued?.status).toBe('queued');
+      const completeAll = app.resolveOperation('TodoList.completeAll');
+      expect(completeAll).toBeDefined();
+      const inline = await app.invokeOperation(completeAll!, { list: input.list });
+      expect(inline.ok).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const runs = await Effect.runPromise(storage.listRecent());
+            const run = runs.find(run => run.taskId === 'TodoList.completeAll');
+            return { status: run?.status, error: run?.error };
+          },
+          { timeout: 5_000 },
+        )
+        .toEqual({ status: 'completed', error: undefined });
       const subscribed = await Effect.runPromise(Deferred.make<void>());
       const observeController = new AbortController();
       const observation = Effect.runPromise(
@@ -169,10 +171,16 @@ it('starts TodoList.export through Express and resumes it once in a new PostgreS
       );
       try {
         await Effect.runPromise(Deferred.await(subscribed).pipe(Effect.timeout('5 seconds')));
-        expect(await createWorker().runOnce()).toEqual(ref);
+        expect(await runOnce()).toEqual(ref);
         await expect(app.getTaskSnapshot(ref)).resolves.toMatchObject({
           status: 'waiting',
           waitingOn: { eventId: TodoListExportReady.id },
+        });
+
+        await expect(Effect.runPromise(storage.loadSource(ref))).resolves.toMatchObject({
+          ...ref,
+          status: 'waiting',
+          checkpoint: { state: { step: 'wait-for-export', requestId } },
         });
 
         const output = { requestId, url: 'https://example.test/todo-export.zip' };
@@ -185,14 +193,21 @@ it('starts TodoList.export through Express and resumes it once in a new PostgreS
           occurrences.push(occurrenceId);
         }
         expect(new Set(occurrences).size).toBe(2);
-        const results = await Promise.all([createWorker().runOnce(), createWorker().runOnce()]);
+        const results = await Promise.all([runOnce(), runOnce()]);
         expect(results.filter(Boolean)).toEqual([ref]);
-        expect(continuations).toHaveBeenCalledExactlyOnceWith(occurrences[0]);
+        await expect(runOnce()).resolves.toBeUndefined();
         await expect(app.getTaskSnapshot(ref)).resolves.toMatchObject({
           ...ref,
           status: 'completed',
           result: { url: output.url },
         });
+        const inspection = binding.eventRuntime?.deliveryInspection;
+        if (!inspection) throw new Error('Expected retained Event delivery inspection');
+        const subscription = taskEventWaitSubscriptionId(ref, `todo-list-export:${requestId}`);
+        const deliveries = await inspection.inspect(subscription, { limit: 10 });
+        expect(deliveries.filter(delivery => delivery.state === 'acknowledged')).toEqual([
+          expect.objectContaining({ occurrenceId: occurrences[0], attempt: 1 }),
+        ]);
         expect(Chunk.toReadonlyArray(await observation).map(snapshot => snapshot.status)).toEqual([
           'queued',
           'running',

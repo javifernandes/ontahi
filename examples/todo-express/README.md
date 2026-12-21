@@ -166,11 +166,23 @@ TodoListExportReady received · todo-export-fixture
 completed
 ```
 
-PostgreSQL mode composes independent Data Graph, Task Storage, and Event Runtime implementations
-over the host-owned pool. A waiting export checkpoint and its durable Event delivery therefore
-survive an Express process restart; after the server returns, **Simulate ready** resumes the same
-run. This composition does not claim that graph mutations, Task writes, and Event acceptance share
-one transaction.
+To try the Entity-backed PostgreSQL profile in a test database, start the same server with
+`TODO_TASK_STORAGE=entities`:
+
+```sh
+TODO_AUTH_MODE=disabled TODO_TASK_STORAGE=entities pnpm --filter @ontahi/example-todo-express dev:postgres
+```
+
+This profile uses the configured PostgreSQL graph storage for Todo data and Durable Operation
+execution Entities. Start an export, wait for **Waiting…**, restart the server, then click
+**Simulate ready**. The restarted checkpoint worker resumes the same execution. Durable Operations
+without an explicit checkpoint definition, such as `TodoList.completeAll`, run in the host and use
+the same Entity storage for their run records.
+
+Use the Entity profile on a test database or after a planned cutover. Runs created by the previous
+TaskStorage remain in their original tables. Keep their original configuration to finish pending
+runs before switching. `TODO_TASK_RUNTIME=langgraph` continues to use its existing PostgreSQL
+composition.
 
 The fixture is intentionally unavailable in the zero-infrastructure in-memory mode because that
 Event Runtime advertises no durable delivery guarantees.

@@ -9,7 +9,7 @@ import { createMysqlEventRuntime } from '@ontahi/mysql/events';
 import { createMysqlTaskStorage } from '@ontahi/mysql/tasks';
 import { createPostgresDataGraphStorage } from '@ontahi/postgres/data-graph';
 import { createPostgresEventRuntime } from '@ontahi/postgres/events';
-import { createPostgresTaskStorage } from '@ontahi/postgres/tasks';
+import { createPostgresEntityTasks, createPostgresTaskStorage } from '@ontahi/postgres/tasks';
 import { createPool } from 'mysql2/promise';
 import { Pool } from 'pg';
 
@@ -106,7 +106,16 @@ const mysqlPool = (() => {
       });
 })();
 
+// Existing databases can keep their current TaskStorage until their runs have been migrated.
+export const todoEntityTasks =
+  postgresPool &&
+  process.env.TODO_TASK_STORAGE === 'entities' &&
+  process.env.TODO_TASK_RUNTIME !== 'langgraph'
+    ? await createPostgresEntityTasks({ pool: postgresPool, retainedEvents: true })
+    : undefined;
+
 const createDefaultStorage = () => {
+  if (todoEntityTasks) return todoEntityTasks.storage;
   if (process.env.TODO_STORAGE === 'postgres') {
     return createPostgresDataGraphStorage({ pool: postgresPool! });
   }
@@ -116,16 +125,20 @@ const createDefaultStorage = () => {
   return createTodoInMemoryStorage();
 };
 export const defaultStorage = createDefaultStorage();
-export const todoEventRuntime = postgresPool
-  ? createPostgresEventRuntime({ pool: postgresPool })
-  : mysqlPool
-    ? createMysqlEventRuntime({ pool: mysqlPool })
-    : undefined;
-export const todoTaskStorage = postgresPool
-  ? createPostgresTaskStorage({ pool: postgresPool })
-  : mysqlPool
-    ? createMysqlTaskStorage({ pool: mysqlPool })
-    : undefined;
+export const todoEventRuntime =
+  todoEntityTasks?.eventRuntime ??
+  (postgresPool
+    ? createPostgresEventRuntime({ pool: postgresPool })
+    : mysqlPool
+      ? createMysqlEventRuntime({ pool: mysqlPool })
+      : undefined);
+export const todoTaskStorage =
+  todoEntityTasks?.tasks.storage ??
+  (postgresPool
+    ? createPostgresTaskStorage({ pool: postgresPool })
+    : mysqlPool
+      ? createMysqlTaskStorage({ pool: mysqlPool })
+      : undefined);
 
 export const createTodoDataGraphRuntime = (): DataGraphExecutionRuntime<unknown> =>
   defaultStorage.createRuntime();

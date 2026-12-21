@@ -144,6 +144,7 @@ export const createInProcessTaskRuntime = ({
   createExecutionContext,
   events,
   deferExplicitExecution = false,
+  allowImplicitExecution = false,
   supportsDurableTimers = false,
   readTimerClock,
   withEventWaitTransaction = (_ref, work) => work(),
@@ -784,8 +785,10 @@ export const createInProcessTaskRuntime = ({
         const parsedInput = yield* validateTaskInput(task, input);
         const runId = options?.runId ?? createConfiguredRunId();
         const ref = { taskId: task.id, runId };
+        const deferred =
+          deferExplicitExecution && (!allowImplicitExecution || task.execution !== undefined);
         let initialCheckpoint: TaskExecutionCheckpoint | undefined;
-        if (deferExplicitExecution) {
+        if (deferred) {
           const state = task.execution?.initial(parsedInput);
           if (!isTaskExecutionState(state)) {
             return yield* Effect.fail(
@@ -838,7 +841,7 @@ export const createInProcessTaskRuntime = ({
           ...toTaskRunRef(snapshot),
           ...(options?.admission ? { admission: 'created' } : {}),
         };
-        if (deferExplicitExecution) return startedRef;
+        if (deferred) return startedRef;
         const source = yield* storage.loadSource(ref);
         const context = createTaskContext(task, source);
         const operationContext = createTaskOperationContext(
