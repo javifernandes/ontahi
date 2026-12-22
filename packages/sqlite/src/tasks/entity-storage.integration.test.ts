@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { defineTask, ontahi } from '@ontahi/core/runtime/server';
 import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks';
+import { entityHostTaskRuntimeName } from '@ontahi/sql/tasks/persistence';
 import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
 
@@ -95,7 +96,8 @@ it.skipIf(!native)(
         now: () => clock,
         leaseMs: 30_000,
       });
-      for (const binding of [first, second]) binding.storage.bindEntities([binding.entity]);
+      for (const binding of [first, second])
+        ontahi({ storage: binding.storage, entities: [binding.entity], tasks: binding.tasks });
 
       const started = await Effect.runPromise(Deferred.make<void>());
       const finish = await Effect.runPromise(Deferred.make<string>());
@@ -119,10 +121,10 @@ it.skipIf(!native)(
           status: 'running',
         });
         clock = 30_100;
-        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toEqual({
-          taskId: ref.taskId,
-          runId: ref.runId,
-        });
+        const results = await Promise.all(
+          [first, second].map(binding => Effect.runPromise(binding.runNextCheckpoint())),
+        );
+        expect(results.filter(Boolean)).toEqual([{ taskId: ref.taskId, runId: ref.runId }]);
         const failed = await Effect.runPromise(
           runtime.observe!(ref).pipe(Stream.take(1), Stream.runCollect),
         );
@@ -148,6 +150,28 @@ it.skipIf(!native)(
         await Effect.runPromise(Deferred.succeed(finish, 'cleanup'));
       }
     }),
+);
+
+it.skipIf(!native)('keeps a queued host execution reserved for its admitting host', () =>
+  withDatabase(async open => {
+    const options = { now: () => 100, leaseMs: 30_000 };
+    const owner = createSqliteEntityTaskPersistence({ database: open(), ...options });
+    const contender = createSqliteEntityTaskPersistence({ database: open(), ...options });
+    const ref = { taskId: 'Fixture.hostOnly', runId: 'queued' };
+    await Effect.runPromise(
+      owner.control.create({
+        ...ref,
+        runtime: { name: entityHostTaskRuntimeName },
+      }),
+    );
+    await expect(Effect.runPromise(contender.claimHostExecution(ref))).rejects.toThrow(/lease/i);
+    const claim = await Effect.runPromise(owner.claimHostExecution(ref));
+    expect(claim?.lease).toBeDefined();
+    await Effect.runPromise(
+      owner.checkpointPersistence.write(ref, claim!.lease!, { status: 'running' }),
+    );
+    await expect(Effect.runPromise(owner.claimHostExecution(ref))).rejects.toThrow(/lease/i);
+  }),
 );
 
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
