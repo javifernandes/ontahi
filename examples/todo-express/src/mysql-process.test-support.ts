@@ -17,7 +17,7 @@ import { Effect } from 'effect';
 
 import { createTodoExpressApp } from './application.js';
 import { TodoApplication, TodoItem, TodoList, Tag } from './graph.js';
-import { defaultStorage } from './storage.js';
+import { defaultStorage, todoEntityTasks } from './storage.js';
 import { todoGraphCommandPolicies } from './todo-command-policies.js';
 
 // Each invocation is a new host process. The parent test supplies an isolated MySQL database.
@@ -28,6 +28,12 @@ await new Promise<void>((resolve, reject) => {
 });
 try {
   if (defaultStorage.kind !== 'mysql') throw new Error('Expected MySQL storage.');
+  if (process.argv[2] === 'read') {
+    assert.ok(todoEntityTasks, 'Expected the default Entity task binding');
+    assert.equal(defaultStorage, todoEntityTasks.storage);
+  } else {
+    assert.equal(todoEntityTasks, undefined, 'Expected the explicit legacy override');
+  }
   const runtime = defaultStorage.createRuntime();
   const dispatch = (
     TodoApplication as unknown as GraphCommandableOntahiApplication

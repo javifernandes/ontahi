@@ -142,7 +142,7 @@ migration.
 
 ### Event-wait fixture
 
-PostgreSQL mode also enables a temporary end-to-end fixture for the durable Event-wait flow. Build
+SQL modes enable a temporary end-to-end fixture for the durable Event-wait flow. For PostgreSQL, build
 the browser once and reset an existing example database so the Event Runtime migration is applied:
 
 ```sh
@@ -152,7 +152,7 @@ pnpm --filter @ontahi/example-todo-express db:reset
 TODO_AUTH_MODE=disabled pnpm --filter @ontahi/example-todo-express dev:postgres
 ```
 
-Open `http://localhost:3001`, create a list if the PostgreSQL database is empty, and open Devtools.
+Open `http://localhost:3001`, create a list if the database is empty, and open Devtools.
 Each list exposes **Export**. It starts `TodoList.export()` and waits for a correlated
 `TodoListExportReady`. Once the UI says **Waiting…**, click **Simulate ready**. That button posts a
 development-only fixture payload with the fixed `x-todo-export-fixture: ready` demo header through
@@ -166,11 +166,17 @@ TodoListExportReady received · todo-export-fixture
 completed
 ```
 
-PostgreSQL mode composes independent Data Graph, Task Storage, and Event Runtime implementations
-over the host-owned pool. A waiting export checkpoint and its durable Event delivery therefore
-survive an Express process restart; after the server returns, **Simulate ready** resumes the same
-run. This composition does not claim that graph mutations, Task writes, and Event acceptance share
-one transaction.
+PostgreSQL and MySQL use the Entity task binding by default. Todo data, Durable Operation
+execution Entities, and retained Events use the configured SQL database. Start an export,
+wait for **Waiting…**, restart the server, then click **Simulate ready**. The restarted checkpoint
+worker resumes the same execution. Durable Operations without an explicit checkpoint definition,
+such as `TodoList.completeAll`, run in the host and record their runs in Entity storage.
+If the host stops renewing its lease, the checkpoint worker marks the run as failed with an
+ambiguous outcome. Check whether its effects committed before retrying.
+
+Runs created by the previous TaskStorage remain in their original tables. Set
+`TODO_TASK_STORAGE=legacy` when opening an existing database to finish those runs before switching.
+`TODO_TASK_RUNTIME=langgraph` continues to use its existing SQL composition.
 
 The fixture is intentionally unavailable in the zero-infrastructure in-memory mode because that
 Event Runtime advertises no durable delivery guarantees.
@@ -185,8 +191,8 @@ pnpm --filter @ontahi/example-todo-express db:mysql:start
 pnpm --filter @ontahi/example-todo-express dev:mysql
 ```
 
-`TODO_STORAGE=mysql` composes independent MySQL Data Graph, Task Storage, and Event Runtime
-implementations. The local host uses `TODO_MYSQL_PASSWORD` on port 33069;
+`TODO_STORAGE=mysql` uses the MySQL Entity binding over the host-owned pool.
+The local host uses `TODO_MYSQL_PASSWORD` on port 33069;
 `DATABASE_URL` can instead supply a complete connection URI. Keep the same password when restarting
 a database with an existing volume; generate a new one only for a new database. The MySQL Compose profile owns a separate named volume and initializes it
 from `migrations-mysql/`. Those SQL files own graph, Event, and Task tables, foreign keys, edge uniqueness, and a trigger
@@ -352,8 +358,7 @@ Boolean composition refines that same value without creating a UI-only filter la
 
 ## How the application fits together
 
-1. [`src/storage.ts`](./src/storage.ts) selects graph storage and, in PostgreSQL mode, independently
-   composes PostgreSQL Task Storage and Event Runtime over the same host-owned pool. The host owns
+1. [`src/storage.ts`](./src/storage.ts) selects the graph storage and composes the Entity task binding and Event Runtime over the host-owned pool in SQL modes. The host owns
    physical mappings, migrations, database connection, process lifetime, and error reporting.
 2. [`src/todo.ts`](./src/todo.ts) exports the `TodoList`, `TodoItem`, and `Tag`
    declarations, including their identities, relations, write Operations, and durable Operation.
@@ -361,7 +366,7 @@ Boolean composition refines that same value without creating a UI-only filter la
    read surface and the Relationship Command policy exposes only `TodoItem.tags` link/unlink plus
    `TodoList.items` move.
 3. [`src/graph.ts`](./src/graph.ts) is the single composition root. `ontahi(...)` binds storage,
-   `inProcessTasks({ storage })`, the notification Capability, and the public entities into the complete
+   the configured Task Runtime, the notification Capability, and the public entities into the complete
    `TodoApplication` used by reflection, execution, tasks, ingress, and code generation. Task
    executor and storage can be configured separately when durable state must outlive the process.
 4. [`src/application.ts`](./src/application.ts) mounts the Operation and graph-read bridges plus an

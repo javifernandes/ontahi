@@ -144,6 +144,7 @@ export const createInProcessTaskRuntime = ({
   createExecutionContext,
   events,
   deferExplicitExecution = false,
+  implicitExecution,
   supportsDurableTimers = false,
   readTimerClock,
   withEventWaitTransaction = (_ref, work) => work(),
@@ -165,8 +166,11 @@ export const createInProcessTaskRuntime = ({
 
     return pending ? { ...snapshot, interaction: pending } : snapshot;
   };
+  const implicitWrites = new Map<string, Pick<typeof storage, 'update'>>();
+  const updateSource = (ref: TaskRunIdentity, patch: Partial<TaskRunSource>) =>
+    Effect.suspend(() => (implicitWrites.get(keyOf(ref)) ?? storage).update(ref, patch));
   const update = (ref: TaskRunIdentity, patch: Partial<TaskRunSource>) =>
-    storage.update(ref, patch).pipe(Effect.tap(taskRuns.publish));
+    updateSource(ref, patch).pipe(Effect.tap(taskRuns.publish));
   let resumeEventWait: (source: TaskRunSource) => boolean;
   const observeEventWait = (source: TaskRunSource) => {
     const wait = source.checkpoint?.eventWait;
@@ -321,7 +325,7 @@ export const createInProcessTaskRuntime = ({
     const key = keyOf(ref);
     pendingInteractions.set(key, pending);
 
-    return storage.update(ref, { status: 'waiting' }).pipe(
+    return updateSource(ref, { status: 'waiting' }).pipe(
       Effect.map(withPendingInteraction),
       Effect.tap(taskRuns.publish),
       Effect.tapError(() => Effect.sync(() => pendingInteractions.delete(key))),
@@ -784,8 +788,10 @@ export const createInProcessTaskRuntime = ({
         const parsedInput = yield* validateTaskInput(task, input);
         const runId = options?.runId ?? createConfiguredRunId();
         const ref = { taskId: task.id, runId };
+        const managed = task.execution ? undefined : implicitExecution;
+        const deferred = deferExplicitExecution && !managed;
         let initialCheckpoint: TaskExecutionCheckpoint | undefined;
-        if (deferExplicitExecution) {
+        if (deferred) {
           const state = task.execution?.initial(parsedInput);
           if (!isTaskExecutionState(state)) {
             return yield* Effect.fail(
@@ -807,7 +813,9 @@ export const createInProcessTaskRuntime = ({
           subject: options?.subject,
           ...(initialCheckpoint
             ? { checkpoint: initialCheckpoint, runtime: { name: deferredTaskRuntimeName } }
-            : {}),
+            : managed
+              ? { runtime: { name: managed.runtimeName } }
+              : {}),
         };
         let snapshot;
         if (options?.admission) {
@@ -838,7 +846,7 @@ export const createInProcessTaskRuntime = ({
           ...toTaskRunRef(snapshot),
           ...(options?.admission ? { admission: 'created' } : {}),
         };
-        if (deferExplicitExecution) return startedRef;
+        if (deferred) return startedRef;
         const source = yield* storage.loadSource(ref);
         const context = createTaskContext(task, source);
         const operationContext = createTaskOperationContext(
@@ -923,7 +931,19 @@ export const createInProcessTaskRuntime = ({
           }),
         );
 
-        void runWithOperationContext(background, operationContext, effect =>
+        const work = managed
+          ? managed.run(ref, writes =>
+              Effect.acquireUseRelease(
+                Effect.sync(() => implicitWrites.set(keyOf(ref), writes)),
+                () => background,
+                () =>
+                  Effect.sync(() => {
+                    implicitWrites.delete(keyOf(ref));
+                  }),
+              ),
+            )
+          : background;
+        void runWithOperationContext(work, operationContext, effect =>
           Effect.runPromise(effect).catch(error => onBackgroundError?.(error)),
         );
         return startedRef;
@@ -1058,9 +1078,14 @@ export const createInProcessTaskRuntime = ({
       Stream.unwrap(
         Effect.gen(function* () {
           const source = yield* storage.loadSource(ref);
-          if (source.runtime?.name === deferredTaskRuntimeName && storage.observeSnapshots) {
+          if (storage.observeSnapshots && source.runtime?.name === deferredTaskRuntimeName)
             return storage.observeSnapshots(ref);
-          }
+          if (
+            storage.observeSnapshots &&
+            implicitExecution &&
+            source.runtime?.name === implicitExecution.runtimeName
+          )
+            return storage.observeSnapshots(ref).pipe(Stream.map(withPendingInteraction));
           recoverExplicitExecution(source);
           recoverEventWait(source);
           const snapshot = withPendingInteraction(yield* storage.getSnapshot(ref));

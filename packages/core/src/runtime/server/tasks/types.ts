@@ -371,6 +371,14 @@ export type InProcessTasksOptions = InProcessTaskExecutorOptions &
 export type InProcessTaskRuntimeOptions = InProcessTaskExecutorOptions &
   TaskRuntimeHostOptions & {
     storage: TaskStorage;
+    /** Run a non-checkpointed Task with host-owned persistence. */
+    implicitExecution?: {
+      runtimeName: string;
+      run(
+        ref: TaskRunIdentity,
+        execute: (writes: Pick<TaskStorage, 'update'>) => Effect.Effect<void, TaskFailure>,
+      ): Effect.Effect<void, TaskFailure>;
+    };
     /** The external worker can atomically claim a persisted timer and resume its checkpoint. */
     supportsDurableTimers?: boolean;
     readTimerClock?: () => Promise<number>;

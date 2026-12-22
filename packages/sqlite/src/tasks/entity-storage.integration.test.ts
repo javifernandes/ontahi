@@ -2,9 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ontahi } from '@ontahi/core/runtime/server';
+import { defineTask, ontahi } from '@ontahi/core/runtime/server';
 import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks';
-import { Effect } from 'effect';
+import { entityHostTaskRuntimeName } from '@ontahi/sql/tasks/persistence';
+import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
 
 import {
@@ -77,6 +78,99 @@ it.skipIf(!native)('rolls back SQLite task schema changes on initialization fail
     ).toEqual([{ name: 'ontahi_task_executions' }]);
     database.exec('DROP TABLE ontahi_task_executions');
     expect(() => createSqliteEntityTaskPersistence({ database })).not.toThrow();
+  }),
+);
+
+it.skipIf(!native)(
+  'marks an expired host execution for reconciliation without replaying its effects',
+  () =>
+    withDatabase(async open => {
+      let clock = 100;
+      const first = createSqliteEntityTasks({
+        database: open(),
+        now: () => clock,
+        leaseMs: 30_000,
+      });
+      const second = createSqliteEntityTasks({
+        database: open(),
+        now: () => clock,
+        leaseMs: 30_000,
+      });
+      for (const binding of [first, second])
+        ontahi({ storage: binding.storage, entities: [binding.entity], tasks: binding.tasks });
+
+      const started = await Effect.runPromise(Deferred.make<void>());
+      const finish = await Effect.runPromise(Deferred.make<string>());
+      let executions = 0;
+      const task = defineTask({
+        id: 'Fixture.hostOnly',
+        run: () =>
+          Effect.gen(function* () {
+            executions += 1;
+            yield* Deferred.succeed(started, undefined);
+            return yield* Deferred.await(finish);
+          }),
+      });
+      const runtime = first.tasks.executor!.createRuntime(first.tasks.storage);
+      const ref = await Effect.runPromise(runtime.start(task, {}));
+      try {
+        await Effect.runPromise(Deferred.await(started).pipe(Effect.timeout('5 seconds')));
+        clock = 30_099;
+        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toBeUndefined();
+        expect(await Effect.runPromise(runtime.getSnapshot(ref))).toMatchObject({
+          status: 'running',
+        });
+        clock = 30_100;
+        const results = await Promise.all(
+          [first, second].map(binding => Effect.runPromise(binding.runNextCheckpoint())),
+        );
+        expect(results.filter(Boolean)).toEqual([{ taskId: ref.taskId, runId: ref.runId }]);
+        const failed = await Effect.runPromise(
+          runtime.observe!(ref).pipe(Stream.take(1), Stream.runCollect),
+        );
+        expect(Chunk.toReadonlyArray(failed)).toMatchObject([
+          { status: 'failed', error: { code: 'task_effect_outcome_ambiguous' } },
+        ]);
+        await expect(
+          Effect.runPromise(
+            first.checkpointPersistence.write(
+              ref,
+              { id: JSON.stringify([ref.taskId, ref.runId]), epoch: 1 },
+              { status: 'completed', result: 'late' },
+            ),
+          ),
+        ).rejects.toThrow(/lease/i);
+        await Effect.runPromise(Deferred.succeed(finish, 'late'));
+        await expect(Effect.runPromise(second.runNextCheckpoint())).resolves.toBeUndefined();
+        expect(executions).toBe(1);
+        expect(await Effect.runPromise(runtime.getSnapshot(ref))).toMatchObject({
+          status: 'failed',
+        });
+      } finally {
+        await Effect.runPromise(Deferred.succeed(finish, 'cleanup'));
+      }
+    }),
+);
+
+it.skipIf(!native)('keeps a queued host execution reserved for its admitting host', () =>
+  withDatabase(async open => {
+    const options = { now: () => 100, leaseMs: 30_000 };
+    const owner = createSqliteEntityTaskPersistence({ database: open(), ...options });
+    const contender = createSqliteEntityTaskPersistence({ database: open(), ...options });
+    const ref = { taskId: 'Fixture.hostOnly', runId: 'queued' };
+    await Effect.runPromise(
+      owner.control.create({
+        ...ref,
+        runtime: { name: entityHostTaskRuntimeName },
+      }),
+    );
+    await expect(Effect.runPromise(contender.claimHostExecution(ref))).rejects.toThrow(/lease/i);
+    const claim = await Effect.runPromise(owner.claimHostExecution(ref));
+    expect(claim?.lease).toBeDefined();
+    await Effect.runPromise(
+      owner.checkpointPersistence.write(ref, claim!.lease!, { status: 'running' }),
+    );
+    await expect(Effect.runPromise(owner.claimHostExecution(ref))).rejects.toThrow(/lease/i);
   }),
 );
 

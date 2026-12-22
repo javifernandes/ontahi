@@ -10,7 +10,7 @@ import {
 import { langGraphTasks } from '@ontahi/runtime-langgraph';
 
 import { createTodoModelRuntime, todoModelApproval } from './command-chat/runtime.js';
-import { defaultStorage, todoEventRuntime, todoTaskStorage } from './storage.js';
+import { defaultStorage, todoEntityTasks, todoEventRuntime, todoTaskStorage } from './storage.js';
 import {
   Tag,
   TodoItem,
@@ -111,13 +111,19 @@ export const TodoApplication = ontahi({
   tasks:
     todoTaskRuntime === 'langgraph'
       ? langGraphTasks({ storage: todoTaskStorage })
-      : inProcessTasks({ storage: todoTaskStorage }),
+      : (todoEntityTasks?.tasks ?? inProcessTasks({ storage: todoTaskStorage })),
   capabilities: {
     runtime: {
       model: { provider: todoCommandProvider },
     },
   },
-  entities: [TodoList, Tag, TodoItem, TodoItemSchedule],
+  entities: [
+    TodoList,
+    Tag,
+    TodoItem,
+    TodoItemSchedule,
+    ...(todoEntityTasks ? [todoEntityTasks.entity] : []),
+  ],
   events: [TodoListCreated, TodoListCompleted, TodoListExportReady],
 });
 
