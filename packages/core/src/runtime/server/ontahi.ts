@@ -865,6 +865,7 @@ export const ontahi = <
   const createGraphReadDispatcher: ApplicationGraphReadDispatcherFactory = policies => {
     return createDataGraphReadDispatcher({
       policies,
+      scopeEntities: semanticEntities,
       relationSelections: options.storage.graphReadCapabilities?.relationSelections,
       execute: (read, mode) => {
         const runtime = createDataGraphRuntime();

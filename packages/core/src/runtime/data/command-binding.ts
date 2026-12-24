@@ -2,6 +2,8 @@ import type { Effect } from 'effect';
 
 import { GraphCommand, type GraphCommandSpec } from '../../model/command/command.js';
 import type { AnyEntityDefinition } from '../../model/entity/definition.js';
+import type { EntityRef } from '../../model/entity/ref/model.js';
+import type { EntitySelectionSource } from '../../model/query/selection-ast.js';
 
 export type GraphCommandExecutor<TError = never, TOptions = undefined> = {
   run<TResult = void>(
@@ -25,6 +27,10 @@ export type BoundGraphCommand<
   TOptions = undefined,
 > = GraphCommand<TEntity, TPayload, TResult> & {
   named: (name: string) => BoundGraphCommand<TEntity, TPayload, TResult, TError, TOptions>;
+  guardedBy: (
+    target: EntityRef<TEntity['name']>,
+    scope: EntitySelectionSource<TEntity>,
+  ) => BoundGraphCommand<TEntity, TPayload, TResult, TError, TOptions>;
   exec: () => ExecutableGraphCommand<TResult, TError, TOptions>;
   run: (options?: TOptions) => Effect.Effect<TResult, TError>;
 };
@@ -57,6 +63,24 @@ export const bindGraphCommand = <
   );
 
   return Object.assign(command, {
+    guardedBy: (target: EntityRef<TEntity['name']>, scope: EntitySelectionSource<TEntity>) => {
+      const spec = command.build();
+      if (
+        spec.authorization ||
+        spec.operation !== 'update' ||
+        scope.root.name !== spec.root.name ||
+        scope.expression.kind !== 'relation-image'
+      ) {
+        throw new TypeError('Expected an unguarded update and a relation image for its target.');
+      }
+      return createBoundGraphCommand<TEntity, TPayload, TResult, TError, TOptions>(
+        {
+          ...spec,
+          authorization: { target, scope: scope.expression },
+        },
+        executor,
+      );
+    },
     named: (name: string) =>
       createBoundGraphCommand<TEntity, TPayload, TResult, TError, TOptions>(
         {

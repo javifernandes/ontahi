@@ -340,6 +340,46 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
   };
 
   return {
+    compileRelationScope: (
+      scope: Extract<SelectionExpression, { kind: 'relation-image' }>,
+      mapping: SqlEntityMapping,
+      mappings: readonly SqlEntityMapping[],
+      values: unknown[],
+      sourceLockClause: (quotedAlias: string) => string,
+    ) => {
+      parseGraphSchema(
+        graphSchema.selection(mapping.entity, {
+          entities: mappings.map(entry => entry.entity),
+        }),
+        { kind: 'selection', entityName: mapping.entity.name, expression: scope },
+      );
+      let alias = 0;
+      return compileRelationImage(
+        scope,
+        mapping,
+        {
+          mappings,
+          qualifier: mapping.table,
+          nextAlias: () => {
+            let name: string;
+            do {
+              name = `__ontahi_guard_${alias++}`;
+            } while (mappings.some(entry => entry.table === name));
+            return name;
+          },
+          sourceLockClause,
+        },
+        dialect,
+        (expression, source, qualifier) =>
+          compileSqlSelectionTree(expression, source, values, compileSqlSelectionLeaf, 'guard', {
+            mappings,
+            qualifier,
+            nextAlias: () => {
+              throw new TypeError('Nested guard');
+            },
+          }),
+      );
+    },
     compileQuery: compileSqlQuery,
     compileSelection: compileSqlSelection,
     compileSelectionWith: compileSqlSelectionWith,

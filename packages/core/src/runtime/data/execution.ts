@@ -61,7 +61,16 @@ export const createDataGraphExecutor = <
   runCommandEffect: <TResult = void>(
     command: GraphCommandSpec<any, any, TResult>,
     options?: TCommandOptions,
-  ) => Effect.suspend(() => getRuntime().runCommand(command, options)),
+  ) =>
+    Effect.suspend(() => {
+      const runtime = getRuntime();
+      if (!command.authorization) return runtime.runCommand(command, options);
+      return runtime.runGuardedUpdate
+        ? runtime.runGuardedUpdate(command, options)
+        : Effect.die(
+            new TypeError('The current transaction runtime does not support guarded updates.'),
+          );
+    }),
 });
 
 export type DataGraphExecutor<
