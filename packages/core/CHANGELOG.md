@@ -1,5 +1,60 @@
 # @ontahi/core
 
+## 1.0.0-alpha.36
+
+### Minor Changes
+
+- 33ea801: Compose mounted execution targets with explicit Operation placements and defaults through a
+  transport-neutral topology API.
+- f21fc47: Infer singleton topology targets and graph storage bindings, and display connected runtimes with their shared storage in Devtools.
+- 2673160: Derive topology inspection targets and Operation placements from declarative composition while the host supplies authorized runtime observations.
+- 09c53b6: Allow an Entity-backed host to run Tasks without an explicit checkpoint definition while dispatching explicit checkpoint Tasks to its worker. Both use the same Task persistence.
+- 33ea801: Add a transport-neutral resolver for explicit Operation placement in trusted runtime composition.
+- 17d91be: Reflect authorized storage nodes and graph persistence bindings in runtime topology snapshots and Devtools.
+- 2673160: Include known client connections in authorized topology snapshots and render a selectable connection diagram in Devtools.
+- 612c0a8: Add an authorized, read-only Runtime Protocol topology query and an opt-in Topology view in Devtools.
+
+### Patch Changes
+
+- 344eb30: Share the logical Task retry and backoff policy with browser checkpoint hosts.
+- cc665b8: Expose shared operation declaration, ref materialization, and UnitOfWork primitives for runtime hosts.
+- 344eb30: Expose browser-safe Event declaration and Task Event wait helpers to runtime hosts.
+- 61fc32a: Export the canonical relationship fact validator so browser snapshot storage can validate persisted links.
+
+  Reuse the entity mutation lifecycle across runtimes so browser relationship writes honor declared deletion policies.
+
+- 344eb30: Share external-reference Task effect reconciliation with browser hosts and allow runtime Activity to reflect supported Task capabilities.
+- 344eb30: Expose Task interaction materialization and response validation to browser runtime hosts.
+- c91f340: Expose the Task snapshot projection and contract types to browser runtime hosts.
+
+  Add a persisted publication marker to browser Task runtime references so cancellation and lease
+  takeover respect publication already in progress.
+
+- c481cae: Add opt-in Entity-backed TaskStorage for explicit Durable Operation checkpoints in SQLite, PostgreSQL, and MySQL, with recoverable worker leases and support for durable Interaction and timer waits. The same-store retained Event profile commits delivery acknowledgement together with the execution checkpoint.
+
+  Add explicit atomic Event publication for business Operations when the Graph and retained Event runtime share a SQLite, PostgreSQL, or MySQL transaction.
+
+  The Entity-backed task binding supports idempotent admission and retains ordered snapshots across hosts.
+
+- bfbf1c0: Allow receiver-owned relational Selections to scope Graph Read. Reuse a bounded membership
+  Selection as a guard for an exact-target update in an atomic Operation, with native in-memory
+  and PostgreSQL execution and fail-closed provider capability checks.
+
+  Successful guarded updates notify transaction-local observers and record only the changed
+  target for committed observers. SQL membership guards preserve equality against null.
+
+- 108a313: Expose portable Entity checkpoint persistence and task execution primitives so the same durable execution records and fencing contract can be used in browser hosts.
+- 108a313: Expose the shared Task Interaction access-denied diagnostic for browser checkpoint hosts and reject invalid approval decisions. IndexedDB Entity workers can park an Interaction and resume the saved checkpoint after one actor-authorized response wins the claim.
+- 108a313: Expose transaction-scoped retained Event delivery for Entity checkpoint hosts. The IndexedDB worker can persist the Event consumption and resume checkpoint in one commit and recover either cleanly after a rollback.
+- 108a313: Share validation of durable Timer instants between server and browser checkpoint workers. The IndexedDB Entity worker can park a Timer and resume its saved checkpoint when due.
+- 4a076a5: Expose the browser-safe Task Storage adapter and record helpers for runtime hosts.
+- 2042d07: Expose the portable Task checkpoint step and the shared Effect context and runtime telemetry helpers through the Operation host entry point.
+- 108a313: Expose the shared checkpoint-state validator to browser hosts. The Gratitude Journal demonstrates explicit Durable Operations through Entity-backed IndexedDB checkpoints.
+- f2e6dcf: Allow authorized Runtime Protocol hosts to return optional placement evidence with an Operation response.
+- 233416a: Add a read-only Runtime Protocol activity snapshot and optional Devtools display for immediate
+  Operations tracked by a shared runtime.
+- c708828: Compare nested Task Event correlation objects independently of JSON key order.
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes

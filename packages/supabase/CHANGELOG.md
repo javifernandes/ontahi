@@ -1,5 +1,48 @@
 # @ontahi/supabase
 
+## 1.0.0-alpha.36
+
+### Patch Changes
+
+- f4cc267: Add a Supabase checkpoint migration for durable Timers and Interaction responses. Workers can park and resume both kinds of waits using only PostgREST.
+- f4cc267: Package an installable SQL migration for the PostgREST checkpoint worker. The migration provides separate worker and producer roles, fenced checkpoint writes, and atomic settlement of retained Events.
+- f4cc267: Package an optional PostgREST migration pilot for TaskStorage runs waiting on an Interaction. The migration preserves the execution ref and prevents the old binding from resuming a transferred checkpoint.
+- f4cc267: Extend the PostgREST migration pilot to a legacy TaskStorage run waiting on one retained Event. Preserve the run and delivery identities and retire the legacy delivery in the same transaction.
+- f4cc267: Extend the PostgREST migration pilot to legacy TaskStorage runs parked on a Timer. Preserve the checkpoint and its original deadline so the target worker resumes it when due.
+- f4cc267: Add a PostgREST checkpoint worker for host-owned RPCs. Share fenced execution and lease renewal with direct SQL, including an ownership-checked load before dispatching a checkpoint step.
+- Updated dependencies [344eb30]
+- Updated dependencies [cc665b8]
+- Updated dependencies [344eb30]
+- Updated dependencies [61fc32a]
+- Updated dependencies [344eb30]
+- Updated dependencies [344eb30]
+- Updated dependencies [c91f340]
+- Updated dependencies [f4cc267]
+- Updated dependencies [33ea801]
+- Updated dependencies [f21fc47]
+- Updated dependencies [2673160]
+- Updated dependencies [c481cae]
+- Updated dependencies [09c53b6]
+- Updated dependencies [bfbf1c0]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [4a076a5]
+- Updated dependencies [2042d07]
+- Updated dependencies [108a313]
+- Updated dependencies [f2e6dcf]
+- Updated dependencies [33ea801]
+- Updated dependencies [17d91be]
+- Updated dependencies [2673160]
+- Updated dependencies [612c0a8]
+- Updated dependencies [233416a]
+- Updated dependencies [f4cc267]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+  - @ontahi/sql@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes

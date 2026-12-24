@@ -1,5 +1,57 @@
 # @ontahi/sql
 
+## 1.0.0-alpha.36
+
+### Patch Changes
+
+- f4cc267: Expose the experimental checkpoint persistence contract used by the Entity-backed Task worker for fenced claims, renewal, and writes. Verify the same lease and retained Event settlement behavior over direct PostgreSQL and a PostgREST RPC prototype.
+- c481cae: Add opt-in Entity-backed TaskStorage for explicit Durable Operation checkpoints in SQLite, PostgreSQL, and MySQL, with recoverable worker leases and support for durable Interaction and timer waits. The same-store retained Event profile commits delivery acknowledgement together with the execution checkpoint.
+
+  Add explicit atomic Event publication for business Operations when the Graph and retained Event runtime share a SQLite, PostgreSQL, or MySQL transaction.
+
+  The Entity-backed task binding supports idempotent admission and retains ordered snapshots across hosts.
+
+- 09c53b6: Allow an Entity-backed host to run Tasks without an explicit checkpoint definition while dispatching explicit checkpoint Tasks to its worker. Both use the same Task persistence.
+- bfbf1c0: Allow receiver-owned relational Selections to scope Graph Read. Reuse a bounded membership
+  Selection as a guard for an exact-target update in an atomic Operation, with native in-memory
+  and PostgreSQL execution and fail-closed provider capability checks.
+
+  Successful guarded updates notify transaction-local observers and record only the changed
+  target for committed observers. SQL membership guards preserve equality against null.
+
+- 108a313: Expose portable Entity checkpoint persistence and task execution primitives so the same durable execution records and fencing contract can be used in browser hosts.
+- 108a313: Share the Entity checkpoint polling loop with browser workers so IndexedDB executions renew their leases and can recover after the owning tab closes.
+- 108a313: Expose transaction-scoped retained Event delivery for Entity checkpoint hosts. The IndexedDB worker can persist the Event consumption and resume checkpoint in one commit and recover either cleanly after a rollback.
+- f4cc267: Add a PostgREST checkpoint worker for host-owned RPCs. Share fenced execution and lease renewal with direct SQL, including an ownership-checked load before dispatching a checkpoint step.
+- Updated dependencies [344eb30]
+- Updated dependencies [cc665b8]
+- Updated dependencies [344eb30]
+- Updated dependencies [61fc32a]
+- Updated dependencies [344eb30]
+- Updated dependencies [344eb30]
+- Updated dependencies [c91f340]
+- Updated dependencies [33ea801]
+- Updated dependencies [f21fc47]
+- Updated dependencies [2673160]
+- Updated dependencies [c481cae]
+- Updated dependencies [09c53b6]
+- Updated dependencies [bfbf1c0]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [108a313]
+- Updated dependencies [4a076a5]
+- Updated dependencies [2042d07]
+- Updated dependencies [108a313]
+- Updated dependencies [f2e6dcf]
+- Updated dependencies [33ea801]
+- Updated dependencies [17d91be]
+- Updated dependencies [2673160]
+- Updated dependencies [612c0a8]
+- Updated dependencies [233416a]
+- Updated dependencies [c708828]
+  - @ontahi/core@1.0.0-alpha.36
+
 ## 1.0.0-alpha.35
 
 ### Patch Changes
