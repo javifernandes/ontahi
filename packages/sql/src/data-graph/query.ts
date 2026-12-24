@@ -136,7 +136,11 @@ export const createSqlQueryCompiler = (dialect: SqlDialect) => {
       );
       return dialect.placeholder(values.length);
     };
-    if (predicate.operator === 'isNull') return `${quotedColumn} IS NULL`;
+    if (
+      predicate.operator === 'isNull' ||
+      (predicate.operator === 'eq' && predicate.value === null)
+    )
+      return `${quotedColumn} IS NULL`;
     if (predicate.operator === 'in') {
       if (predicate.values.length === 0) return 'FALSE';
       const placeholders = predicate.values.map(bind);

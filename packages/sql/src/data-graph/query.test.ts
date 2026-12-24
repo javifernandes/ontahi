@@ -20,6 +20,32 @@ const dialect: SqlDialect = {
 const compiler = createSqlQueryCompiler(dialect);
 
 describe('SQL compiler dialect boundary', () => {
+  it('compiles nullable equality in a membership guard without binding null', () => {
+    const Membership = entity('Membership', {
+      id: field.id(),
+      item: field.ref(Item),
+      revokedAt: field.nullable(field.string()),
+    }).belongsTo('target', Item, { via: 'item' });
+    const membershipMapping = sqlMapping({
+      entity: Membership,
+      table: 'memberships',
+      columns: { id: 'id', item: 'item_id', revokedAt: 'revoked_at' },
+    });
+    const scope = Selection.where(Membership, row => row.id.eq('member-1'))
+      .and(Selection.where(Membership, row => row.revokedAt.eq(null)))
+      .through('target').expression;
+    if (scope.kind !== 'relation-image') throw new Error('Expected a relation image.');
+    const values: unknown[] = [];
+    const sql = compiler.compileRelationScope(
+      scope,
+      mapping,
+      [mapping, membershipMapping],
+      values,
+      () => '',
+    );
+    expect(sql).toContain('[revoked_at] IS NULL');
+    expect(values).toEqual(['member-1']);
+  });
   it('compiles opted-in relation membership without enabling mutation selection compilation', () => {
     const Group = entity('Group', { id: field.id() });
     const Entry = entity('Entry', { id: field.id(), group: field.ref(Group) });

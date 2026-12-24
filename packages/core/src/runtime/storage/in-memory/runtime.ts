@@ -534,6 +534,7 @@ export const createInMemoryDataGraphRuntime = (input: {
               Effect.flatMap(scoped =>
                 executeInMemoryGraphCommandEffect<TResult>(input.dataset, scoped, true),
               ),
+              Effect.tap(() => Effect.sync(observationHub.publish)),
             ),
         }
       : {}),
