@@ -9,6 +9,7 @@ supports:
   - ontahi
   - bookops
 relatedPlans:
+  - ontahi://plans/183-shared-authorization-expressions
   - ontahi://plans/161-authority-scoped-nested-view-materialization
   - ontahi://plans/153a-model-execution-security-and-authorization
   - ontahi://plans/158-semantic-execution-context-governance-and-evidence
@@ -33,6 +34,14 @@ policy opts into exact create/update/delete per Entity, allowlists both mutation
 and requires the deliberately visible `scope: 'all'`. Authority-derived row scope is not a
 read-then-write check: it must later become one atomic intersection with the exact mutation target.
 
+Server-side atomic Operations can attach a relational Selection with
+`update(...).guardedBy(targetRef, scope)`. The first shape accepts a canonical single-field
+target and a belongs-to image whose source uses stored-field equalities. The transaction runtime
+intersects the exact target with the Command's existing Selection and the policy. PostgreSQL locks
+the qualifying source row in the same write statement. A guard miss is `authorization_denied`.
+The binding fails closed outside a transaction runtime that supports guarded updates. This surface
+is separate from the remote Entity Mutation protocol.
+
 Graph Read policy distinguishes selecting, filtering, and ordering a Field. A readable scalar is
 not necessarily authorized for ordering. When an otherwise authorized Query is rejected for its
 ordering, the receiver preserves `access_denied` but identifies the requested Entity and Field in
@@ -54,6 +63,10 @@ path does not itself filter it, and private receiver scopes never enter the call
 View AST. Reusing a target's full Graph Read policy as the Relation node gives direct roots and
 nested materialization the same scope; omitting nested `scope` preserves an explicitly unscoped
 Relation population for compatibility.
+
+An opted-in Graph Read receiver can also scope a root with a relation image against registered
+model definitions. That source may be private to the receiver. It confers no caller filtering,
+projection, or traversal grants, and the intersection is evaluated by the read provider.
 
 To-many targets outside scope are omitted, and nullable to-one targets become `null`. A required
 to-one target that exists but is removed by nested authority rejects the read, preserving both the

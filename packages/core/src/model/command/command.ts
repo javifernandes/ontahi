@@ -1,5 +1,6 @@
 import type { AnyEntityDefinition } from '../entity/definition.js';
 import type { InferEntityMutationRecord } from '../entity/field.js';
+import type { EntityRef } from '../entity/ref/model.js';
 import type { SelectionExpression } from '../query/selection-ast.js';
 
 type EntityMutationFieldName<TEntity extends AnyEntityDefinition> = keyof InferEntityMutationRecord<
@@ -28,6 +29,10 @@ export type GraphCommandSpec<
   upsert?: GraphUpsertOptions<TEntity>;
   returning?: readonly EntityMutationFieldName<TEntity>[];
   cardinality?: 'one' | 'many';
+  authorization?: {
+    target: EntityRef;
+    scope: Extract<SelectionExpression, { kind: 'relation-image' }>;
+  };
 };
 
 export class GraphCommand<TEntity extends AnyEntityDefinition, TPayload = unknown, TResult = void> {

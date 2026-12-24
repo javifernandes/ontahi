@@ -1,7 +1,11 @@
 import { Effect, Stream } from 'effect';
 
-import type { GraphCommandSpec } from '../../../data-graph/command.js';
 import {
+  resolveGraphUpdateAuthorization,
+  type GraphCommandSpec,
+} from '../../../data-graph/command.js';
+import {
+  query,
   resolveQuerySpec,
   type PlainGraphRead,
   type QueryOrView,
@@ -409,6 +413,7 @@ export const createInMemoryDataGraphRuntime = (input: {
   dataset: InMemoryDataset;
   entities?: readonly AnyEntityDefinition[];
   relationships?: RelationshipFact[];
+  transactionScoped?: true;
 }): InMemoryDataGraphRuntime => {
   const relationships = input.relationships ?? [];
   const observationHub = getInMemoryDataGraphObservationHub(input.dataset);
@@ -502,9 +507,37 @@ export const createInMemoryDataGraphRuntime = (input: {
             : new InMemoryDataGraphError('Failed to count in-memory read.', 'read_failed', cause),
       }),
     runCommand: <TResult>(command: GraphCommandSpec<any, any, TResult>) =>
-      executeInMemoryGraphCommandEffect(input.dataset, command).pipe(
-        Effect.tap(() => Effect.sync(observationHub.publish)),
-      ),
+      command.authorization
+        ? Effect.fail(
+            new InMemoryDataGraphError('Use the guarded update boundary.', 'invalid_command'),
+          )
+        : executeInMemoryGraphCommandEffect(input.dataset, command).pipe(
+            Effect.tap(() => Effect.sync(observationHub.publish)),
+          ),
+    ...(input.transactionScoped
+      ? {
+          runGuardedUpdate: <TResult = void>(
+            command: GraphCommandSpec<any, any, TResult>,
+          ): Effect.Effect<TResult, InMemoryDataGraphError> =>
+            Effect.try({
+              try: () => {
+                const guard = resolveGraphUpdateAuthorization(command, input.entities ?? []);
+                const scoped = query(command.root)
+                  .where(() => selectionAnd(command.selection, guard.target, guard.scope))
+                  .build();
+                const lowered = prepareRead(scoped, undefined) as QuerySpec;
+                return { ...command, authorization: undefined, selection: lowered.selection };
+              },
+              catch: cause =>
+                new InMemoryDataGraphError('Invalid guarded update.', 'invalid_command', cause),
+            }).pipe(
+              Effect.flatMap(scoped =>
+                executeInMemoryGraphCommandEffect<TResult>(input.dataset, scoped, true),
+              ),
+              Effect.tap(() => Effect.sync(observationHub.publish)),
+            ),
+        }
+      : {}),
     runEntityMutationCommand: command =>
       executeInMemoryEntityMutationCommandEffect(input.dataset, input.entities ?? [], command).pipe(
         Effect.tap(() => Effect.sync(observationHub.publish)),
@@ -531,6 +564,7 @@ export const createInMemoryDataGraphRuntime = (input: {
         const transactionDataset = structuredClone(input.dataset) as InMemoryDataset;
         const transactionRelationships = structuredClone(relationships) as RelationshipFact[];
         const transactionRuntime = createInMemoryDataGraphRuntime({
+          transactionScoped: true,
           dataset: transactionDataset,
           entities: input.entities,
           relationships: transactionRelationships,

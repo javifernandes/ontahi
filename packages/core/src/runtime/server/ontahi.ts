@@ -36,6 +36,7 @@ import {
   type PortableOperationConditionRegistry,
   type RelationshipCommandExecutionRuntime,
 } from '../../data-graph/index.js';
+import { selectionReferences } from '../../model/query/selection-ast.js';
 import { isRecord } from '../../value/object.js';
 import { executeEntityMutationLifecycle } from '../entity-mutation/lifecycle.js';
 import {
@@ -416,6 +417,31 @@ export const ontahi = <
                         : selectionAll(),
                   }),
                 ),
+              ),
+            );
+        }
+        if (property === 'runGuardedUpdate') {
+          const runGuardedUpdate = target.runGuardedUpdate?.bind(
+            target,
+          ) as AnyDataGraphRuntime['runGuardedUpdate'];
+          if (!runGuardedUpdate) return undefined;
+          return <TResult>(
+            command: Parameters<typeof runGuardedUpdate<TResult>>[0],
+            commandOptions: Parameters<typeof runGuardedUpdate<TResult>>[1],
+          ) =>
+            traceRuntimeEffect(
+              'ontahi.runtime.command',
+              runGuardedUpdate<TResult>(command, commandOptions),
+            ).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (!command.authorization) return;
+                  getCurrentUnitOfWork()?.mutations.changed({
+                    kind: 'selection',
+                    entityName: command.root.name,
+                    expression: selectionReferences([command.authorization.target]),
+                  });
+                }),
               ),
             );
         }
@@ -865,6 +891,7 @@ export const ontahi = <
   const createGraphReadDispatcher: ApplicationGraphReadDispatcherFactory = policies => {
     return createDataGraphReadDispatcher({
       policies,
+      scopeEntities: semanticEntities,
       relationSelections: options.storage.graphReadCapabilities?.relationSelections,
       execute: (read, mode) => {
         const runtime = createDataGraphRuntime();

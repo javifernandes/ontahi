@@ -98,6 +98,19 @@ const createPostgresBaseDataGraphRuntime = (
         executeQuery,
         mapping: mappingFor(registry, command.root),
       }),
+    ...(execution.transactionScoped
+      ? {
+          runGuardedUpdate: <TResult = void>(
+            command: GraphCommandSpec<any, any, TResult>,
+          ): Effect.Effect<TResult, PostgresDataGraphError> =>
+            executePostgresCommand<TResult>({
+              command,
+              executeQuery,
+              mapping: mappingFor(registry, command.root),
+              guardMappings: input.mappings,
+            }),
+        }
+      : {}),
     runEntityMutationCommand: command => {
       const mapping = input.mappings.find(
         candidate => candidate.entity.name === command.entityName,

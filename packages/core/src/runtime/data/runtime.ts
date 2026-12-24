@@ -43,4 +43,8 @@ export interface DataGraphExecutionRuntime<
     command: GraphCommandSpec<any, any, TResult>,
     options?: TCommandOptions,
   ): import('effect').Effect.Effect<TResult, TCommandError>;
+  runGuardedUpdate?<TResult = void>(
+    command: GraphCommandSpec<any, any, TResult>,
+    options?: TCommandOptions,
+  ): import('effect').Effect.Effect<TResult, TCommandError>;
 }

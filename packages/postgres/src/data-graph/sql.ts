@@ -1,6 +1,8 @@
 import {
   lowerEntityReferenceRecord,
   isDerivedFieldDefinition,
+  resolveGraphUpdateAuthorization,
+  selectionAnd,
   type GraphCommandSpec,
 } from '@ontahi/core';
 import { createSqlQueryCompiler, type ParameterizedSql } from '@ontahi/sql';
@@ -46,11 +48,21 @@ const returningClause = (
 export const compilePostgresCommand = (
   command: GraphCommandSpec,
   mapping: PostgresEntityMapping,
+  guardMappings?: readonly PostgresEntityMapping[],
 ): ParameterizedSql => {
   if (command.root !== mapping.entity) {
     throw new Error(`PostgreSQL mapping does not match command root ${command.root.name}.`);
   }
 
+  if (command.authorization && !guardMappings)
+    throw new TypeError('Guarded updates require a transaction-scoped runtime.');
+  const guard =
+    command.authorization && guardMappings
+      ? resolveGraphUpdateAuthorization(
+          command,
+          guardMappings.map(entry => entry.entity),
+        )
+      : undefined;
   const values: unknown[] = [];
   const payloads = Array.isArray(command.payload) ? command.payload : [command.payload];
   for (const payload of payloads) {
@@ -122,7 +134,20 @@ export const compilePostgresCommand = (
     };
   }
 
-  const selection = compilePostgresSelection(command.selection, mapping, values);
+  const selection = compilePostgresSelection(
+    guard ? selectionAnd(command.selection, guard.target) : command.selection,
+    mapping,
+    values,
+  );
+  const lockedScope = guard
+    ? ` AND ${compiler.compileRelationScope(
+        guard.scope,
+        mapping,
+        guardMappings!,
+        values,
+        alias => ` FOR SHARE OF ${alias}`,
+      )}`
+    : '';
   const cardinalityGuard =
     command.cardinality === 'one'
       ? ` AND (SELECT COUNT(*) FROM ${quoteIdentifier(mapping.table)} WHERE ${selection}) = 1`
@@ -145,7 +170,7 @@ export const compilePostgresCommand = (
   return {
     text:
       `UPDATE ${quoteIdentifier(mapping.table)} SET ${assignments.join(', ')}` +
-      ` WHERE ${selection}${cardinalityGuard}${returning}`,
+      ` WHERE ${selection}${cardinalityGuard}${lockedScope}${returning}`,
     values,
   };
 };

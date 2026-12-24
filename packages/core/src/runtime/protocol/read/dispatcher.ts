@@ -1,6 +1,7 @@
 import { Cause, Option, Runtime } from 'effect';
 
 import {
+  graphSchema,
   isDerivedFieldDefinition,
   type AnyEntityDefinition,
   type RelationDefinition,
@@ -15,7 +16,9 @@ import {
   type AnyRelationQueryBuilder,
   type QuerySpec,
 } from '../../../data-graph/query.js';
+import { parseGraphSchema } from '../../../data-graph/schema.js';
 import {
+  hasRelationImage,
   selectionAnd,
   type EntitySelectionSource,
   type SelectionExpression,
@@ -146,6 +149,8 @@ export type CreateGraphReadDispatcherOptions<TAuthority> = {
   readonly execute: GraphReadDispatchExecutor;
   /** Enable v2 only when the executor supports deferred relation-image reads. */
   readonly relationSelections?: true;
+  /** Trusted model definitions for receiver scopes, including private policy dependencies. */
+  readonly scopeEntities?: readonly AnyEntityDefinition[];
   readonly reportError?: (error: unknown) => void;
 };
 
@@ -445,6 +450,24 @@ const resolveNestedScope = <TAuthority>(
   return scoped;
 };
 
+const assertRootScope = (
+  scope: SelectionExpression | undefined,
+  entity: AnyEntityDefinition,
+  entities?: readonly AnyEntityDefinition[],
+) => {
+  if (!scope) return;
+  if (entities && hasRelationImage(scope)) {
+    parseGraphSchema(graphSchema.selection(entity, { entities }), {
+      kind: 'selection',
+      entityName: entity.name,
+      expression: scope,
+    });
+    return;
+  }
+  const invalid = validateGraphReadSelection(scope, entity);
+  if (invalid) throw new Error(invalid.error.message);
+};
+
 const scopeRelationBuilder = <TAuthority>(
   relation: AnyRelationQueryBuilder,
   policy: GraphReadPolicyNode<any, TAuthority>,
@@ -538,6 +561,7 @@ const createRelationSelectionAuthority = <TAuthority>(
   policies: ReadonlyMap<string, GraphReadPolicy<any, TAuthority>>,
   mode: GraphReadMode,
   context: GraphReadDispatchContext<TAuthority>,
+  scopeEntities?: readonly AnyEntityDefinition[],
 ) => {
   const allowsImage: NonNullable<Parameters<typeof allowsSelection>[3]> = (image, target) => {
     const source = policies.get(image.source.entityName);
@@ -558,10 +582,7 @@ const createRelationSelectionAuthority = <TAuthority>(
   ): SelectionExpression => {
     if (!scopes.has(policy.entity.name)) {
       const scope = resolveScope(policy, context);
-      // Policy scopes remain receiver-owned scalar membership in this slice; avoid recursive
-      // policy expansion and never place a mandatory scope inside the caller's NOT operand.
-      const invalid = scope && validateGraphReadSelection(scope, policy.entity);
-      if (invalid) throw new Error(invalid.error.message);
+      assertRootScope(scope, policy.entity, scopeEntities);
       scopes.set(policy.entity.name, scope);
     }
     const scope = scopes.get(policy.entity.name);
@@ -610,6 +631,7 @@ const authorizeGraphRead = <TAuthority>(
   reportError?: (error: unknown) => void,
   relationSelections?: true,
   variants: ReadonlyMap<string, EntityVariantDescriptor> = new Map(),
+  scopeEntities?: readonly AnyEntityDefinition[],
 ): AuthorizedGraphRead => {
   const parsed = parseGraphReadRequest(input);
   if (!parsed.success) return parsed;
@@ -651,6 +673,7 @@ const authorizeGraphRead = <TAuthority>(
     policyByEntityName,
     parsed.request.mode,
     context,
+    scopeEntities,
   );
   const accessError = queryAccessError(
     resolved.query,
@@ -705,7 +728,11 @@ export const createGraphReadDispatcher = <TAuthority = unknown>({
   execute,
   reportError,
   relationSelections,
+  scopeEntities,
 }: CreateGraphReadDispatcherOptions<TAuthority>): GraphReadDispatcher<TAuthority> => {
+  const trustedScopeEntities = relationSelections
+    ? (scopeEntities ?? policies.map(policy => policy.entity))
+    : undefined;
   const policyByEntityName = createGraphReadPolicyRegistry(policies);
   const variants = createReadVariantRegistry(policies);
 
@@ -718,8 +745,7 @@ export const createGraphReadDispatcher = <TAuthority = unknown>({
       if (!policy) return graphReadAccessDenied();
       try {
         const scope = resolveScope(policy, context);
-        const invalidScope = scope && validateGraphReadSelection(scope, policy.entity);
-        if (invalidScope) throw new Error(invalidScope.error.message);
+        assertRootScope(scope, policy.entity, trustedScopeEntities);
         return {
           kind: 'graph-read-capabilities-result',
           entityName: parsed.request.entityName,
@@ -745,6 +771,7 @@ export const createGraphReadDispatcher = <TAuthority = unknown>({
       reportError,
       relationSelections,
       variants,
+      trustedScopeEntities,
     );
     if (!authorized.success) return authorized.error;
 

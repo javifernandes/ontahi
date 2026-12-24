@@ -11,7 +11,12 @@ import type { SqlEntityMapping } from './mapping.js';
 export const compileRelationImage = (
   image: Extract<SelectionExpression, { kind: 'relation-image' }>,
   target: SqlEntityMapping,
-  context: { mappings: readonly SqlEntityMapping[]; qualifier: string; nextAlias: () => string },
+  context: {
+    mappings: readonly SqlEntityMapping[];
+    qualifier: string;
+    nextAlias: () => string;
+    sourceLockClause?: (quotedAlias: string) => string;
+  },
   dialect: SqlDialect,
   compileSource: (
     expression: SelectionExpression,
@@ -74,5 +79,6 @@ export const compileRelationImage = (
       );
     correlation = `${column(sourceAlias, sourceColumn)} = ${column(context.qualifier, targetColumn)}`;
   }
-  return `EXISTS (SELECT 1 FROM ${from} WHERE ${correlation} AND ${membership})`;
+  const lock = context.sourceLockClause?.(quote(sourceAlias)) ?? '';
+  return `EXISTS (SELECT 1 FROM ${from} WHERE ${correlation} AND ${membership}${lock})`;
 };

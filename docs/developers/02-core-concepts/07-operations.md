@@ -94,6 +94,28 @@ the generator form is only sequencing syntax.
 > its constraints and meaning evolve together. Ontahí's bias is to bring links like this out of the
 > architecture's unconscious and into the model.
 
+## Guard a single-receiver update
+
+In an atomic Operation, attach a trusted, receiver-owned relation image to the Command.
+The runtime intersects the Command's Selection with the canonical target Ref and the guard.
+For example, an application can derive `ownerScope` from the same active-membership Selection
+it uses to scope Graph Read.
+
+```ts
+yield *
+  commands
+    .where(workspace => workspace.id.eq(workspaceRef.locator.id))
+    .update({ visibility: 'public' })
+    .guardedBy(workspaceRef, ownerScope)
+    .run();
+```
+
+Construct the scope from the authenticated Principal and server-owned model. In-memory and
+PostgreSQL transaction runtimes support the first form: an image of stored-field equality
+predicates over a belongs-to relation to the target's single-field identity. PostgreSQL locks
+the matching membership row as part of the UPDATE. A target outside the guard yields the
+provider failure `authorization_denied`. Other Commands acquire no policy from this declaration.
+
 ## Use them from Node
 
 ```ts

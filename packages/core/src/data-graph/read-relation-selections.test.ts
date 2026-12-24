@@ -102,6 +102,37 @@ const fixture = () => {
 };
 
 describe('Graph Read v2 relation membership authority', () => {
+  it('intersects a v1 caller negation with a private receiver-only relation scope', async () => {
+    const graph = fixture();
+    const policy = {
+      ...graph.nodePolicy,
+      scope: () => Selection.where(graph.Book, book => book.id.eq('a')).through('nodes'),
+    };
+    const dispatch = createGraphReadDispatcher({
+      policies: [policy],
+      scopeEntities: [graph.Book, graph.Nodes],
+      execute: graph.execute,
+      relationSelections: true,
+    });
+    const request = toGraphReadRequest(
+      Selection.where(graph.Nodes, node => node.type.eq('part'))
+        .not()
+        .toQuery(),
+      'run',
+    );
+    const response = await dispatch(request, graph.context);
+    expect(response).toEqual({
+      kind: 'graph-read-result',
+      value: graph.dataset.Node.filter(row => row.bookId === 'a' && row.type !== 'part'),
+    });
+    expect(JSON.stringify(request)).not.toContain('Book');
+
+    graph.execute.mockClear();
+    const unsupported = createGraphReadDispatcher({ policies: [policy], execute: graph.execute });
+    expect(await unsupported(request, graph.context)).toMatchObject({ kind: 'protocol-error' });
+    expect(graph.execute).not.toHaveBeenCalled();
+  });
+
   it('round-trips canonical data, resolves receiver-owned entities and executes a nested self hop', async () => {
     const graph = fixture();
     expectTypeOf(graph.request).toEqualTypeOf<GraphReadRequestV2>();

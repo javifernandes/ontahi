@@ -13,6 +13,7 @@ import {
   mapRelation,
   mutateEntity,
   query,
+  Selection,
   toGraphCommandRequest,
   toGraphReadRequest,
   type GraphReadPolicy,
@@ -20,12 +21,19 @@ import {
   type InMemoryDataset,
   type RelationshipFact,
 } from '../../data-graph/index.js';
+import {
+  createRuntimeProtocolRequest,
+  RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY,
+  toOperationProtocolRequest,
+} from '../protocol/index.js';
 
 import type { GraphCommandableOntahiApplication, OntahiApplicationBuilder } from './ontahi.js';
+import { createApplicationRuntimeProtocol } from './runtime-protocol.js';
 
 import {
   entity,
   createOperationInvocationDispatcher,
+  createOperationFailure,
   createInMemoryTaskStorage,
   createSystemTaskTrigger,
   defineTaskExecution,
@@ -46,6 +54,107 @@ import {
 } from './index.js';
 
 describe('ontahi application composition root', () => {
+  it('publishes only the target of a committed guarded update', async () => {
+    const WorkspaceRef = defineEntitySchema('GuardedWorkspace', {
+      id: field.id(),
+      visible: field.boolean(),
+    });
+    const Membership = entity({
+      name: 'GuardedMembership',
+      fields: { id: field.id(), workspaceId: field.id() },
+      relations: {
+        workspace: relation.belongsTo(
+          entity.ref('GuardedWorkspace', { fields: WorkspaceRef.fields }),
+          { via: 'workspaceId' },
+        ),
+      },
+    });
+    const Workspace = entity({
+      name: 'GuardedWorkspace',
+      fields: WorkspaceRef.fields,
+      operations: ({ commands, operation }) => ({
+        updateVisibility: operation.atomic({
+          exposure: 'bridge',
+          bridge: {},
+          input: graphSchema.object({ member: field.string(), rollback: field.boolean() }),
+          output: field.boolean(),
+          *run({ member, rollback }) {
+            const target = createEntityRef(WorkspaceRef, { id: 'workspace-1' });
+            const scope = Selection.where(Membership, row => row.id.eq(member)).through(
+              'workspace',
+            );
+            yield* commands
+              .where(row => row.id.eq('workspace-1'))
+              .update({ visible: true })
+              .guardedBy(target, scope)
+              .run()
+              .pipe(Effect.mapError(() => createOperationFailure('guard_denied', 'Guard denied.')));
+            if (rollback)
+              return yield* Effect.fail(
+                createOperationFailure('rolled_back', 'Rollback requested.'),
+              );
+            return true;
+          },
+        }),
+      }),
+    });
+    const dataset = {
+      GuardedWorkspace: [{ id: 'workspace-1', visible: false }],
+      GuardedMembership: [{ id: 'private-membership', workspaceId: 'workspace-1' }],
+    };
+    const application = ontahi({
+      entities: [Workspace, Membership],
+      storage: createInMemoryDataGraphStorage({ dataset }),
+    });
+    const protocol = createApplicationRuntimeProtocol({
+      application,
+      policies: [],
+      projectCommittedMutations: mutations => mutations,
+    });
+    const invoke = (member: string, rollback: boolean) =>
+      protocol.dispatcher(
+        createRuntimeProtocolRequest({
+          id: 'guarded-update',
+          family: 'operation',
+          body: toOperationProtocolRequest({
+            kind: 'invoke',
+            operationId: 'GuardedWorkspace.updateVisibility',
+            input: { member, rollback },
+          }),
+          accepts: [RUNTIME_PROTOCOL_COMMITTED_MUTATIONS_CAPABILITY],
+        }),
+        { principal: null },
+      );
+    for (const [member, rollback] of [
+      ['missing', false],
+      ['private-membership', true],
+    ] as const) {
+      const result = await invoke(member, rollback);
+      expect(result).toMatchObject({ body: { result: { ok: false } } });
+      expect(JSON.stringify(result)).not.toContain('committedMutations');
+      expect(dataset.GuardedWorkspace[0]?.visible).toBe(false);
+    }
+    const applied = await invoke('private-membership', false);
+    expect(applied).toMatchObject({
+      body: { result: { ok: true } },
+      metadata: {
+        committedMutations: {
+          mutations: [
+            {
+              effect: {
+                kind: 'selection-change',
+                selection: {
+                  entityName: 'GuardedWorkspace',
+                  expression: { kind: 'references', refs: [{ locator: { id: 'workspace-1' } }] },
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(applied)).not.toContain('private-membership');
+  });
   it('rejects canonical Operation receivers whose Entity is not registered', () => {
     const External = entity({ name: 'UnregisteredReceiver', fields: { id: field.id() } });
     const Owner = entity({

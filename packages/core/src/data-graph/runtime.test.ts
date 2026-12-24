@@ -3,15 +3,64 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   createInMemoryDataGraphRuntime,
+  createEntityRef,
   createInMemoryDataGraphStorage,
   createUpdateCommandSpec,
   entity,
   field,
   mapEntity,
   query,
+  Selection,
 } from './index.js';
 
 describe('data-graph runtime contract', () => {
+  it('refreshes transaction-local observations after an authorized guarded update', async () => {
+    const Book = entity('GuardedBook', { id: field.id(), title: field.string() });
+    const Membership = entity('BookMembership', {
+      id: field.id(),
+      book: field.ref(Book),
+    }).belongsTo('target', Book, { via: 'book' });
+    const book = createEntityRef(Book, { id: 'book-1' });
+    const runtime = createInMemoryDataGraphStorage({
+      entities: [Book, Membership],
+      dataset: {
+        GuardedBook: [{ id: 'book-1', title: 'Initial' }],
+        BookMembership: [{ id: 'member-1', book: book }],
+      },
+    }).createRuntime();
+    const command = createUpdateCommandSpec(Book, { kind: 'all' }, { title: 'Updated' });
+    const observations: unknown[] = [];
+    await Effect.runPromise(
+      runtime.transaction(child =>
+        Effect.gen(function* () {
+          const observer = yield* Effect.forkScoped(
+            child.observe(query(Book), undefined).pipe(
+              Stream.take(2),
+              Stream.runForEach(value => Effect.sync(() => observations.push(value))),
+            ),
+          );
+          yield* Effect.promise(() => vi.waitFor(() => expect(observations).toHaveLength(1)));
+          const update = (member: string) => {
+            const scope = Selection.where(Membership, row => row.id.eq(member)).through(
+              'target',
+            ).expression;
+            if (scope.kind !== 'relation-image') throw new Error('Expected a relation image.');
+            return child.runGuardedUpdate!({
+              ...command,
+              authorization: { target: book, scope },
+            });
+          };
+          expect((yield* Effect.either(update('missing')))._tag).toBe('Left');
+          yield* update('member-1');
+          yield* Fiber.join(observer).pipe(Effect.timeout('500 millis'));
+        }).pipe(Effect.scoped),
+      ),
+    );
+    expect(observations).toEqual([
+      [{ id: 'book-1', title: 'Initial' }],
+      [{ id: 'book-1', title: 'Updated' }],
+    ]);
+  });
   it('allows the in-memory runtime to satisfy the shared runtime interface', async () => {
     const Book = entity('Book', {
       id: field.id(),

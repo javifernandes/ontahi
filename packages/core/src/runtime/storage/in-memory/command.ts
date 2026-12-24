@@ -16,6 +16,7 @@ import { applySelectionExpression } from './query.js';
 
 export type InMemoryDataGraphFailureReason =
   | 'cardinality_mismatch'
+  | 'authorization_denied'
   | 'entity_mutation_condition_not_met'
   | 'invalid_command'
   | 'relation_constraint_rejected'
@@ -132,7 +133,13 @@ const assertOneAffectedRow = (
   }
 };
 
-const executeMutation = (dataset: InMemoryDataset, command: GraphCommandSpec<any, any, any>) => {
+const executeMutation = (
+  dataset: InMemoryDataset,
+  command: GraphCommandSpec<any, any, any>,
+  requireAuthorizedRow: boolean,
+) => {
+  if (command.authorization)
+    throw new InMemoryDataGraphError('Use the guarded update boundary.', 'invalid_command');
   if (hasRelationImage(command.selection))
     throw new InMemoryDataGraphError(
       'Graph Commands do not yet support relation-image Selections.',
@@ -213,6 +220,8 @@ const executeMutation = (dataset: InMemoryDataset, command: GraphCommandSpec<any
     nextRows = currentRows.filter(row => !matches.has(row));
   }
 
+  if (requireAuthorizedRow && affectedRows.length !== 1)
+    throw new InMemoryDataGraphError('The guarded update was denied.', 'authorization_denied');
   assertOneAffectedRow(command, affectedRows);
   dataset[entityName] = nextRows;
 
@@ -227,9 +236,10 @@ const executeMutation = (dataset: InMemoryDataset, command: GraphCommandSpec<any
 export const executeInMemoryGraphCommandEffect = <TResult>(
   dataset: InMemoryDataset,
   command: GraphCommandSpec<any, any, TResult>,
+  requireAuthorizedRow = false,
 ): Effect.Effect<TResult, InMemoryDataGraphError> =>
   Effect.try({
-    try: () => executeMutation(dataset, command) as TResult,
+    try: () => executeMutation(dataset, command, requireAuthorizedRow) as TResult,
     catch: cause =>
       cause instanceof InMemoryDataGraphError
         ? cause

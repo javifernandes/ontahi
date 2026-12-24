@@ -55,10 +55,13 @@ export const executePostgresCommand = <TResult>(input: {
   command: GraphCommandSpec<any, any, TResult>;
   executeQuery: ExecuteQuery;
   mapping: PostgresEntityMapping;
+  guardMappings?: readonly PostgresEntityMapping[];
 }) =>
   Effect.tryPromise({
     try: () =>
-      input.executeQuery<QueryResultRow>(compilePostgresCommand(input.command, input.mapping)),
+      input.executeQuery<QueryResultRow>(
+        compilePostgresCommand(input.command, input.mapping, input.guardMappings),
+      ),
     catch: cause =>
       new PostgresDataGraphError(
         'PostgreSQL data graph command failed.',
@@ -67,6 +70,11 @@ export const executePostgresCommand = <TResult>(input: {
       ),
   }).pipe(
     Effect.flatMap(result => {
+      if (input.command.authorization && result.rowCount !== 1) {
+        return Effect.fail(
+          new PostgresDataGraphError('The guarded update was denied.', 'authorization_denied'),
+        );
+      }
       if (input.command.cardinality === 'one' && result.rowCount !== 1) {
         return Effect.fail(
           new PostgresDataGraphError(

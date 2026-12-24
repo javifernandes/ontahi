@@ -92,4 +92,28 @@ describe('data-graph executor', () => {
       Effect.runPromise(Stream.runDrain(executor.observeViewStream(query(Book), undefined))),
     ).rejects.toThrow('The current Data Graph runtime does not support Query observation.');
   });
+
+  it('never falls back to a normal write when the runtime cannot enforce a guard', async () => {
+    const runCommand = vi.fn(() => Effect.void);
+    const executor = createDataGraphExecutor(
+      () => ({ runCommand }) as unknown as DataGraphExecutionRuntime,
+    );
+    const command = createUpdateCommandSpec(Book, { kind: 'all' }, { title: 'Updated' });
+    await expect(
+      Effect.runPromise(
+        executor.runCommandEffect({
+          ...command,
+          authorization: {
+            target: { kind: 'entity-ref', entityName: 'Book', locator: { id: 'one' } },
+            scope: {
+              kind: 'relation-image',
+              source: { kind: 'selection', entityName: 'Membership', expression: { kind: 'none' } },
+              relationName: 'book',
+            },
+          },
+        }),
+      ),
+    ).rejects.toThrow('does not support guarded updates');
+    expect(runCommand).not.toHaveBeenCalled();
+  });
 });
