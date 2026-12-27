@@ -627,6 +627,18 @@ in the host with its run recorded in the shared storage.
 Applications with existing Todo runs can select `TODO_TASK_STORAGE=legacy` to finish them.
 Demo databases can start clean. External executor adoption remains open.
 
+#### 177b.3 LangGraph compatibility proof
+
+The [Todo Express restart proof](../../examples/todo-express/src/langgraph-entity-restart.integration.test.ts)
+stores an approval checkpoint for `TodoItem.deleteFromNamedList` in PostgreSQL Entities.
+A replacement LangGraph host with an empty provider checkpointer rebuilds its thread from
+the saved Task checkpoint. Two hosts race to approve the same run. The original ref completes
+and the observation journal contains one completion. Entity Task storage uses its revision
+guard for LangGraph's conditional execution ownership updates.
+
+The proof covers Interaction recovery. SQL Timer and retained Event discovery for LangGraph
+remain open before switching Todo Express's LangGraph profile to the Entity binding.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

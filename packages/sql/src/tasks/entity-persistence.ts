@@ -31,6 +31,7 @@ import {
   type TaskStartAdmission,
   type TaskSnapshot,
 } from '@ontahi/core/runtime/operation-host';
+import { stringifyCanonicalJson } from '@ontahi/core/value/json';
 import { Effect, Schedule, Stream } from 'effect';
 
 import type { CheckpointAttempt } from './checkpoint-driver.js';
@@ -137,6 +138,9 @@ const canClaim = (
     ? status === 'waiting' && checkpoint.timer.dueAtMs <= currentTime
     : status === 'queued' || status === 'running';
 };
+
+const canonicalStoredJson = (value: unknown) =>
+  stringifyCanonicalJson(JSON.parse(JSON.stringify(value ?? null)));
 
 const asTaskFailure = (cause: Error | TaskFailure): TaskFailure =>
   cause instanceof Error ? { reason: 'task_run_store_failed', message: cause.message } : cause;
@@ -271,8 +275,13 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       const source = applyTaskRunSourcePatch(
         record.source,
         proposed,
-        new Date(currentTime).toISOString(),
+        proposed.updatedAt ?? new Date(currentTime).toISOString(),
       );
+      // Lease heartbeats and releases keep the public snapshot unchanged.
+      const observe =
+        proposed.updatedAt !== record.source.updatedAt ||
+        canonicalStoredJson(projectTaskSnapshot(source)) !==
+          canonicalStoredJson(projectTaskSnapshot(record.source));
       // A second writer can change the row after the read in a READ COMMITTED transaction.
       const parked = releasesLease(source);
       const delta = yield* graph.runEntityMutationCommand(
@@ -284,13 +293,13 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
             ...metadata(source),
             source,
             revision: record.revision + 1,
-            observationSequence: record.observationSequence + 1,
+            observationSequence: record.observationSequence + Number(observe),
             ...(parked ? { owner: null, leaseUntil: 0 } : {}),
           },
         ),
       );
       if (!delta.updated.length) return yield* Effect.fail(writeConflict);
-      yield* appendObservation(graph, record, source);
+      if (observe) yield* appendObservation(graph, record, source);
       return source;
     });
 
@@ -437,6 +446,20 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         if (!source) throw entityTaskLeaseLost;
         return source;
       },
+      updateIfStatus: (ref, status, changes, expected) =>
+        patch(ref, ({ source }) => {
+          if (source.status !== status) return undefined;
+          if (
+            expected &&
+            canonicalStoredJson(source.runtime) !== canonicalStoredJson(expected.runtime)
+          )
+            return undefined;
+          if (expected?.leaseState) {
+            const live = Date.parse(source.runtime?.executionLease?.expiresAt ?? '') > now();
+            if (live !== (expected.leaseState === 'live')) return undefined;
+          }
+          return changes;
+        }),
       claim: (ref, kind, waitId, checkpoint) =>
         patch(ref, ({ source }) =>
           source.status === 'waiting' && source.checkpoint?.[kind]?.id === waitId
