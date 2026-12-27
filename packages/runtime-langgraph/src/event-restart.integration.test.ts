@@ -34,6 +34,9 @@ const startWorker = (
     timer: boolean;
     entityBinding: boolean;
     eventDeadline: boolean;
+    claimBarrier?: boolean;
+    timerContinue?: boolean;
+    interruptAfterContinue?: boolean;
     retry?: 'success' | 'exhausted';
     sqlitePath: string;
     tables: {
@@ -64,11 +67,15 @@ const startWorker = (
   const exitBeforeCheckpoint = exited.then(() => {
     throw new Error(`LangGraph worker exited before checkpoint: ${diagnostics}`);
   });
-  const eventPoll = new Promise<void>(resolve => {
-    worker.on('message', message => {
-      if (typeof message === 'object' && message && 'eventPoll' in message) resolve();
+  const signal = (key: string) =>
+    new Promise<void>(resolve => {
+      worker.on('message', message => {
+        if (typeof message === 'object' && message && key in message) resolve();
+      });
     });
-  });
+  const eventPoll = signal('eventPoll');
+  const atClaim = signal('atClaim');
+  const continued = signal('continued');
   const result = Promise.race([
     new Promise<WorkerCheckpoint>(resolve => {
       worker.on('message', message => {
@@ -78,11 +85,14 @@ const startWorker = (
     }),
     exitBeforeCheckpoint,
   ]);
+  void result.catch(() => {});
   return {
     worker,
     result,
     exited,
     waitForEventPoll: () => Promise.race([eventPoll, exitBeforeCheckpoint]),
+    waitForClaim: () => Promise.race([atClaim, exitBeforeCheckpoint]),
+    waitForContinue: () => Promise.race([continued, exitBeforeCheckpoint]),
   };
 };
 
@@ -91,6 +101,7 @@ it.each([
   'event already claimed',
   'entity event',
   'entity timer',
+  'entity timer interrupted',
   'entity event wins',
   'entity deadline wins',
   'timer',
@@ -104,7 +115,9 @@ it.each([
     const retry: 'success' | 'exhausted' | undefined =
       kind === 'retry succeeds' ? 'success' : kind === 'retry exhausts' ? 'exhausted' : undefined;
     const entityBinding = kind.startsWith('entity ');
-    const timer = kind === 'timer' || kind === 'entity timer' || retry !== undefined;
+    const timerContinue = kind === 'entity timer interrupted';
+    const timer =
+      kind === 'timer' || kind === 'entity timer' || timerContinue || retry !== undefined;
     const eventDeadline = kind.endsWith(' wins');
     const eventWins = kind.endsWith('event wins');
     const external = entityBinding ? undefined : process.env.ONTAHI_POSTGRES_TEST_URL;
@@ -149,6 +162,7 @@ it.each([
       const first = startWorker(connectionString, {
         mode: 'wait',
         timer,
+        timerContinue,
         entityBinding,
         eventDeadline,
         retry,
@@ -258,6 +272,7 @@ it.each([
       const replacementOptions = {
         mode: 'resume' as const,
         timer,
+        timerContinue,
         entityBinding,
         eventDeadline,
         retry,
@@ -265,7 +280,12 @@ it.each([
         tables,
         ref,
       };
-      const second = startWorker(connectionString, replacementOptions);
+      const claimBarrier = entityBinding && (timer || eventDeadline) && !timerContinue;
+      let second = startWorker(connectionString, {
+        ...replacementOptions,
+        claimBarrier,
+        interruptAfterContinue: timerContinue,
+      });
       workers.push(second);
       if (kind === 'event' || kind === 'entity event') {
         const competitor = startWorker(connectionString, replacementOptions);
@@ -288,9 +308,20 @@ it.each([
         expect(competitor.worker.pid).not.toBe(second.worker.pid);
         await expect(competitor.exited).resolves.toMatchObject({ code: 0 });
       }
-      if (entityBinding && (timer || eventDeadline)) {
-        const competitor = startWorker(connectionString, replacementOptions);
+      if (timerContinue) {
+        await second.waitForContinue();
+        expect(second.worker.kill('SIGKILL')).toBe(true);
+        await expect(second.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
+        second = startWorker(connectionString, replacementOptions);
+        workers.push(second);
+      }
+      if (claimBarrier) {
+        const competitor = startWorker(connectionString, { ...replacementOptions, claimBarrier });
         workers.push(competitor);
+        await Promise.all([second.waitForClaim(), competitor.waitForClaim()]);
+        expect((await pool.query(`SELECT run_id FROM "${tables.audit}"`)).rows).toEqual([]);
+        second.worker.send('claim');
+        competitor.worker.send('claim');
         await expect(competitor.result).resolves.toMatchObject({
           runId: ref.runId,
           status: 'completed',
@@ -302,7 +333,7 @@ it.each([
         pid: second.worker.pid,
         runId: ref.runId,
         status: retry === 'exhausted' ? 'failed' : 'completed',
-        providerThread: waiting.providerThread,
+        ...(timerContinue ? {} : { providerThread: waiting.providerThread }),
       });
       if (retry === 'exhausted') {
         expect(completed.errorCode).toBe('task_effect_retry_exhausted');

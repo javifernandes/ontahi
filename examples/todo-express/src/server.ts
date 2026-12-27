@@ -15,7 +15,8 @@ if (todoTaskWorker) {
   const polling = todoTaskWorker.pipe(
     Effect.retry({
       schedule: Schedule.exponential('250 millis').pipe(Schedule.intersect(Schedule.recurs(5))),
-      while: error => error.reason === 'task_run_store_failed',
+      while: error =>
+        error.reason === 'task_run_store_failed' || error.reason === 'task_event_store_failed',
     }),
   );
   void Effect.runPromise(polling, { signal: lifetime.signal }).catch(async error => {

@@ -362,6 +362,7 @@ const createLangGraphTaskRuntime = (
           {
             version: 1,
             state: executionState,
+            ...(source.checkpoint?.timerResume ? { timerResume: true } : {}),
             ...(source.checkpoint?.eventResume
               ? { eventResume: source.checkpoint.eventResume }
               : {}),
@@ -713,8 +714,14 @@ const createLangGraphTaskRuntime = (
         return source;
 
       const snapshot = yield* Effect.tryPromise({
-        try: () => pollTaskEventWait(storage, source, host.events?.runtime),
-        catch: toTaskFailure,
+        try: () => {
+          eventDelivery();
+          return pollTaskEventWait(storage, source, host.events?.runtime);
+        },
+        catch: error =>
+          error instanceof Error
+            ? { reason: 'task_event_store_failed', message: error.message }
+            : toTaskFailure(error),
       });
       if (snapshot) yield* projection.publish(snapshot);
       return yield* storage.loadSource(source);

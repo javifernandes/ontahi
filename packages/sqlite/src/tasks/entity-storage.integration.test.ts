@@ -224,8 +224,9 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
       const start = Date.now();
       let clock = start;
       const due = start + 60_000;
+      const database = open();
       const binding = createSqliteEntityTasks({
-        database: open(),
+        database,
         retainedEvents: true,
         now: () => clock,
       });
@@ -309,6 +310,19 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
 
       const occurrence = kind === 'event' ? await publish() : undefined;
       clock = due;
+      if (kind === 'deadline') {
+        database.exec(`
+          CREATE TRIGGER fail_deadline_cancel BEFORE UPDATE OF active ON ontahi_event_subscriptions
+          WHEN NEW.active = 0
+          BEGIN SELECT RAISE(ABORT, 'Event store unavailable'); END;
+        `);
+        await expect(
+          Effect.runPromise(Effect.either(binding.pollEventDeadline!(claimed))),
+        ).resolves.toMatchObject({ _tag: 'Left', left: { reason: 'task_run_store_failed' } });
+        expect(await read()).toEqual(claimed);
+        database.exec('DROP TRIGGER fail_deadline_cancel');
+      }
+
       await expect(poll(claimed)).resolves.toMatchObject({ ...ref, status: 'running' });
       await expect(poll(claimed)).resolves.toBeUndefined();
       const final = await read();

@@ -613,7 +613,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
           async () => now(),
           { settleInTransaction: true },
         ),
-      catch: toTaskFailure,
+      catch: error => (error instanceof Error ? asTaskFailure(error) : toTaskFailure(error)),
     });
 
   const pollEventDeadline =
