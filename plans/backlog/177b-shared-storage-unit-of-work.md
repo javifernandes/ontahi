@@ -642,8 +642,13 @@ original process while parked, starts competing replacement processes, and obser
 ref complete with one continuation. The Timer waits until its deadline. The Event case accepts
 a duplicate callback and records one acknowledged delivery.
 
-Todo Express's LangGraph profile still uses its current storage composition. Event waits with
-deadlines still need a deadline poller compatible with the Entity binding.
+The Entity binding exposes `pollEventDeadline` when it has transactional retained Events.
+The poller holds the execution row while it settles delivery and saves the winning
+continuation. The PostgreSQL process restart proof covers a matching Event received before
+the deadline and a matching Event received too late. Competing replacement hosts complete
+the original ref with one continuation in either case.
+
+Activation in Todo Express's LangGraph profile is the next adoption step.
 
 ### Naming at the boundary
 

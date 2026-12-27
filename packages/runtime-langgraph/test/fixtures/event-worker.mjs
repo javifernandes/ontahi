@@ -156,11 +156,13 @@ const task = defineTask({
 });
 const runtime = createLangGraphTaskExecutor({
   checkpointer: saver,
-  pollEventDeadline: createPostgresTaskEventDeadlinePoller({
-    pool,
-    tables: tables.tasks,
-    events: tables.events,
-  }),
+  pollEventDeadline: entityTasks
+    ? entityTasks.pollEventDeadline
+    : createPostgresTaskEventDeadlinePoller({
+        pool,
+        tables: tables.tasks,
+        events: tables.events,
+      }),
 }).createRuntime(storage, {
   events: { runtime: events, declarations: [ready] },
 });

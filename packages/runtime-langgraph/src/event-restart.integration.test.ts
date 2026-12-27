@@ -91,6 +91,8 @@ it.each([
   'event already claimed',
   'entity event',
   'entity timer',
+  'entity event wins',
+  'entity deadline wins',
   'timer',
   'event wins',
   'deadline wins',
@@ -101,9 +103,10 @@ it.each([
   async kind => {
     const retry: 'success' | 'exhausted' | undefined =
       kind === 'retry succeeds' ? 'success' : kind === 'retry exhausts' ? 'exhausted' : undefined;
-    const entityBinding = kind === 'entity timer' || kind === 'entity event';
+    const entityBinding = kind.startsWith('entity ');
     const timer = kind === 'timer' || kind === 'entity timer' || retry !== undefined;
-    const eventDeadline = kind === 'event wins' || kind === 'deadline wins';
+    const eventDeadline = kind.endsWith(' wins');
+    const eventWins = kind.endsWith('event wins');
     const external = entityBinding ? undefined : process.env.ONTAHI_POSTGRES_TEST_URL;
     const container = external
       ? undefined
@@ -222,9 +225,7 @@ it.each([
         return { matching, duplicate, unrelated };
       };
       let events =
-        kind === 'event wins' || kind === 'event already claimed'
-          ? await publishEvents()
-          : undefined;
+        eventWins || kind === 'event already claimed' ? await publishEvents() : undefined;
       if (kind === 'event already claimed') {
         const storage = createPostgresTaskStorage({ pool, tables: tables.tasks });
         const eventRuntime = createPostgresEventRuntime({ pool, tables: tables.events });
@@ -287,7 +288,7 @@ it.each([
         expect(competitor.worker.pid).not.toBe(second.worker.pid);
         await expect(competitor.exited).resolves.toMatchObject({ code: 0 });
       }
-      if (kind === 'entity timer') {
+      if (entityBinding && (timer || eventDeadline)) {
         const competitor = startWorker(connectionString, replacementOptions);
         workers.push(competitor);
         await expect(competitor.result).resolves.toMatchObject({
@@ -316,11 +317,13 @@ it.each([
       }
       expect(second.worker.pid).not.toBe(first.worker.pid);
       await expect(second.exited).resolves.toMatchObject({ code: 0 });
-      if (kind === 'entity event') {
+      if (entityBinding && !timer) {
         const deliveries = await pool.query(
           `SELECT occurrence_id FROM "${tables.events.deliveries}" WHERE state = 'acknowledged'`,
         );
-        expect(deliveries.rows).toEqual([{ occurrence_id: completed.result }]);
+        expect(deliveries.rows).toEqual(
+          kind === 'entity deadline wins' ? [] : [{ occurrence_id: completed.result }],
+        );
       }
       const audit = await pool.query(
         `SELECT run_id, occurrence_id, executed_at FROM "${tables.audit}"`,
