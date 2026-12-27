@@ -2,8 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { defineTask, ontahi } from '@ontahi/core/runtime/server';
-import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks';
+import { graphSchema } from '@ontahi/core';
+import { defineEvent, defineTask, ontahi } from '@ontahi/core/runtime/server';
+import {
+  pollTaskEventWait,
+  taskEventWaitSubscriptionId,
+  verifyTaskStorageConformance,
+} from '@ontahi/core/runtime/server/tasks';
 import { entityHostTaskRuntimeName } from '@ontahi/sql/tasks/persistence';
 import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
@@ -210,6 +215,113 @@ it.skipIf(!native)('consumes only the due Timer of the registered provider run',
       checkpoint: continuation,
     });
   }),
+);
+
+it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
+  'settles the %s continuation once through the Entity storage contract',
+  kind =>
+    withDatabase(async open => {
+      const start = Date.now();
+      let clock = start;
+      const due = start + 60_000;
+      const binding = createSqliteEntityTasks({
+        database: open(),
+        retainedEvents: true,
+        now: () => clock,
+      });
+      const Ready = defineEvent({
+        id: 'ExternalReady',
+        version: 1,
+        description: 'External completion for the waiting run.',
+        payload: graphSchema.object({ id: graphSchema.string() }),
+      });
+      ontahi({
+        storage: binding.storage,
+        entities: [binding.entity],
+        tasks: binding.tasks,
+        events: [Ready],
+        eventRuntime: binding.eventRuntime,
+      });
+      const storage = binding.tasks.storage;
+      const ref = { taskId: 'Fixture.externalWait', runId: kind };
+      const runtime = { name: 'langgraph', runId: ref.runId };
+      const waitId = 'ready';
+      await Effect.runPromise(storage.create({ ...ref, runtime }));
+      await Effect.runPromise(
+        storage.update(ref, {
+          status: 'waiting',
+          checkpoint: {
+            version: 1,
+            state: { step: 'finish' },
+            eventWait: {
+              kind: 'event',
+              id: waitId,
+              eventId: Ready.id,
+              eventVersion: Ready.version,
+              createdAt: new Date(start).toISOString(),
+              ...(kind === 'retained'
+                ? {}
+                : { timeoutAt: new Date(due).toISOString(), onTimeout: 'continue' as const }),
+            },
+          },
+        }),
+      );
+      const timers = () =>
+        Effect.runPromise(storage.listRunnableTimers!('langgraph', [ref.taskId]));
+      const events = () =>
+        Effect.runPromise(storage.listRunnableEventWaits!('langgraph', [ref.taskId]));
+      const read = () => Effect.runPromise(storage.loadSource(ref));
+      const publish = () => binding.eventRuntime!.accept(Ready.emit({ id: ref.runId }));
+      const poll = (source: Awaited<ReturnType<typeof read>>) =>
+        Effect.runPromise(binding.pollEventDeadline!(source));
+
+      if (kind === 'retained') {
+        await expect(timers()).resolves.toEqual([]);
+        await expect(events()).resolves.toEqual([ref]);
+        const occurrence = await publish();
+        await pollTaskEventWait(storage, await read(), binding.eventRuntime);
+        await expect(events()).resolves.toEqual([ref]);
+        expect((await read()).checkpoint?.eventResume?.occurrenceId).toBe(occurrence.occurrenceId);
+        return;
+      }
+
+      await expect(events()).resolves.toEqual([]);
+      await expect(timers()).resolves.toEqual([ref]);
+      await expect(poll(await read())).resolves.toBeUndefined();
+      const owned = {
+        ...runtime,
+        executionLease: { token: 'owner', expiresAt: new Date(due + 10_000).toISOString() },
+      };
+      const reserve = () =>
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            'waiting',
+            { runtime: owned },
+            { runtime, leaseState: 'available' },
+          ),
+        );
+      await expect(reserve()).resolves.toMatchObject({ status: 'waiting' });
+      await expect(reserve()).resolves.toBeUndefined();
+      await expect(timers()).resolves.toEqual([]);
+      const claimed = await read();
+      await expect(poll(claimed)).resolves.toBeUndefined();
+
+      const occurrence = kind === 'event' ? await publish() : undefined;
+      clock = due;
+      await expect(poll(claimed)).resolves.toMatchObject({ ...ref, status: 'running' });
+      await expect(poll(claimed)).resolves.toBeUndefined();
+      const final = await read();
+      expect(final.checkpoint?.timerResume).toBe(true);
+      expect(final.checkpoint?.eventOccurrence?.occurrenceId).toBe(occurrence?.occurrenceId);
+      const deliveries = await binding.eventRuntime!.deliveryInspection!.inspect(
+        taskEventWaitSubscriptionId(ref, waitId),
+        { limit: 10 },
+      );
+      expect(deliveries.filter(delivery => delivery.state === 'acknowledged')).toEqual(
+        occurrence ? [expect.objectContaining({ occurrenceId: occurrence.occurrenceId })] : [],
+      );
+    }),
 );
 
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
