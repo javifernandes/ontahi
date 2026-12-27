@@ -1,7 +1,7 @@
 import { Effect, Schedule } from 'effect';
 
 import { createTodoExpressServer } from './application.js';
-import { todoEntityTasks } from './storage.js';
+import { todoTaskWorker } from './graph.js';
 
 const port = Number.parseInt(process.env.PORT ?? '3001', 10);
 const publicOrigin = process.env.TODO_PUBLIC_ORIGIN;
@@ -9,10 +9,10 @@ const publicOrigin = process.env.TODO_PUBLIC_ORIGIN;
 const { server, close } = createTodoExpressServer({
   ...(publicOrigin === undefined ? {} : { publicOrigin }),
 });
-if (todoEntityTasks) {
+if (todoTaskWorker) {
   const lifetime = new AbortController();
   server.once('close', () => lifetime.abort());
-  const polling = todoEntityTasks.runWorker().pipe(
+  const polling = todoTaskWorker.pipe(
     Effect.retry({
       schedule: Schedule.exponential('250 millis').pipe(Schedule.intersect(Schedule.recurs(5))),
       while: error => error.reason === 'task_run_store_failed',
@@ -26,5 +26,7 @@ if (todoEntityTasks) {
   });
 }
 server.listen(port, () => {
-  process.stdout.write(`Ontahi todo example listening on http://localhost:${port}\n`);
+  const address = server.address();
+  const listeningPort = typeof address === 'object' && address ? address.port : port;
+  process.stdout.write(`Ontahi todo example listening on http://localhost:${listeningPort}\n`);
 });

@@ -7,7 +7,9 @@ import {
   inProcessTasks,
   ontahi,
 } from '@ontahi/core/runtime/server';
-import { langGraphTasks } from '@ontahi/runtime-langgraph';
+import type { TaskConfig, TaskFailure } from '@ontahi/core/runtime/server/tasks';
+import { createLangGraphTaskExecutor, langGraphTasks } from '@ontahi/runtime-langgraph';
+import { Effect } from 'effect';
 
 import { createTodoModelRuntime, todoModelApproval } from './command-chat/runtime.js';
 import { defaultStorage, todoEntityTasks, todoEventRuntime, todoTaskStorage } from './storage.js';
@@ -105,12 +107,38 @@ export const todoCommandProvider = createTodoModelProvider();
 export const todoTaskRuntime =
   process.env.TODO_TASK_RUNTIME === 'langgraph' ? 'langgraph' : 'in-process';
 
+let langGraphWorker: Effect.Effect<never, TaskFailure> | undefined;
+
+const createTodoLangGraphTasks = (): TaskConfig => {
+  if (!todoEntityTasks) return langGraphTasks({ storage: todoTaskStorage });
+
+  const executor = createLangGraphTaskExecutor({
+    pollEventDeadline: todoEntityTasks.pollEventDeadline,
+  });
+  return {
+    storage: todoEntityTasks.tasks.storage,
+    executor: {
+      createRuntime: (storage, host) => {
+        const runtime = executor.createRuntime(storage, host);
+        langGraphWorker = Effect.forever(
+          Effect.gen(function* () {
+            yield* runtime.runTimersOnce();
+            yield* runtime.runEventsOnce();
+            yield* Effect.sleep('250 millis');
+          }),
+        );
+        return runtime;
+      },
+    },
+  };
+};
+
 export const TodoApplication = ontahi({
   storage: defaultStorage,
   eventRuntime: todoEventRuntime,
   tasks:
     todoTaskRuntime === 'langgraph'
-      ? langGraphTasks({ storage: todoTaskStorage })
+      ? createTodoLangGraphTasks()
       : (todoEntityTasks?.tasks ?? inProcessTasks({ storage: todoTaskStorage })),
   capabilities: {
     runtime: {
@@ -126,6 +154,9 @@ export const TodoApplication = ontahi({
   ],
   events: [TodoListCreated, TodoListCompleted, TodoListExportReady],
 });
+
+export const todoTaskWorker: Effect.Effect<never, TaskFailure> | undefined =
+  todoTaskRuntime === 'langgraph' ? langGraphWorker : todoEntityTasks?.runWorker();
 
 const todoPreparedModelRuntime = todoCommandProvider
   ? createTodoModelRuntime({

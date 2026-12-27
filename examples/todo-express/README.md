@@ -176,7 +176,10 @@ ambiguous outcome. Check whether its effects committed before retrying.
 
 Runs created by the previous TaskStorage remain in their original tables. Set
 `TODO_TASK_STORAGE=legacy` when opening an existing database to finish those runs before switching.
-`TODO_TASK_RUNTIME=langgraph` continues to use its existing SQL composition.
+`TODO_TASK_RUNTIME=langgraph` also uses the Entity binding in PostgreSQL and MySQL.
+The Express host polls Timers and retained Events using the LangGraph runtime that owns
+the executions. Its default in-memory provider checkpointer can rebuild the thread from
+the saved Ontahí checkpoint after a host restart.
 
 The fixture is intentionally unavailable in the zero-infrastructure in-memory mode because that
 Event Runtime advertises no durable delivery guarantees.

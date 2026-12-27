@@ -108,8 +108,7 @@ const mysqlPool = (() => {
 
 // Existing databases can keep their current TaskStorage until their runs have been migrated.
 const createConfiguredEntityTasks = async () => {
-  if (process.env.TODO_TASK_STORAGE === 'legacy' || process.env.TODO_TASK_RUNTIME === 'langgraph')
-    return undefined;
+  if (process.env.TODO_TASK_STORAGE === 'legacy') return undefined;
   if (postgresPool) return createPostgresEntityTasks({ pool: postgresPool, retainedEvents: true });
   if (mysqlPool) return createMysqlEntityTasks({ pool: mysqlPool, retainedEvents: true });
   return undefined;

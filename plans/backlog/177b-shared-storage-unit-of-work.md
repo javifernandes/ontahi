@@ -648,7 +648,11 @@ continuation. The PostgreSQL process restart proof covers a matching Event recei
 the deadline and a matching Event received too late. Competing replacement hosts complete
 the original ref with one continuation in either case.
 
-Activation in Todo Express's LangGraph profile is the next adoption step.
+Todo Express's SQL LangGraph profile uses the Entity binding by default. Its host runs the
+LangGraph Timer and retained Event pollers. The [Express restart integration](../../examples/todo-express/src/sql-durable-export.integration.test.ts)
+starts an export over Runtime Protocol, replaces the process, and posts the callback twice.
+The original ref completes and the delivery is acknowledged once on PostgreSQL and MySQL.
+Existing SQL TaskStorage runs can still use `TODO_TASK_STORAGE=legacy`.
 
 ### Naming at the boundary
 
