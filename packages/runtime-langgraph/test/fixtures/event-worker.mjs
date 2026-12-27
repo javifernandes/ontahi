@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { graphSchema } from '@ontahi/core';
-import { defineEvent } from '@ontahi/core/runtime/server';
+import { defineEvent, ontahi } from '@ontahi/core/runtime/server';
 import {
   defineIdempotentTaskEffect,
   defineTask,
@@ -10,6 +10,7 @@ import {
 } from '@ontahi/core/runtime/server/tasks';
 import { createPostgresEventRuntime } from '@ontahi/postgres/events';
 import {
+  createPostgresEntityTasks,
   createPostgresTaskEventDeadlinePoller,
   createPostgresTaskStorage,
 } from '@ontahi/postgres/tasks';
@@ -19,16 +20,33 @@ import { Pool } from 'pg';
 import { createLangGraphTaskExecutor } from '../../dist/index.js';
 
 const pool = new Pool({ connectionString: process.env.ONTAHI_POSTGRES_TEST_URL });
-const { mode, timer, eventDeadline, retry, sqlitePath, tables, ref } = JSON.parse(process.argv[2]);
+const { mode, timer, eventDeadline, retry, sqlitePath, tables, ref, entityBinding } = JSON.parse(
+  process.argv[2],
+);
 const saver = SqliteSaver.fromConnString(sqlitePath);
-const storage = createPostgresTaskStorage({ pool, tables: tables.tasks });
+
 const ready = defineEvent({
   id: 'LangGraphIntegrationReady',
   version: 1,
   description: 'Callback for the LangGraph restart integration test.',
   payload: graphSchema.object({ ref: graphSchema.string() }),
 });
-const events = createPostgresEventRuntime({ pool, tables: tables.events });
+const entityTasks = entityBinding
+  ? await createPostgresEntityTasks({ pool, retainedEvents: true })
+  : undefined;
+const storage =
+  entityTasks?.tasks.storage ?? createPostgresTaskStorage({ pool, tables: tables.tasks });
+const events =
+  entityTasks?.eventRuntime ?? createPostgresEventRuntime({ pool, tables: tables.events });
+if (entityTasks) {
+  ontahi({
+    storage: entityTasks.storage,
+    entities: [entityTasks.entity],
+    tasks: entityTasks.tasks,
+    eventRuntime: events,
+    events: [ready],
+  });
+}
 const unavailable = { reason: 'provider_unavailable', message: 'Rejected before writing.' };
 const idempotentEffect = attempt =>
   defineIdempotentTaskEffect({

@@ -142,6 +142,9 @@ const canClaim = (
 const canonicalStoredJson = (value: unknown) =>
   stringifyCanonicalJson(JSON.parse(JSON.stringify(value ?? null)));
 
+const hasLiveRuntimeLease = (source: TaskRunSource, now: number) =>
+  Date.parse(source.runtime?.executionLease?.expiresAt ?? '') > now;
+
 const asTaskFailure = (cause: Error | TaskFailure): TaskFailure =>
   cause instanceof Error ? { reason: 'task_run_store_failed', message: cause.message } : cause;
 
@@ -455,7 +458,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
           )
             return undefined;
           if (expected?.leaseState) {
-            const live = Date.parse(source.runtime?.executionLease?.expiresAt ?? '') > now();
+            const live = hasLiveRuntimeLease(source, now());
             if (live !== (expected.leaseState === 'live')) return undefined;
           }
           return changes;
@@ -466,6 +469,19 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
             ? { status: 'running', checkpoint }
             : undefined,
         ),
+      claimTimer: (ref, timerId, checkpoint) =>
+        patch(ref, ({ source }) => {
+          const timer = source.checkpoint?.timer;
+          if (
+            source.status !== 'waiting' ||
+            !timer ||
+            timer.id !== timerId ||
+            timer.dueAtMs > now() ||
+            hasLiveRuntimeLease(source, now())
+          )
+            return undefined;
+          return { status: 'running', checkpoint };
+        }),
       cancelEvent: (ref, waitId, status, error) =>
         patch(ref, ({ source }) =>
           source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
@@ -485,7 +501,69 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         return list(statuses?.length ? target.and(row => row.status.in(statuses)) : target, limit);
       },
     });
-    return { ...adapter, observeSnapshots };
+    const discoverWaits = (
+      runtimeName: string,
+      taskIds: readonly string[],
+      kind: 'timer' | 'event',
+    ) =>
+      Effect.gen(function* () {
+        if (!taskIds.length) return [];
+        const cutoff = now();
+        const waiting = selection(Execution, row => row.status.eq('waiting'));
+        const withoutTimer = selection(Execution, row => row.timerDueAtMs.isNull());
+        const waitingCandidates = waiting.and(
+          kind === 'timer'
+            ? withoutTimer.or(selection(Execution, row => row.timerDueAtMs.lte(cutoff)))
+            : withoutTimer,
+        );
+        const target = waitingCandidates
+          .or(selection(Execution, row => row.status.eq('running')))
+          .and(row => row.leaseUntil.lte(cutoff));
+        const registered = new Set(taskIds);
+        const candidates = yield* storage
+          .createRuntime()
+          .run(
+            query(Execution)
+              .where(target)
+              .orderBy(row => row.createdAt.asc())
+              .orderBy(row => row.id.asc()),
+            undefined,
+          )
+          .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+        return candidates.flatMap(({ source }) => {
+          const { taskId, runId, status, checkpoint } = source;
+          if (
+            !checkpoint ||
+            source.runtime?.name !== runtimeName ||
+            !registered.has(taskId) ||
+            hasLiveRuntimeLease(source, cutoff)
+          )
+            return [];
+          const ref = { taskId, runId };
+          if (kind === 'event') {
+            const ready =
+              status === 'running'
+                ? checkpoint.eventResume
+                : checkpoint.eventWait && checkpoint.eventWait.onTimeout !== 'continue';
+            return ready ? [ref] : [];
+          }
+          if (status === 'running') return checkpoint.timerResume ? [ref] : [];
+          if (checkpoint.eventWait?.onTimeout === 'continue') return [ref];
+          const timer = checkpoint.timer;
+          return timer && timer.dueAtMs <= cutoff && timer.id
+            ? [{ ...ref, timerId: timer.id }]
+            : [];
+        });
+      });
+    return {
+      ...adapter,
+      observeSnapshots,
+      readTimerClock: () => Effect.sync(now),
+      listRunnableTimers: (runtimeName: string, taskIds: readonly string[]) =>
+        discoverWaits(runtimeName, taskIds, 'timer'),
+      listRunnableEventWaits: (runtimeName: string, taskIds: readonly string[]) =>
+        discoverWaits(runtimeName, taskIds, 'event'),
+    };
   };
 
   const control = makeTaskStorage();

@@ -174,6 +174,44 @@ it.skipIf(!native)('keeps a queued host execution reserved for its admitting hos
   }),
 );
 
+it.skipIf(!native)('consumes only the due Timer of the registered provider run', () =>
+  withDatabase(async open => {
+    let clock = 100;
+    const storage = createSqliteEntityTaskPersistence({
+      database: open(),
+      now: () => clock,
+    }).control;
+    const ref = { taskId: 'Fixture.externalTimer', runId: 'timer' };
+    const checkpoint = { version: 1 as const, state: { step: 'finish' } };
+    const continuation = { ...checkpoint, timerResume: true as const };
+    await Effect.runPromise(storage.create({ ...ref, runtime: { name: 'langgraph' } }));
+    await Effect.runPromise(
+      storage.update(ref, {
+        status: 'waiting',
+        checkpoint: { ...checkpoint, timer: { id: 'wake', dueAtMs: 101 } },
+      }),
+    );
+    const discover = (name: string, taskId: string) =>
+      Effect.runPromise(storage.listRunnableTimers(name, [taskId]));
+    const claim = (timerId: string) =>
+      Effect.runPromise(storage.claimTimer!(ref, timerId, continuation));
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([]);
+    await expect(claim('wake')).resolves.toBeUndefined();
+
+    clock = 101;
+    await expect(discover('other', ref.taskId)).resolves.toEqual([]);
+    await expect(discover('langgraph', 'Fixture.other')).resolves.toEqual([]);
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([{ ...ref, timerId: 'wake' }]);
+    await expect(claim('stale')).resolves.toBeUndefined();
+    await expect(claim('wake')).resolves.toMatchObject({ ...ref, status: 'running' });
+    await expect(claim('wake')).resolves.toBeUndefined();
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([ref]);
+    await expect(Effect.runPromise(storage.loadSource(ref))).resolves.toMatchObject({
+      checkpoint: continuation,
+    });
+  }),
+);
+
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
   withDatabase(async open => {
     const database = open();

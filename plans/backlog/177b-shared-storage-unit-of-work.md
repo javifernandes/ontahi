@@ -636,8 +636,14 @@ the saved Task checkpoint. Two hosts race to approve the same run. The original 
 and the observation journal contains one completion. Entity Task storage uses its revision
 guard for LangGraph's conditional execution ownership updates.
 
-The proof covers Interaction recovery. SQL Timer and retained Event discovery for LangGraph
-remain open before switching Todo Express's LangGraph profile to the Entity binding.
+The [LangGraph restart suite](../../packages/runtime-langgraph/src/event-restart.integration.test.ts)
+also runs against PostgreSQL Entities with LangGraph's own SQLite checkpointer. It kills the
+original process while parked, starts competing replacement processes, and observes the same
+ref complete with one continuation. The Timer waits until its deadline. The Event case accepts
+a duplicate callback and records one acknowledged delivery.
+
+Todo Express's LangGraph profile still uses its current storage composition. Event waits with
+deadlines still need a deadline poller compatible with the Entity binding.
 
 ### Naming at the boundary
 
