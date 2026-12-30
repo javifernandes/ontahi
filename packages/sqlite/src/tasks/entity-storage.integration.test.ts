@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { graphSchema } from '@ontahi/core';
 import { defineEvent, defineTask, ontahi } from '@ontahi/core/runtime/server';
 import {
+  deferredTaskRuntimeName,
   pollTaskEventWait,
   taskEventWaitSubscriptionId,
   verifyTaskStorageConformance,
@@ -282,6 +283,7 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
         const occurrence = await publish();
         await pollTaskEventWait(storage, await read(), binding.eventRuntime);
         await expect(events()).resolves.toEqual([ref]);
+        await expect(timers()).resolves.toEqual([]);
         expect((await read()).checkpoint?.eventResume?.occurrenceId).toBe(occurrence.occurrenceId);
         return;
       }
@@ -306,6 +308,25 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
       await expect(reserve()).resolves.toBeUndefined();
       await expect(timers()).resolves.toEqual([]);
       const claimed = await read();
+      const guard = (status: 'waiting' | 'running', leaseState?: 'available' | 'live') =>
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            status,
+            { updatedAt: claimed.updatedAt },
+            { runtime: owned, leaseState },
+          ),
+        );
+      await expect(guard('running', 'live')).resolves.toBeUndefined();
+      await expect(guard('waiting', 'available')).resolves.toBeUndefined();
+      await expect(guard('waiting')).resolves.toMatchObject({ status: 'waiting' });
+      await expect(guard('waiting', 'live')).resolves.toMatchObject({ status: 'waiting' });
+      const wrongOwner = { ...owned, executionLease: { ...owned.executionLease, token: 'stale' } };
+      await expect(poll({ ...claimed, runtime: wrongOwner })).resolves.toBeUndefined();
+      clock = due + 10_000;
+      await expect(poll(claimed)).resolves.toBeUndefined();
+      clock = start;
+
       await expect(poll(claimed)).resolves.toBeUndefined();
 
       const occurrence = kind === 'event' ? await publish() : undefined;
@@ -326,6 +347,18 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
       await expect(poll(claimed)).resolves.toMatchObject({ ...ref, status: 'running' });
       await expect(poll(claimed)).resolves.toBeUndefined();
       const final = await read();
+      await expect(timers()).resolves.toEqual([]);
+      await expect(
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            'running',
+            { runtime },
+            { runtime: owned, leaseState: 'live' },
+          ),
+        ),
+      ).resolves.toMatchObject({ status: 'running' });
+      await expect(timers()).resolves.toEqual([ref]);
       expect(final.checkpoint?.timerResume).toBe(true);
       expect(final.checkpoint?.eventOccurrence?.occurrenceId).toBe(occurrence?.occurrenceId);
       const deliveries = await binding.eventRuntime!.deliveryInspection!.inspect(
@@ -336,6 +369,62 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
         occurrence ? [expect.objectContaining({ occurrenceId: occurrence.occurrenceId })] : [],
       );
     }),
+);
+
+it.skipIf(!native)('settles a native Event timeout without invoking its continuation', () =>
+  withDatabase(async open => {
+    const deadline = Date.now();
+    const binding = createSqliteEntityTasks({
+      database: open(),
+      retainedEvents: true,
+      now: () => deadline,
+    });
+    const Ready = defineEvent({
+      id: 'NativeTimeoutReady',
+      version: 1,
+      description: 'A native Event wait with a terminal timeout.',
+      payload: graphSchema.object({ id: graphSchema.string() }),
+    });
+    ontahi({
+      storage: binding.storage,
+      entities: [binding.entity],
+      tasks: binding.tasks,
+      events: [Ready],
+      eventRuntime: binding.eventRuntime,
+    });
+    const ref = { taskId: 'Fixture.nativeTimeout', runId: 'wait' };
+    await Effect.runPromise(
+      binding.tasks.storage.create({ ...ref, runtime: { name: deferredTaskRuntimeName } }),
+    );
+    await Effect.runPromise(
+      binding.tasks.storage.update(ref, {
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            kind: 'event',
+            id: 'ready',
+            eventId: Ready.id,
+            eventVersion: Ready.version,
+            createdAt: new Date(deadline - 1).toISOString(),
+            timeoutAt: new Date(deadline).toISOString(),
+          },
+        },
+      }),
+    );
+    await expect(Effect.runPromise(binding.checkpointPersistence.claim(ref))).resolves.toEqual({
+      lease: undefined,
+    });
+    await expect(Effect.runPromise(binding.tasks.storage.getSnapshot(ref))).resolves.toMatchObject({
+      ...ref,
+      status: 'failed',
+      error: { code: 'task_event_wait_timed_out' },
+    });
+    await expect(
+      Effect.runPromise(binding.checkpointPersistence.claim(ref)),
+    ).resolves.toBeUndefined();
+  }),
 );
 
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
