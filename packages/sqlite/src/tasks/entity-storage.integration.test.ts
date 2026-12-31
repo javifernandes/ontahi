@@ -2,8 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { defineTask, ontahi } from '@ontahi/core/runtime/server';
-import { verifyTaskStorageConformance } from '@ontahi/core/runtime/server/tasks';
+import { graphSchema } from '@ontahi/core';
+import { defineEvent, defineTask, ontahi } from '@ontahi/core/runtime/server';
+import {
+  deferredTaskRuntimeName,
+  pollTaskEventWait,
+  taskEventWaitSubscriptionId,
+  verifyTaskStorageConformance,
+} from '@ontahi/core/runtime/server/tasks';
 import { entityHostTaskRuntimeName } from '@ontahi/sql/tasks/persistence';
 import { Chunk, Deferred, Effect, Stream } from 'effect';
 import { expect, it } from 'vitest';
@@ -171,6 +177,265 @@ it.skipIf(!native)('keeps a queued host execution reserved for its admitting hos
       owner.checkpointPersistence.write(ref, claim!.lease!, { status: 'running' }),
     );
     await expect(Effect.runPromise(owner.claimHostExecution(ref))).rejects.toThrow(/lease/i);
+  }),
+);
+
+it.skipIf(!native)('consumes only the due Timer of the registered provider run', () =>
+  withDatabase(async open => {
+    let clock = 100;
+    const storage = createSqliteEntityTaskPersistence({
+      database: open(),
+      now: () => clock,
+    }).control;
+    const ref = { taskId: 'Fixture.externalTimer', runId: 'timer' };
+    const checkpoint = { version: 1 as const, state: { step: 'finish' } };
+    const continuation = { ...checkpoint, timerResume: true as const };
+    await Effect.runPromise(storage.create({ ...ref, runtime: { name: 'langgraph' } }));
+    await Effect.runPromise(
+      storage.update(ref, {
+        status: 'waiting',
+        checkpoint: { ...checkpoint, timer: { id: 'wake', dueAtMs: 101 } },
+      }),
+    );
+    const discover = (name: string, taskId: string) =>
+      Effect.runPromise(storage.listRunnableTimers(name, [taskId]));
+    const claim = (timerId: string) =>
+      Effect.runPromise(storage.claimTimer!(ref, timerId, continuation));
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([]);
+    await expect(claim('wake')).resolves.toBeUndefined();
+
+    clock = 101;
+    await expect(discover('other', ref.taskId)).resolves.toEqual([]);
+    await expect(discover('langgraph', 'Fixture.other')).resolves.toEqual([]);
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([{ ...ref, timerId: 'wake' }]);
+    await expect(claim('stale')).resolves.toBeUndefined();
+    await expect(claim('wake')).resolves.toMatchObject({ ...ref, status: 'running' });
+    await expect(claim('wake')).resolves.toBeUndefined();
+    await expect(discover('langgraph', ref.taskId)).resolves.toEqual([ref]);
+    await expect(Effect.runPromise(storage.loadSource(ref))).resolves.toMatchObject({
+      checkpoint: continuation,
+    });
+  }),
+);
+
+it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
+  'settles the %s continuation once through the Entity storage contract',
+  kind =>
+    withDatabase(async open => {
+      const start = Date.now();
+      let clock = start;
+      const due = start + 60_000;
+      const database = open();
+      const binding = createSqliteEntityTasks({
+        database,
+        retainedEvents: true,
+        now: () => clock,
+      });
+      const Ready = defineEvent({
+        id: 'ExternalReady',
+        version: 1,
+        description: 'External completion for the waiting run.',
+        payload: graphSchema.object({ id: graphSchema.string() }),
+      });
+      ontahi({
+        storage: binding.storage,
+        entities: [binding.entity],
+        tasks: binding.tasks,
+        events: [Ready],
+        eventRuntime: binding.eventRuntime,
+      });
+      const storage = binding.tasks.storage;
+      const ref = { taskId: 'Fixture.externalWait', runId: kind };
+      const runtime = { name: 'langgraph', runId: ref.runId };
+      const waitId = 'ready';
+      await Effect.runPromise(storage.create({ ...ref, runtime }));
+      await Effect.runPromise(
+        storage.update(ref, {
+          status: 'waiting',
+          checkpoint: {
+            version: 1,
+            state: { step: 'finish' },
+            eventWait: {
+              kind: 'event',
+              id: waitId,
+              eventId: Ready.id,
+              eventVersion: Ready.version,
+              createdAt: new Date(start).toISOString(),
+              ...(kind === 'retained'
+                ? {}
+                : { timeoutAt: new Date(due).toISOString(), onTimeout: 'continue' as const }),
+            },
+          },
+        }),
+      );
+      const timers = () =>
+        Effect.runPromise(storage.listRunnableTimers!('langgraph', [ref.taskId]));
+      const events = () =>
+        Effect.runPromise(storage.listRunnableEventWaits!('langgraph', [ref.taskId]));
+      const read = () => Effect.runPromise(storage.loadSource(ref));
+      const publish = () => binding.eventRuntime!.accept(Ready.emit({ id: ref.runId }));
+      const poll = (source: Awaited<ReturnType<typeof read>>) =>
+        Effect.runPromise(binding.pollEventDeadline!(source));
+
+      if (kind === 'retained') {
+        await expect(timers()).resolves.toEqual([]);
+        await expect(events()).resolves.toEqual([ref]);
+        const occurrence = await publish();
+        await pollTaskEventWait(storage, await read(), binding.eventRuntime);
+        await expect(events()).resolves.toEqual([ref]);
+        await expect(timers()).resolves.toEqual([]);
+        expect((await read()).checkpoint?.eventResume?.occurrenceId).toBe(occurrence.occurrenceId);
+        return;
+      }
+
+      await expect(events()).resolves.toEqual([]);
+      await expect(timers()).resolves.toEqual([ref]);
+      await expect(poll(await read())).resolves.toBeUndefined();
+      const owned = {
+        ...runtime,
+        executionLease: { token: 'owner', expiresAt: new Date(due + 10_000).toISOString() },
+      };
+      const reserve = () =>
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            'waiting',
+            { runtime: owned },
+            { runtime, leaseState: 'available' },
+          ),
+        );
+      await expect(reserve()).resolves.toMatchObject({ status: 'waiting' });
+      await expect(reserve()).resolves.toBeUndefined();
+      await expect(timers()).resolves.toEqual([]);
+      const claimed = await read();
+      const guard = (status: 'waiting' | 'running', leaseState?: 'available' | 'live') =>
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            status,
+            { updatedAt: claimed.updatedAt },
+            { runtime: owned, leaseState },
+          ),
+        );
+      await expect(guard('running', 'live')).resolves.toBeUndefined();
+      await expect(guard('waiting', 'available')).resolves.toBeUndefined();
+      await expect(guard('waiting')).resolves.toMatchObject({ status: 'waiting' });
+      await expect(guard('waiting', 'live')).resolves.toMatchObject({ status: 'waiting' });
+      await expect(
+        Effect.runPromise(storage.listRunnableTimers!('langgraph', [])),
+      ).resolves.toEqual([]);
+      await expect(poll({ ...claimed, runId: 'missing' })).resolves.toBeUndefined();
+      const wrongOwner = { ...owned, executionLease: { ...owned.executionLease, token: 'stale' } };
+      await expect(poll({ ...claimed, runtime: wrongOwner })).resolves.toBeUndefined();
+      clock = due + 10_000;
+      await expect(poll(claimed)).resolves.toBeUndefined();
+      clock = start;
+
+      await expect(poll(claimed)).resolves.toBeUndefined();
+
+      const occurrence = kind === 'event' ? await publish() : undefined;
+      clock = due;
+      if (kind === 'deadline') {
+        // Simulate a lost revision update before the poller can settle the Event wait.
+        database.exec(`
+          CREATE TRIGGER lose_deadline_revision BEFORE UPDATE OF revision ON ontahi_task_executions
+          BEGIN SELECT RAISE(IGNORE); END;
+        `);
+        await expect(poll(claimed)).resolves.toBeUndefined();
+        expect(await read()).toEqual(claimed);
+        database.exec('DROP TRIGGER lose_deadline_revision');
+        database.exec(`
+          CREATE TRIGGER fail_deadline_cancel BEFORE UPDATE OF active ON ontahi_event_subscriptions
+          WHEN NEW.active = 0
+          BEGIN SELECT RAISE(ABORT, 'Event store unavailable'); END;
+        `);
+        await expect(
+          Effect.runPromise(Effect.either(binding.pollEventDeadline!(claimed))),
+        ).resolves.toMatchObject({ _tag: 'Left', left: { reason: 'task_run_store_failed' } });
+        expect(await read()).toEqual(claimed);
+        database.exec('DROP TRIGGER fail_deadline_cancel');
+      }
+
+      await expect(poll(claimed)).resolves.toMatchObject({ ...ref, status: 'running' });
+      await expect(poll(claimed)).resolves.toBeUndefined();
+      const final = await read();
+      await expect(timers()).resolves.toEqual([]);
+      await expect(
+        Effect.runPromise(
+          storage.updateIfStatus!(
+            ref,
+            'running',
+            { runtime },
+            { runtime: owned, leaseState: 'live' },
+          ),
+        ),
+      ).resolves.toMatchObject({ status: 'running' });
+      await expect(timers()).resolves.toEqual([ref]);
+      expect(final.checkpoint?.timerResume).toBe(true);
+      expect(final.checkpoint?.eventOccurrence?.occurrenceId).toBe(occurrence?.occurrenceId);
+      const deliveries = await binding.eventRuntime!.deliveryInspection!.inspect(
+        taskEventWaitSubscriptionId(ref, waitId),
+        { limit: 10 },
+      );
+      expect(deliveries.filter(delivery => delivery.state === 'acknowledged')).toEqual(
+        occurrence ? [expect.objectContaining({ occurrenceId: occurrence.occurrenceId })] : [],
+      );
+    }),
+);
+
+it.skipIf(!native)('settles a native Event timeout without invoking its continuation', () =>
+  withDatabase(async open => {
+    const deadline = Date.now();
+    const binding = createSqliteEntityTasks({
+      database: open(),
+      retainedEvents: true,
+      now: () => deadline,
+    });
+    const Ready = defineEvent({
+      id: 'NativeTimeoutReady',
+      version: 1,
+      description: 'A native Event wait with a terminal timeout.',
+      payload: graphSchema.object({ id: graphSchema.string() }),
+    });
+    ontahi({
+      storage: binding.storage,
+      entities: [binding.entity],
+      tasks: binding.tasks,
+      events: [Ready],
+      eventRuntime: binding.eventRuntime,
+    });
+    const ref = { taskId: 'Fixture.nativeTimeout', runId: 'wait' };
+    await Effect.runPromise(
+      binding.tasks.storage.create({ ...ref, runtime: { name: deferredTaskRuntimeName } }),
+    );
+    await Effect.runPromise(
+      binding.tasks.storage.update(ref, {
+        status: 'waiting',
+        checkpoint: {
+          version: 1,
+          state: { step: 'resume' },
+          eventWait: {
+            kind: 'event',
+            id: 'ready',
+            eventId: Ready.id,
+            eventVersion: Ready.version,
+            createdAt: new Date(deadline - 1).toISOString(),
+            timeoutAt: new Date(deadline).toISOString(),
+          },
+        },
+      }),
+    );
+    await expect(Effect.runPromise(binding.checkpointPersistence.claim(ref))).resolves.toEqual({
+      lease: undefined,
+    });
+    await expect(Effect.runPromise(binding.tasks.storage.getSnapshot(ref))).resolves.toMatchObject({
+      ...ref,
+      status: 'failed',
+      error: { code: 'task_event_wait_timed_out' },
+    });
+    await expect(
+      Effect.runPromise(binding.checkpointPersistence.claim(ref)),
+    ).resolves.toBeUndefined();
   }),
 );
 

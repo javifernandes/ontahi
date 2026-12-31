@@ -381,7 +381,10 @@ export async function verifyEntityTaskRetainedEvent(
     const failed = await run(Effect.either(second.runNextCheckpoint()));
     expect(failed).toMatchObject({
       _tag: 'Left',
-      left: { cause: expect.stringContaining('forced event consumption rollback') },
+      left: {
+        reason: 'task_run_store_failed',
+        message: expect.stringContaining('forced event consumption rollback'),
+      },
     });
     expect(await run(first.tasks.storage.loadSource(ref))).toEqual(waiting);
     await expect(inspect()).resolves.toMatchObject([

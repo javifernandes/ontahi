@@ -31,7 +31,7 @@ import {
   type TaskExecutionState,
   type EventEffectIntent,
 } from '@ontahi/core/runtime/server';
-import type { JsonValue } from '@ontahi/core/value/json';
+import { stringifyCanonicalJson, type JsonValue } from '@ontahi/core/value/json';
 import { Effect } from 'effect';
 
 import { todoAuthenticationMode } from './authentication-mode.js';
@@ -696,7 +696,9 @@ export const TodoItem = entity({
               if (state.step !== 'execute-proposal')
                 return yield* Effect.dieMessage('Invalid state.');
               const current = yield* createDeleteProposal(state.selected);
-              if (JSON.stringify(current.requests) !== JSON.stringify(state.requests)) {
+              if (
+                stringifyCanonicalJson(current.requests) !== stringifyCanonicalJson(state.requests)
+              ) {
                 return yield* failOperation(
                   'todo_delete_proposal_stale',
                   'The list changed after approval was requested. No items were deleted.',

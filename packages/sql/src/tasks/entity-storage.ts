@@ -10,6 +10,7 @@ import {
   type TaskRunIdentity,
   type TaskRunSource,
   type TaskStorage,
+  type TaskSnapshot,
 } from '@ontahi/core/runtime/server';
 import type { TaskRuntimeHostOptions } from '@ontahi/core/runtime/server/tasks';
 import { Effect } from 'effect';
@@ -54,6 +55,9 @@ export type EntityTaskBinding<TStorage extends EntityTaskGraphStorage> = {
   entity: AnyOntahiEntityDeclaration & { name: 'OntahiTaskExecution' };
   tasks: TaskConfig & { storage: TaskStorage };
   eventRuntime?: EventRuntime;
+  pollEventDeadline?: (
+    source: TaskRunSource,
+  ) => Effect.Effect<TaskSnapshot | undefined, TaskFailure>;
   /** Experimental persistence boundary used by the checkpoint worker. */
   checkpointPersistence: CheckpointPersistence;
   runCheckpoint: (ref: TaskRunIdentity) => Effect.Effect<boolean, TaskFailure>;
@@ -159,6 +163,7 @@ export const createEntityTasks = <TStorage extends EntityTaskGraphStorage>({
     entity: Execution,
     tasks,
     eventRuntime: retainedEvents?.runtime,
+    pollEventDeadline: binding.pollEventDeadline,
     checkpointPersistence: binding.checkpointPersistence,
     runCheckpoint: ref => driveCheckpoint(ref, false),
     runNextCheckpoint: () => driveNextCheckpoint(false),

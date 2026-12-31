@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { graphSchema } from '@ontahi/core';
-import { defineEvent } from '@ontahi/core/runtime/server';
+import { defineEvent, ontahi } from '@ontahi/core/runtime/server';
 import {
   defineIdempotentTaskEffect,
   defineTask,
@@ -10,6 +10,7 @@ import {
 } from '@ontahi/core/runtime/server/tasks';
 import { createPostgresEventRuntime } from '@ontahi/postgres/events';
 import {
+  createPostgresEntityTasks,
   createPostgresTaskEventDeadlinePoller,
   createPostgresTaskStorage,
 } from '@ontahi/postgres/tasks';
@@ -19,16 +20,68 @@ import { Pool } from 'pg';
 import { createLangGraphTaskExecutor } from '../../dist/index.js';
 
 const pool = new Pool({ connectionString: process.env.ONTAHI_POSTGRES_TEST_URL });
-const { mode, timer, eventDeadline, retry, sqlitePath, tables, ref } = JSON.parse(process.argv[2]);
+const {
+  mode,
+  timer,
+  eventDeadline,
+  retry,
+  sqlitePath,
+  tables,
+  ref,
+  entityBinding,
+  claimBarrier,
+  timerContinue,
+  interruptAfterContinue,
+} = JSON.parse(process.argv[2]);
 const saver = SqliteSaver.fromConnString(sqlitePath);
-const storage = createPostgresTaskStorage({ pool, tables: tables.tasks });
+
 const ready = defineEvent({
   id: 'LangGraphIntegrationReady',
   version: 1,
   description: 'Callback for the LangGraph restart integration test.',
   payload: graphSchema.object({ ref: graphSchema.string() }),
 });
-const events = createPostgresEventRuntime({ pool, tables: tables.events });
+const entityTasks = entityBinding
+  ? await createPostgresEntityTasks({ pool, retainedEvents: true })
+  : undefined;
+const baseStorage =
+  entityTasks?.tasks.storage ?? createPostgresTaskStorage({ pool, tables: tables.tasks });
+const events =
+  entityTasks?.eventRuntime ?? createPostgresEventRuntime({ pool, tables: tables.events });
+if (entityTasks) {
+  ontahi({
+    storage: entityTasks.storage,
+    entities: [entityTasks.entity],
+    tasks: entityTasks.tasks,
+    eventRuntime: events,
+    events: [ready],
+  });
+}
+let claimBarrierUsed = false;
+const pauseBeforeClaim = () =>
+  Effect.promise(async () => {
+    if (claimBarrierUsed) return;
+    claimBarrierUsed = true;
+    await new Promise(resolve => {
+      process.once('message', resolve);
+      process.send({ atClaim: true });
+    });
+  });
+const storage = claimBarrier
+  ? {
+      ...baseStorage,
+      claimTimer: (...args) =>
+        pauseBeforeClaim().pipe(Effect.zipRight(baseStorage.claimTimer(...args))),
+      updateIfStatus: (...args) => {
+        const [, status, changes] = args;
+        const update = baseStorage.updateIfStatus(...args);
+        return eventDeadline && status === 'waiting' && changes.runtime?.executionLease
+          ? pauseBeforeClaim().pipe(Effect.zipRight(update))
+          : update;
+      },
+    }
+  : baseStorage;
+
 const unavailable = { reason: 'provider_unavailable', message: 'Rejected before writing.' };
 const idempotentEffect = attempt =>
   defineIdempotentTaskEffect({
@@ -71,18 +124,34 @@ const task = defineTask({
               ),
             ),
       },
+      finish: {
+        run: ({ state }) =>
+          Effect.promise(async () => {
+            if (interruptAfterContinue) {
+              process.send({ continued: true });
+              await new Promise(resolve => process.once('disconnect', resolve));
+            }
+            await pool.query(
+              `INSERT INTO "${tables.audit}" (run_id, occurrence_id) VALUES ($1, $2)`,
+              [ref.runId, state.marker],
+            );
+            return { kind: 'complete', result: state.marker };
+          }),
+      },
       resume: {
         run: ({ state, event }) =>
-          Effect.promise(async () => {
-            const result = await pool.query(
-              `INSERT INTO "${tables.audit}" (run_id, occurrence_id)
+          timerContinue
+            ? Effect.succeed({ kind: 'continue', state: { ...state, step: 'finish' } })
+            : Effect.promise(async () => {
+                const result = await pool.query(
+                  `INSERT INTO "${tables.audit}" (run_id, occurrence_id)
              SELECT $1, $2 WHERE $3::timestamptz IS NULL OR clock_timestamp() >= $3`,
-              [ref.runId, event?.occurrenceId ?? state.marker, state.dueAt ?? null],
-            );
-            if (result.rowCount !== 1)
-              throw new Error('Timer continuation ran before its deadline');
-            return { kind: 'complete', result: event?.occurrenceId ?? state.marker };
-          }),
+                  [ref.runId, event?.occurrenceId ?? state.marker, state.dueAt ?? null],
+                );
+                if (result.rowCount !== 1)
+                  throw new Error('Timer continuation ran before its deadline');
+                return { kind: 'complete', result: event?.occurrenceId ?? state.marker };
+              }),
       },
       wait: {
         run: ({ state, event }) => {
@@ -138,11 +207,14 @@ const task = defineTask({
 });
 const runtime = createLangGraphTaskExecutor({
   checkpointer: saver,
-  pollEventDeadline: createPostgresTaskEventDeadlinePoller({
-    pool,
-    tables: tables.tasks,
-    events: tables.events,
-  }),
+  ...(timerContinue ? { executionLeaseMs: 1_000 } : {}),
+  pollEventDeadline: entityTasks
+    ? entityTasks.pollEventDeadline
+    : createPostgresTaskEventDeadlinePoller({
+        pool,
+        tables: tables.tasks,
+        events: tables.events,
+      }),
 }).createRuntime(storage, {
   events: { runtime: events, declarations: [ready] },
 });

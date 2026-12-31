@@ -32,7 +32,11 @@ const startWorker = (
   options: {
     mode: 'wait' | 'resume';
     timer: boolean;
+    entityBinding: boolean;
     eventDeadline: boolean;
+    claimBarrier?: boolean;
+    timerContinue?: boolean;
+    interruptAfterContinue?: boolean;
     retry?: 'success' | 'exhausted';
     sqlitePath: string;
     tables: {
@@ -63,11 +67,15 @@ const startWorker = (
   const exitBeforeCheckpoint = exited.then(() => {
     throw new Error(`LangGraph worker exited before checkpoint: ${diagnostics}`);
   });
-  const eventPoll = new Promise<void>(resolve => {
-    worker.on('message', message => {
-      if (typeof message === 'object' && message && 'eventPoll' in message) resolve();
+  const signal = (key: string) =>
+    new Promise<void>(resolve => {
+      worker.on('message', message => {
+        if (typeof message === 'object' && message && key in message) resolve();
+      });
     });
-  });
+  const eventPoll = signal('eventPoll');
+  const atClaim = signal('atClaim');
+  const continued = signal('continued');
   const result = Promise.race([
     new Promise<WorkerCheckpoint>(resolve => {
       worker.on('message', message => {
@@ -77,17 +85,25 @@ const startWorker = (
     }),
     exitBeforeCheckpoint,
   ]);
+  void result.catch(() => {});
   return {
     worker,
     result,
     exited,
     waitForEventPoll: () => Promise.race([eventPoll, exitBeforeCheckpoint]),
+    waitForClaim: () => Promise.race([atClaim, exitBeforeCheckpoint]),
+    waitForContinue: () => Promise.race([continued, exitBeforeCheckpoint]),
   };
 };
 
 it.each([
   'event',
   'event already claimed',
+  'entity event',
+  'entity timer',
+  'entity timer interrupted',
+  'entity event wins',
+  'entity deadline wins',
   'timer',
   'event wins',
   'deadline wins',
@@ -98,9 +114,13 @@ it.each([
   async kind => {
     const retry: 'success' | 'exhausted' | undefined =
       kind === 'retry succeeds' ? 'success' : kind === 'retry exhausts' ? 'exhausted' : undefined;
-    const timer = kind === 'timer' || retry !== undefined;
-    const eventDeadline = kind === 'event wins' || kind === 'deadline wins';
-    const external = process.env.ONTAHI_POSTGRES_TEST_URL;
+    const entityBinding = kind.startsWith('entity ');
+    const timerContinue = kind === 'entity timer interrupted';
+    const timer =
+      kind === 'timer' || kind === 'entity timer' || timerContinue || retry !== undefined;
+    const eventDeadline = kind.endsWith(' wins');
+    const eventWins = kind.endsWith('event wins');
+    const external = entityBinding ? undefined : process.env.ONTAHI_POSTGRES_TEST_URL;
     const container = external
       ? undefined
       : await new PostgreSqlContainer('postgres:17-alpine').start();
@@ -110,21 +130,29 @@ it.each([
     const prefix = `lg_event_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const tables = {
       tasks: { runs: `${prefix}_runs` },
-      events: {
-        occurrences: `${prefix}_occurrences`,
-        subscriptions: `${prefix}_subscriptions`,
-        deliveries: `${prefix}_deliveries`,
-      },
+      events: entityBinding
+        ? {
+            occurrences: 'ontahi_event_occurrences',
+            subscriptions: 'ontahi_event_subscriptions',
+            deliveries: 'ontahi_event_deliveries',
+          }
+        : {
+            occurrences: `${prefix}_occurrences`,
+            subscriptions: `${prefix}_subscriptions`,
+            deliveries: `${prefix}_deliveries`,
+          },
       audit: `${prefix}_audit`,
     };
     const ref = { taskId: 'LangGraph.restart-event', runId: 'original-run' };
     const sqlitePath = join(directory, 'checkpoints.sqlite');
     const workers: ReturnType<typeof startWorker>[] = [];
     try {
-      for (const sql of [
-        ...createPostgresTaskSchemaSql(tables.tasks),
-        ...createPostgresEventSchemaSql(tables.events),
-      ]) {
+      for (const sql of entityBinding
+        ? []
+        : [
+            ...createPostgresTaskSchemaSql(tables.tasks),
+            ...createPostgresEventSchemaSql(tables.events),
+          ]) {
         await pool.query(sql);
       }
       await pool.query(
@@ -134,6 +162,8 @@ it.each([
       const first = startWorker(connectionString, {
         mode: 'wait',
         timer,
+        timerContinue,
+        entityBinding,
         eventDeadline,
         retry,
         sqlitePath,
@@ -170,7 +200,7 @@ it.each([
       expect(first.worker.kill('SIGKILL')).toBe(true);
       await expect(first.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
 
-      if (kind === 'event' || kind === 'event already claimed') {
+      if (kind === 'event' || kind === 'entity event' || kind === 'event already claimed') {
         expect(waiting.dueAt).toBeUndefined();
       }
 
@@ -209,9 +239,7 @@ it.each([
         return { matching, duplicate, unrelated };
       };
       let events =
-        kind === 'event wins' || kind === 'event already claimed'
-          ? await publishEvents()
-          : undefined;
+        eventWins || kind === 'event already claimed' ? await publishEvents() : undefined;
       if (kind === 'event already claimed') {
         const storage = createPostgresTaskStorage({ pool, tables: tables.tasks });
         const eventRuntime = createPostgresEventRuntime({ pool, tables: tables.events });
@@ -244,15 +272,22 @@ it.each([
       const replacementOptions = {
         mode: 'resume' as const,
         timer,
+        timerContinue,
+        entityBinding,
         eventDeadline,
         retry,
         sqlitePath,
         tables,
         ref,
       };
-      const second = startWorker(connectionString, replacementOptions);
+      const claimBarrier = entityBinding && (timer || eventDeadline) && !timerContinue;
+      let second = startWorker(connectionString, {
+        ...replacementOptions,
+        claimBarrier,
+        interruptAfterContinue: timerContinue,
+      });
       workers.push(second);
-      if (kind === 'event') {
+      if (kind === 'event' || kind === 'entity event') {
         const competitor = startWorker(connectionString, replacementOptions);
         workers.push(competitor);
         const competingResult = Promise.all([second.result, competitor.result]);
@@ -273,12 +308,32 @@ it.each([
         expect(competitor.worker.pid).not.toBe(second.worker.pid);
         await expect(competitor.exited).resolves.toMatchObject({ code: 0 });
       }
+      if (timerContinue) {
+        await second.waitForContinue();
+        expect(second.worker.kill('SIGKILL')).toBe(true);
+        await expect(second.exited).resolves.toMatchObject({ signal: 'SIGKILL' });
+        second = startWorker(connectionString, replacementOptions);
+        workers.push(second);
+      }
+      if (claimBarrier) {
+        const competitor = startWorker(connectionString, { ...replacementOptions, claimBarrier });
+        workers.push(competitor);
+        await Promise.all([second.waitForClaim(), competitor.waitForClaim()]);
+        expect((await pool.query(`SELECT run_id FROM "${tables.audit}"`)).rows).toEqual([]);
+        second.worker.send('claim');
+        competitor.worker.send('claim');
+        await expect(competitor.result).resolves.toMatchObject({
+          runId: ref.runId,
+          status: 'completed',
+        });
+        await expect(competitor.exited).resolves.toMatchObject({ code: 0 });
+      }
       const completed = await second.result;
       expect(completed).toMatchObject({
         pid: second.worker.pid,
         runId: ref.runId,
         status: retry === 'exhausted' ? 'failed' : 'completed',
-        providerThread: waiting.providerThread,
+        ...(timerContinue ? {} : { providerThread: waiting.providerThread }),
       });
       if (retry === 'exhausted') {
         expect(completed.errorCode).toBe('task_effect_retry_exhausted');
@@ -293,6 +348,14 @@ it.each([
       }
       expect(second.worker.pid).not.toBe(first.worker.pid);
       await expect(second.exited).resolves.toMatchObject({ code: 0 });
+      if (entityBinding && !timer) {
+        const deliveries = await pool.query(
+          `SELECT occurrence_id FROM "${tables.events.deliveries}" WHERE state = 'acknowledged'`,
+        );
+        expect(deliveries.rows).toEqual(
+          kind === 'entity deadline wins' ? [] : [{ occurrence_id: completed.result }],
+        );
+      }
       const audit = await pool.query(
         `SELECT run_id, occurrence_id, executed_at FROM "${tables.audit}"`,
       );

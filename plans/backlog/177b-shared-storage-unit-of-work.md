@@ -627,6 +627,33 @@ in the host with its run recorded in the shared storage.
 Applications with existing Todo runs can select `TODO_TASK_STORAGE=legacy` to finish them.
 Demo databases can start clean. External executor adoption remains open.
 
+#### 177b.3 LangGraph compatibility proof
+
+The [Todo Express restart proof](../../examples/todo-express/src/langgraph-entity-restart.integration.test.ts)
+stores an approval checkpoint for `TodoItem.deleteFromNamedList` in PostgreSQL Entities.
+A replacement LangGraph host with an empty provider checkpointer rebuilds its thread from
+the saved Task checkpoint. Two hosts race to approve the same run. The original ref completes
+and the observation journal contains one completion. Entity Task storage uses its revision
+guard for LangGraph's conditional execution ownership updates.
+
+The [LangGraph restart suite](../../packages/runtime-langgraph/src/event-restart.integration.test.ts)
+also runs against PostgreSQL Entities with LangGraph's own SQLite checkpointer. It kills the
+original process while parked, starts competing replacement processes, and observes the same
+ref complete with one continuation. The Timer waits until its deadline. The Event case accepts
+a duplicate callback and records one acknowledged delivery.
+
+The Entity binding exposes `pollEventDeadline` when it has transactional retained Events.
+The poller holds the execution row while it settles delivery and saves the winning
+continuation. The PostgreSQL process restart proof covers a matching Event received before
+the deadline and a matching Event received too late. Competing replacement hosts complete
+the original ref with one continuation in either case.
+
+Todo Express's SQL LangGraph profile uses the Entity binding by default. Its host runs the
+LangGraph Timer and retained Event pollers. The [Express restart integration](../../examples/todo-express/src/sql-durable-export.integration.test.ts)
+starts an export over Runtime Protocol, replaces the process, and posts the callback twice.
+The original ref completes and the delivery is acknowledged once on PostgreSQL and MySQL.
+Existing SQL TaskStorage runs can still use `TODO_TASK_STORAGE=legacy`.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

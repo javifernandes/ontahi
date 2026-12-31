@@ -31,6 +31,7 @@ import {
   type TaskStartAdmission,
   type TaskSnapshot,
 } from '@ontahi/core/runtime/operation-host';
+import { stringifyCanonicalJson } from '@ontahi/core/value/json';
 import { Effect, Schedule, Stream } from 'effect';
 
 import type { CheckpointAttempt } from './checkpoint-driver.js';
@@ -137,6 +138,12 @@ const canClaim = (
     ? status === 'waiting' && checkpoint.timer.dueAtMs <= currentTime
     : status === 'queued' || status === 'running';
 };
+
+const canonicalStoredJson = (value: unknown) =>
+  stringifyCanonicalJson(JSON.parse(JSON.stringify(value ?? null)));
+
+const hasLiveRuntimeLease = (source: TaskRunSource, now: number) =>
+  Date.parse(source.runtime?.executionLease?.expiresAt ?? '') > now;
 
 const asTaskFailure = (cause: Error | TaskFailure): TaskFailure =>
   cause instanceof Error ? { reason: 'task_run_store_failed', message: cause.message } : cause;
@@ -271,8 +278,13 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       const source = applyTaskRunSourcePatch(
         record.source,
         proposed,
-        new Date(currentTime).toISOString(),
+        proposed.updatedAt ?? new Date(currentTime).toISOString(),
       );
+      // Lease heartbeats and releases keep the public snapshot unchanged.
+      const observe =
+        proposed.updatedAt !== record.source.updatedAt ||
+        canonicalStoredJson(projectTaskSnapshot(source)) !==
+          canonicalStoredJson(projectTaskSnapshot(record.source));
       // A second writer can change the row after the read in a READ COMMITTED transaction.
       const parked = releasesLease(source);
       const delta = yield* graph.runEntityMutationCommand(
@@ -284,13 +296,13 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
             ...metadata(source),
             source,
             revision: record.revision + 1,
-            observationSequence: record.observationSequence + 1,
+            observationSequence: record.observationSequence + Number(observe),
             ...(parked ? { owner: null, leaseUntil: 0 } : {}),
           },
         ),
       );
       if (!delta.updated.length) return yield* Effect.fail(writeConflict);
-      yield* appendObservation(graph, record, source);
+      if (observe) yield* appendObservation(graph, record, source);
       return source;
     });
 
@@ -437,12 +449,39 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         if (!source) throw entityTaskLeaseLost;
         return source;
       },
+      updateIfStatus: (ref, status, changes, expected) =>
+        patch(ref, ({ source }) => {
+          if (source.status !== status) return undefined;
+          if (
+            expected &&
+            canonicalStoredJson(source.runtime) !== canonicalStoredJson(expected.runtime)
+          )
+            return undefined;
+          if (expected?.leaseState) {
+            const live = hasLiveRuntimeLease(source, now());
+            if (live !== (expected.leaseState === 'live')) return undefined;
+          }
+          return changes;
+        }),
       claim: (ref, kind, waitId, checkpoint) =>
         patch(ref, ({ source }) =>
           source.status === 'waiting' && source.checkpoint?.[kind]?.id === waitId
             ? { status: 'running', checkpoint }
             : undefined,
         ),
+      claimTimer: (ref, timerId, checkpoint) =>
+        patch(ref, ({ source }) => {
+          const timer = source.checkpoint?.timer;
+          if (
+            source.status !== 'waiting' ||
+            !timer ||
+            timer.id !== timerId ||
+            timer.dueAtMs > now() ||
+            hasLiveRuntimeLease(source, now())
+          )
+            return undefined;
+          return { status: 'running', checkpoint };
+        }),
       cancelEvent: (ref, waitId, status, error) =>
         patch(ref, ({ source }) =>
           source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
@@ -462,10 +501,169 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         return list(statuses?.length ? target.and(row => row.status.in(statuses)) : target, limit);
       },
     });
-    return { ...adapter, observeSnapshots };
+    const discoverWaits = (
+      runtimeName: string,
+      taskIds: readonly string[],
+      kind: 'timer' | 'event',
+    ) =>
+      Effect.gen(function* () {
+        if (!taskIds.length) return [];
+        const cutoff = now();
+        const waiting = selection(Execution, row => row.status.eq('waiting'));
+        const withoutTimer = selection(Execution, row => row.timerDueAtMs.isNull());
+        const waitingCandidates = waiting.and(
+          kind === 'timer'
+            ? withoutTimer.or(selection(Execution, row => row.timerDueAtMs.lte(cutoff)))
+            : withoutTimer,
+        );
+        const target = waitingCandidates
+          .or(selection(Execution, row => row.status.eq('running')))
+          .and(row => row.leaseUntil.lte(cutoff));
+        const registered = new Set(taskIds);
+        const candidates = yield* storage
+          .createRuntime()
+          .run(
+            query(Execution)
+              .where(target)
+              .orderBy(row => row.createdAt.asc())
+              .orderBy(row => row.id.asc()),
+            undefined,
+          )
+          .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+        return candidates.flatMap(({ source }) => {
+          const { taskId, runId, status, checkpoint } = source;
+          if (
+            !checkpoint ||
+            source.runtime?.name !== runtimeName ||
+            !registered.has(taskId) ||
+            hasLiveRuntimeLease(source, cutoff)
+          )
+            return [];
+          const ref = { taskId, runId };
+          if (kind === 'event') {
+            const ready =
+              status === 'running'
+                ? checkpoint.eventResume
+                : checkpoint.eventWait && checkpoint.eventWait.onTimeout !== 'continue';
+            return ready ? [ref] : [];
+          }
+          if (status === 'running') return checkpoint.timerResume ? [ref] : [];
+          if (checkpoint.eventWait?.onTimeout === 'continue') return [ref];
+          const timer = checkpoint.timer;
+          return timer && timer.dueAtMs <= cutoff && timer.id
+            ? [{ ...ref, timerId: timer.id }]
+            : [];
+        });
+      });
+    return {
+      ...adapter,
+      observeSnapshots,
+      readTimerClock: () => Effect.sync(now),
+      listRunnableTimers: (runtimeName: string, taskIds: readonly string[]) =>
+        discoverWaits(runtimeName, taskIds, 'timer'),
+      listRunnableEventWaits: (runtimeName: string, taskIds: readonly string[]) =>
+        discoverWaits(runtimeName, taskIds, 'event'),
+    };
   };
 
   const control = makeTaskStorage();
+  const pollEventOn = (
+    graph: GraphRuntime,
+    source: TaskRunSource,
+    delivery: TaskEventWaitDelivery,
+    patch: (
+      changes: (record: ExecutionRecord) => Partial<TaskRunSource> | undefined,
+    ) => Effect.Effect<TaskSnapshot | undefined, TaskFailure>,
+    deadlinePoll = false,
+  ) =>
+    Effect.tryPromise({
+      try: () =>
+        pollTaskEventDelivery(
+          {
+            claimEvent: (_, waitId, checkpoint) =>
+              patch(({ source }) =>
+                source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
+                  ? {
+                      status: 'running',
+                      checkpoint: deadlinePoll ? { ...checkpoint, timerResume: true } : checkpoint,
+                    }
+                  : undefined,
+              ),
+            cancelEvent: (_, waitId, status, error) =>
+              patch(({ source }) =>
+                source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
+                  ? {
+                      status,
+                      error,
+                      checkpoint: undefined,
+                      completedAt: new Date(now()).toISOString(),
+                    }
+                  : undefined,
+              ),
+            loadSource: () =>
+              read(graph, source).pipe(
+                Effect.flatMap(row =>
+                  row ? Effect.succeed(row.source) : Effect.fail(missingTaskRunFailure(source)),
+                ),
+                Effect.mapError(asTaskFailure),
+              ),
+          },
+          source,
+          delivery,
+          async () => now(),
+          { settleInTransaction: true },
+        ),
+      catch: error => (error instanceof Error ? asTaskFailure(error) : toTaskFailure(error)),
+    });
+
+  const pollEventDeadline =
+    retainedEvents &&
+    ((source: TaskRunSource) =>
+      retainedEvents
+        .transaction((graph, events) =>
+          Effect.gen(function* () {
+            const record = yield* read(graph, source);
+            const wait = source.checkpoint?.eventWait;
+            const token = source.runtime?.executionLease?.token;
+            const current = record?.source;
+            if (
+              !record ||
+              current?.status !== 'waiting' ||
+              wait?.onTimeout !== 'continue' ||
+              current.checkpoint?.eventWait?.id !== wait.id ||
+              !token ||
+              current.runtime?.executionLease?.token !== token ||
+              !hasLiveRuntimeLease(current, now()) ||
+              record.leaseUntil > now()
+            )
+              return undefined;
+
+            // Hold the execution row through Event delivery settlement, even if the runtime lease
+            // expires while the transaction is in flight.
+            const locked = yield* graph.runEntityMutationCommand(
+              mutations.updateSelection(
+                byIdentity(source)
+                  .and(row => row.revision.eq(record.revision))
+                  .toAst(),
+                { revision: record.revision + 1 },
+              ),
+            );
+            if (!locked.updated.length) return undefined;
+            return yield* pollEventOn(
+              graph,
+              current,
+              requireTaskEventDelivery(events),
+              changes =>
+                patchOn(graph, source, changes).pipe(
+                  Effect.map(result => result && projectTaskSnapshot(result)),
+                  Effect.mapError(asTaskFailure),
+                ),
+              true,
+            );
+          }),
+        )
+        .pipe(retryStorageConflict, Effect.mapError(asTaskFailure), Effect.uninterruptible));
+
   const acquire = (
     graph: GraphRuntime,
     ref: TaskRunIdentity,
@@ -528,42 +726,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
           Effect.map(result => result && projectTaskSnapshot(result)),
           Effect.mapError(asTaskFailure),
         );
-      const snapshot = yield* Effect.tryPromise({
-        try: () =>
-          pollTaskEventDelivery(
-            {
-              claimEvent: (_, waitId, checkpoint) =>
-                patch(({ source }) =>
-                  source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
-                    ? { status: 'running', checkpoint }
-                    : undefined,
-                ),
-              cancelEvent: (_, waitId, status, error) =>
-                patch(({ source }) =>
-                  source.status === 'waiting' && source.checkpoint?.eventWait?.id === waitId
-                    ? {
-                        status,
-                        error,
-                        checkpoint: undefined,
-                        completedAt: new Date(now()).toISOString(),
-                      }
-                    : undefined,
-                ),
-              loadSource: () =>
-                read(graph, ref).pipe(
-                  Effect.flatMap(row =>
-                    row ? Effect.succeed(row.source) : Effect.fail(missingTaskRunFailure(ref)),
-                  ),
-                  Effect.mapError(asTaskFailure),
-                ),
-            },
-            record.source,
-            delivery(),
-            async () => now(),
-            { settleInTransaction: true },
-          ),
-        catch: toTaskFailure,
-      });
+      const snapshot = yield* pollEventOn(graph, record.source, delivery(), patch);
       if (snapshot?.status === 'running') {
         // The claim holds the row lock through settlement. Start a fresh worker lease at handoff.
         yield* graph.runEntityMutationCommand(
@@ -766,6 +929,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
         retainedEventDelivery !== undefined || (enabled && retainedEvents !== undefined);
     },
     checkpointPersistence,
+    pollEventDeadline,
     claimHostExecution,
     runNextCheckpoint,
   };

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { MemorySaver } from '@langchain/langgraph';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { graphSchema } from '@ontahi/core';
-import { event } from '@ontahi/core/runtime/server';
+import { createInMemoryEventRuntime, event } from '@ontahi/core/runtime/server';
 import {
   createInMemoryTaskStorage,
   defineTask,
@@ -967,4 +967,63 @@ it('rejects autonomous Event polling without discovery and a durable Event runti
     _tag: 'Left',
     left: { reason: 'task_event_worker_unavailable' },
   });
+});
+
+it('reports a retained Event store outage as retryable and polls again after recovery', async () => {
+  const ref = { taskId: reviewTask.id, runId: 'event-store-retry' };
+  const storage = {
+    ...createInMemoryTaskStorage(),
+    listRunnableEventWaits: () => Effect.succeed([ref]),
+  };
+  const eventRuntime = createInMemoryEventRuntime();
+  const noop = async () => {};
+  const register = vi.fn(noop).mockRejectedValueOnce(new Error('Event store unavailable'));
+  const runtime = createLangGraphTaskExecutor().createRuntime(storage, {
+    events: {
+      declarations: [],
+      runtime: {
+        ...eventRuntime,
+        capabilities: {
+          ...eventRuntime.capabilities,
+          retention: true,
+          durableAcceptance: true,
+          durableDelivery: true,
+          acknowledgement: true,
+        },
+        durableDelivery: {
+          register,
+          claim: async () => undefined,
+          acknowledge: noop,
+          release: noop,
+          retryAfter: noop,
+          fail: noop,
+          cancel: noop,
+        },
+      },
+    },
+  });
+  runtime.register?.(reviewTask);
+  await Effect.runPromise(storage.create({ ...ref, runtime: { name: 'langgraph' } }));
+  await Effect.runPromise(
+    storage.update(ref, {
+      status: 'waiting',
+      checkpoint: {
+        version: 1,
+        state: { step: 'choose' },
+        eventWait: {
+          kind: 'event',
+          id: 'ready',
+          eventId: 'Ready',
+          eventVersion: 1,
+          createdAt: new Date().toISOString(),
+        },
+      },
+    }),
+  );
+  await expect(Effect.runPromise(Effect.either(runtime.runEventsOnce()))).resolves.toMatchObject({
+    _tag: 'Left',
+    left: { reason: 'task_event_store_failed' },
+  });
+  await expect(Effect.runPromise(runtime.runEventsOnce())).resolves.toBe(0);
+  expect(register).toHaveBeenCalledTimes(2);
 });
