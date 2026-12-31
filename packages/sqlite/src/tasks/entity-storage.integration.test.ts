@@ -321,6 +321,10 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
       await expect(guard('waiting', 'available')).resolves.toBeUndefined();
       await expect(guard('waiting')).resolves.toMatchObject({ status: 'waiting' });
       await expect(guard('waiting', 'live')).resolves.toMatchObject({ status: 'waiting' });
+      await expect(
+        Effect.runPromise(storage.listRunnableTimers!('langgraph', [])),
+      ).resolves.toEqual([]);
+      await expect(poll({ ...claimed, runId: 'missing' })).resolves.toBeUndefined();
       const wrongOwner = { ...owned, executionLease: { ...owned.executionLease, token: 'stale' } };
       await expect(poll({ ...claimed, runtime: wrongOwner })).resolves.toBeUndefined();
       clock = due + 10_000;
@@ -332,6 +336,14 @@ it.skipIf(!native).each(['event', 'deadline', 'retained'] as const)(
       const occurrence = kind === 'event' ? await publish() : undefined;
       clock = due;
       if (kind === 'deadline') {
+        // Simulate a lost revision update before the poller can settle the Event wait.
+        database.exec(`
+          CREATE TRIGGER lose_deadline_revision BEFORE UPDATE OF revision ON ontahi_task_executions
+          BEGIN SELECT RAISE(IGNORE); END;
+        `);
+        await expect(poll(claimed)).resolves.toBeUndefined();
+        expect(await read()).toEqual(claimed);
+        database.exec('DROP TRIGGER lose_deadline_revision');
         database.exec(`
           CREATE TRIGGER fail_deadline_cancel BEFORE UPDATE OF active ON ontahi_event_subscriptions
           WHEN NEW.active = 0
