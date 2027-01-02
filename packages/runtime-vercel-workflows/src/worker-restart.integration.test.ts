@@ -720,14 +720,18 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   120_000,
 );
 
-it
-  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
-  .each(['before provider create', 'after queue accepted'] as const)(
-  'recovers the PostgreSQL journal automatically after %s',
-  async boundary => {
+it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
+  { storage: 'legacy', boundary: 'before provider create' },
+  { storage: 'legacy', boundary: 'after queue accepted' },
+  { storage: 'Entities', boundary: 'before provider create' },
+  { storage: 'Entities', boundary: 'after queue accepted' },
+] as const)(
+  'recovers the PostgreSQL $storage journal automatically after $boundary',
+  async ({ storage, boundary }) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-journal-')));
     const ref = { taskId: 'Fixture.recover', runId: 'journaled-task-run' };
     const env = {
+      ...(storage === 'Entities' ? { FIXTURE_ENTITY_TASK_STORAGE: '1' } : {}),
       WORKFLOW_TARGET_WORLD: 'local',
       WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
       ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
@@ -834,6 +838,141 @@ it
             .map(line => JSON.parse(line)),
         ).toEqual([ref]);
       }
+    } finally {
+      await infrastructure.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+it
+  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
+  .each(['Timer', 'retained Event', 'Event before deadline', 'Event after deadline'] as const)(
+  'resumes the same PostgreSQL Entity ref once after restarting during a %s',
+  async wait => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-entity-waits-')));
+    const timer = wait === 'Timer';
+    const hasDeadline = wait === 'Event before deadline' || wait === 'Event after deadline';
+    const env = {
+      FIXTURE_ENTITY_TASK_STORAGE: '1',
+      ...(hasDeadline ? { FIXTURE_ENTITY_EVENT_DEADLINE: '1' } : {}),
+      ...(timer ? { FIXTURE_TIMER: '1' } : { FIXTURE_EVENT_RACE: '1' }),
+      WORKFLOW_TARGET_WORLD: 'local',
+      WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
+      ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
+      ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
+      ONTAHI_LIFECYCLE_URL: new URL('../dist/lifecycle.js', import.meta.url).href,
+      ONTAHI_EVENT_WAITS_URL: new URL('../dist/event-waits.js', import.meta.url).href,
+    };
+    const infrastructure = await createDockerLeaseHosts(directory, env);
+    try {
+      await buildFixture(directory, { ...process.env, ...env });
+      const ingress = hasDeadline
+        ? await infrastructure.start('ingress', { FIXTURE_DISPATCH_ONLY: '1' })
+        : undefined;
+      const first = await infrastructure.start('initial', {});
+      const ref = (await request(first.origin, '/start')) as {
+        taskId: string;
+        runId: string;
+        workflowRunId: string;
+      };
+      const parked = await vi.waitFor(
+        async () => {
+          const snapshot = (await request(first.origin, '/checkpoint', ref)) as {
+            checkpoint: { eventWait?: { timeoutAt?: string } };
+          };
+          expect(snapshot).toMatchObject({
+            timerPending: true,
+            checkpoint: {
+              state: { step: 'resume', token: 'saved-value' },
+              ...(timer
+                ? { timer: { dueAtMs: expect.any(Number) } }
+                : {
+                    eventWait: {
+                      id: 'ready',
+                      eventId: 'FixtureReady',
+                      ...(hasDeadline
+                        ? { timeoutAt: expect.any(String), onTimeout: 'continue' }
+                        : {}),
+                    },
+                  }),
+            },
+          });
+          return snapshot;
+        },
+        { timeout: 15_000 },
+      );
+      await infrastructure.kill(first);
+
+      const occurrences: string[] = [];
+      if (ingress) {
+        const deadline = Date.parse(parked.checkpoint.eventWait!.timeoutAt!);
+        const waitForExpiry = () =>
+          vi.waitFor(
+            () => {
+              expect(Date.now()).toBeGreaterThanOrEqual(deadline);
+            },
+            { timeout: 15_000 },
+          );
+        if (wait === 'Event after deadline') await waitForExpiry();
+        const event = (await request(ingress.origin, '/event', {})) as {
+          occurrenceId: string;
+          occurredAt: string;
+        };
+        occurrences.push(event.occurrenceId);
+        if (wait === 'Event before deadline') {
+          expect(Date.parse(event.occurredAt)).toBeLessThan(deadline);
+          await waitForExpiry();
+        } else {
+          expect(Date.parse(event.occurredAt)).toBeGreaterThanOrEqual(deadline);
+        }
+        await infrastructure.kill(ingress);
+      }
+
+      const restarted = await infrastructure.start('replacement', {});
+      if (!timer && !hasDeadline) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const event = (await request(restarted.origin, '/event', {})) as { occurrenceId: string };
+          occurrences.push(event.occurrenceId);
+        }
+        expect(new Set(occurrences).size).toBe(2);
+      }
+      const { taskId, runId, workflowRunId } = ref;
+      const result = await vi.waitFor(
+        async () => {
+          const snapshot = (await request(restarted.origin, '/result', ref)) as {
+            status: string;
+            failure?: string;
+            taskError?: unknown;
+            result?: { winner?: string };
+          };
+          expect(
+            snapshot.status,
+            JSON.stringify({ failure: snapshot.failure, error: snapshot.taskError }),
+          ).toBe('completed');
+          expect(snapshot).toMatchObject({
+            workflowRunId,
+            task: { taskId, runId, status: 'completed', result: { token: 'saved-value' } },
+          });
+          return snapshot;
+        },
+        { timeout: 20_000 },
+      );
+      if (!timer) {
+        if (wait === 'Event after deadline') expect(result.result?.winner).toBe('timeout');
+        else expect(occurrences).toContain(result.result?.winner);
+        const deliveries = (await request(restarted.origin, '/event-deliveries', ref)) as Array<{
+          state: string;
+        }>;
+        expect(deliveries.filter(delivery => delivery.state === 'acknowledged')).toEqual(
+          wait === 'Event after deadline'
+            ? []
+            : [expect.objectContaining({ occurrenceId: result.result?.winner, attempt: 1 })],
+        );
+      }
+      const audit = await readFile(join(directory, 'timer-continuations.log'), 'utf8');
+      expect(audit.trim().split('\n')).toHaveLength(1);
     } finally {
       await infrastructure.close();
       await rm(directory, { recursive: true, force: true });

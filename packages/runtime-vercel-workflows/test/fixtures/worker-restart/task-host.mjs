@@ -101,10 +101,29 @@ const pool = postgres
     })
   : undefined;
 
-export const storage = pool ? postgres.createPostgresTaskStorage({ pool }) : fileStorage;
+export let storage = pool ? postgres.createPostgresTaskStorage({ pool }) : fileStorage;
+let entityStorageInitialization;
+let retainedEventRuntime;
+const initializeEntityStorage = async () => {
+  if (!pool || !process.env.FIXTURE_ENTITY_TASK_STORAGE) return;
+  entityStorageInitialization ??= postgres
+    .createPostgresEntityTasks({ pool, retainedEvents: true })
+    .then(binding => {
+      // Use the same Core instance as the adapter when the SDK bundles this step.
+      const { ontahi } = createRequire(process.env.ONTAHI_POSTGRES_TASKS_PATH)(
+        '@ontahi/core/runtime/server',
+      );
+      ontahi({ storage: binding.storage, entities: [binding.entity], tasks: binding.tasks });
+      storage = binding.tasks.storage;
+      retainedEventRuntime = binding.eventRuntime;
+    });
+  await entityStorageInitialization;
+};
 
 export const initializeStorage = async () => {
-  if (process.env.FIXTURE_INIT_TASK_STORAGE) {
+  if (process.env.FIXTURE_ENTITY_TASK_STORAGE) {
+    await initializeEntityStorage();
+  } else if (process.env.FIXTURE_INIT_TASK_STORAGE) {
     for (const sql of postgres.createPostgresTaskSchemaSql()) await pool.query(sql);
   }
 };
@@ -203,6 +222,7 @@ export const task = {
 };
 
 export const writeCheckpoint = async ref => {
+  await initializeEntityStorage();
   const source = await Effect.runPromise(storage.loadSource(ref));
   if (source.checkpoint) throw new Error('The completed Workflow step ran twice.');
   await Effect.runPromise(
@@ -224,6 +244,7 @@ export const writeCheckpoint = async ref => {
 };
 
 export const restoreCheckpoint = async ref => {
+  await initializeEntityStorage();
   if (process.env.FIXTURE_HOLD_FIRST_FLOW) {
     appendFileSync(resolve('queue-continuations.jsonl'), `${JSON.stringify(ref)}\n`);
   }
@@ -236,6 +257,7 @@ export const restoreCheckpoint = async ref => {
 };
 
 export const writeTimerCheckpoint = async ref => {
+  await initializeEntityStorage();
   const { createVercelTaskTimer, parkVercelTaskTimer } = await import(
     process.env.ONTAHI_LIFECYCLE_URL
   );
@@ -260,6 +282,7 @@ export const writeTimerCheckpoint = async ref => {
 };
 
 export const restoreTimerCheckpoint = async (ref, timer) => {
+  await initializeEntityStorage();
   const { claimVercelTaskTimer } = await import(process.env.ONTAHI_LIFECYCLE_URL);
   if (Date.now() < timer.dueAtMs) throw new Error('Local World resumed before the timer deadline.');
   const source = await Effect.runPromise(storage.loadSource(ref));
@@ -282,7 +305,8 @@ const ready = defineEvent({
 });
 const occurrencesFile = resolve('event-race-occurrences.jsonl');
 
-export const acceptRaceEvent = occurrenceId => {
+export const acceptRaceEvent = async occurrenceId => {
+  if (retainedEventRuntime) return retainedEventRuntime.accept(ready.emit({}));
   const occurrence = {
     kind: 'event-occurrence',
     occurrenceId,
@@ -328,6 +352,7 @@ const eventRuntime = {
 };
 
 export const pollRaceEvent = async ref => {
+  await initializeEntityStorage();
   const { waitForVercelWorkflowEvent } = await import(process.env.ONTAHI_EVENT_WAITS_URL);
   const source = await Effect.runPromise(storage.loadSource(ref));
   if (source.status === 'completed') return { kind: 'completed', result: source.result };
@@ -344,9 +369,17 @@ export const pollRaceEvent = async ref => {
     state,
     ...(source.checkpoint?.eventWait
       ? {}
-      : { request: { id: 'ready', declaration: ready, timeoutMs: 8000, onTimeout: 'continue' } }),
+      : {
+          request: {
+            id: 'ready',
+            declaration: ready,
+            ...(!retainedEventRuntime || process.env.FIXTURE_ENTITY_EVENT_DEADLINE === '1'
+              ? { timeoutMs: 8000, onTimeout: 'continue' }
+              : {}),
+          },
+        }),
     store: storage,
-    events: { runtime: eventRuntime, declarations: [ready] },
+    events: { runtime: retainedEventRuntime ?? eventRuntime, declarations: [ready] },
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     pollOnce: true,
   });
@@ -354,4 +387,12 @@ export const pollRaceEvent = async ref => {
     return { kind: 'completed', result: await restoreCheckpoint(ref) };
   }
   return result;
+};
+
+export const inspectRetainedDeliveries = async ref => {
+  const { taskEventWaitSubscriptionId } = require('@ontahi/core/runtime/server/tasks');
+  return retainedEventRuntime?.deliveryInspection?.inspect(
+    taskEventWaitSubscriptionId(ref, 'ready'),
+    { limit: 10 },
+  );
 };

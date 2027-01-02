@@ -30,6 +30,7 @@ import {
   type TaskRunSource,
   type TaskStartAdmission,
   type TaskSnapshot,
+  type TaskStorage,
 } from '@ontahi/core/runtime/operation-host';
 import { stringifyCanonicalJson } from '@ontahi/core/value/json';
 import { Effect, Schedule, Stream } from 'effect';
@@ -368,6 +369,35 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       return { source, created: true };
     });
 
+  const readExecutionPage = (
+    eligible: ReturnType<typeof byIdentity>,
+    pageSize: number,
+    cursor?: Pick<ExecutionRecord, 'createdAt' | 'id'>,
+  ) =>
+    Effect.gen(function* () {
+      const after = cursor;
+      const target = after
+        ? eligible.and(
+            selection(Execution, row => row.createdAt.gt(after.createdAt)).or(
+              selection(Execution, row => row.createdAt.eq(after.createdAt)).and(row =>
+                row.id.gt(after.id),
+              ),
+            ),
+          )
+        : eligible;
+      return yield* storage
+        .createRuntime()
+        .run(
+          query(Execution)
+            .where(target)
+            .orderBy(row => row.createdAt.asc())
+            .orderBy(row => row.id.asc())
+            .limit(pageSize),
+          undefined,
+        )
+        .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+    });
+
   const makeTaskStorage = (lease?: CheckpointAttempt) => {
     const list = (target: ReturnType<typeof byIdentity> | undefined, limit: number) =>
       runPersistence(
@@ -555,9 +585,45 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
             : [];
         });
       });
+    const listRunnableSubmissions: NonNullable<TaskStorage['listRunnableSubmissions']> = (
+      runtimeName,
+      taskIds,
+      limit,
+    ) =>
+      Effect.gen(function* () {
+        if (!taskIds.length || limit <= 0) return [];
+        const cutoff = now();
+        const eligible = selection(Execution, row => row.leaseUntil.lte(cutoff)).and(row =>
+          row.createdAt.lte(new Date(cutoff).toISOString()),
+        );
+        const registered = new Set(taskIds);
+        const pending: TaskRunIdentity[] = [];
+        const pageSize = 32;
+        let cursor: Pick<ExecutionRecord, 'createdAt' | 'id'> | undefined;
+        while (true) {
+          const page = yield* readExecutionPage(eligible, pageSize, cursor);
+          for (const { source } of page) {
+            const { taskId, runId, status, runtime } = source;
+            if (
+              runtime?.name === runtimeName &&
+              registered.has(taskId) &&
+              runtime.submissionProtocol === 'journal-v1' &&
+              runtime.runId === undefined &&
+              (status === 'queued' || runtime.submissionJournal !== undefined) &&
+              !hasLiveRuntimeLease(source, cutoff)
+            ) {
+              pending.push({ taskId, runId });
+              if (pending.length === limit) return pending;
+            }
+          }
+          if (page.length < pageSize) return pending;
+          cursor = page[page.length - 1];
+        }
+      });
     return {
       ...adapter,
       observeSnapshots,
+      listRunnableSubmissions,
       readTimerClock: () => Effect.sync(now),
       listRunnableTimers: (runtimeName: string, taskIds: readonly string[]) =>
         discoverWaits(runtimeName, taskIds, 'timer'),
@@ -881,27 +947,7 @@ export const createEntityTaskPersistence = <TStorage extends EntityTaskGraphStor
       const pageSize = 32;
       let cursor: Pick<ExecutionRecord, 'createdAt' | 'id'> | undefined;
       while (true) {
-        const after = cursor;
-        const target = after
-          ? eligible.and(
-              selection(Execution, row => row.createdAt.gt(after.createdAt)).or(
-                selection(Execution, row => row.createdAt.eq(after.createdAt)).and(row =>
-                  row.id.gt(after.id),
-                ),
-              ),
-            )
-          : eligible;
-        const candidates = yield* storage
-          .createRuntime()
-          .run(
-            query(Execution)
-              .where(target)
-              .orderBy(row => row.createdAt.asc())
-              .orderBy(row => row.id.asc())
-              .limit(pageSize),
-            undefined,
-          )
-          .pipe(retryStorageConflict, Effect.mapError(asTaskFailure));
+        const candidates = yield* readExecutionPage(eligible, pageSize, cursor);
         for (const { source } of candidates) {
           const ref = { taskId: source.taskId, runId: source.runId };
           if (isHostExecution(source)) {

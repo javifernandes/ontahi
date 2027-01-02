@@ -439,6 +439,45 @@ it.skipIf(!native)('settles a native Event timeout without invoking its continua
   }),
 );
 
+it.skipIf(!native)('finds pending Workflow submissions past unrelated rows and live leases', () =>
+  withDatabase(async open => {
+    let clock = 100;
+    const storage = createSqliteEntityTaskPersistence({
+      database: open(),
+      now: () => clock,
+    }).control;
+    const taskId = 'Fixture.workflow';
+    const runtime = { name: 'vercel-workflow', submissionProtocol: 'journal-v1' as const };
+    for (let index = 0; index < 33; index += 1) {
+      await Effect.runPromise(
+        storage.create({
+          taskId,
+          runId: `linked-${index}`,
+          runtime: { ...runtime, runId: `workflow-${index}` },
+        }),
+      );
+    }
+    clock = 101;
+    const leased = { taskId, runId: 'leased' };
+    await Effect.runPromise(
+      storage.create({
+        ...leased,
+        runtime: {
+          ...runtime,
+          executionLease: { token: 'owner', expiresAt: new Date(102).toISOString() },
+        },
+      }),
+    );
+    const pending = { taskId, runId: 'pending' };
+    await Effect.runPromise(storage.create({ ...pending, runtime }));
+    const discover = () =>
+      Effect.runPromise(storage.listRunnableSubmissions('vercel-workflow', [taskId], 1));
+    await expect(discover()).resolves.toEqual([pending]);
+    clock = 102;
+    await expect(discover()).resolves.toEqual([leased]);
+  }),
+);
+
 it.skipIf(!native)('reopens runs created before revision and observation columns', () =>
   withDatabase(async open => {
     const database = open();
