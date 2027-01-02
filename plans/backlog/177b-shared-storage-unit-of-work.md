@@ -663,6 +663,12 @@ proof kills the owner before provider creation and after queue acceptance. Both
 cases complete the original Task ref with one provider run. In the queue case,
 delivering the original message as well as the retry produces one continuation.
 
+The same process-level fixture also kills the host while the Workflow is parked on a
+Timer or a retained PostgreSQL Event. The replacement completes the original Task ref
+and provider run with one continuation. The Timer resumes at or after its deadline.
+The Event case publishes two occurrences after restart and checks that PostgreSQL
+acknowledges only the occurrence used by the continuation.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

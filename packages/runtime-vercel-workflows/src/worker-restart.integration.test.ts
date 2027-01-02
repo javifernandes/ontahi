@@ -846,6 +846,97 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   120_000,
 );
 
+it
+  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
+  .each(['Timer', 'retained Event'] as const)(
+  'resumes the same PostgreSQL Entity ref once after restarting during a %s',
+  async wait => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-entity-waits-')));
+    const timer = wait === 'Timer';
+    const env = {
+      FIXTURE_ENTITY_TASK_STORAGE: '1',
+      ...(timer ? { FIXTURE_TIMER: '1' } : { FIXTURE_EVENT_RACE: '1' }),
+      WORKFLOW_TARGET_WORLD: 'local',
+      WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
+      ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,
+      ONTAHI_RUNTIME_URL: new URL('../dist/runtime.js', import.meta.url).href,
+      ONTAHI_LIFECYCLE_URL: new URL('../dist/lifecycle.js', import.meta.url).href,
+      ONTAHI_EVENT_WAITS_URL: new URL('../dist/event-waits.js', import.meta.url).href,
+    };
+    const infrastructure = await createDockerLeaseHosts(directory, env);
+    try {
+      await buildFixture(directory, { ...process.env, ...env });
+      const first = await infrastructure.start('initial', {});
+      const ref = (await request(first.origin, '/start')) as {
+        taskId: string;
+        runId: string;
+        workflowRunId: string;
+      };
+      await vi.waitFor(
+        async () => {
+          expect(await request(first.origin, '/checkpoint', ref)).toMatchObject({
+            timerPending: true,
+            checkpoint: {
+              state: { step: 'resume', token: 'saved-value' },
+              ...(timer
+                ? { timer: { dueAtMs: expect.any(Number) } }
+                : { eventWait: { id: 'ready', eventId: 'FixtureReady' } }),
+            },
+          });
+        },
+        { timeout: 15_000 },
+      );
+      await infrastructure.kill(first);
+
+      const restarted = await infrastructure.start('replacement', {});
+      const occurrences: string[] = [];
+      if (!timer) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const event = (await request(restarted.origin, '/event', {})) as { occurrenceId: string };
+          occurrences.push(event.occurrenceId);
+        }
+        expect(new Set(occurrences).size).toBe(2);
+      }
+      const { taskId, runId, workflowRunId } = ref;
+      const result = await vi.waitFor(
+        async () => {
+          const snapshot = (await request(restarted.origin, '/result', ref)) as {
+            status: string;
+            failure?: string;
+            taskError?: unknown;
+            result?: { winner?: string };
+          };
+          expect(
+            snapshot.status,
+            JSON.stringify({ failure: snapshot.failure, error: snapshot.taskError }),
+          ).toBe('completed');
+          expect(snapshot).toMatchObject({
+            workflowRunId,
+            task: { taskId, runId, status: 'completed', result: { token: 'saved-value' } },
+          });
+          return snapshot;
+        },
+        { timeout: 20_000 },
+      );
+      if (!timer) {
+        expect(occurrences).toContain(result.result?.winner);
+        const deliveries = (await request(restarted.origin, '/event-deliveries', ref)) as Array<{
+          state: string;
+        }>;
+        expect(deliveries.filter(delivery => delivery.state === 'acknowledged')).toEqual([
+          expect.objectContaining({ occurrenceId: result.result?.winner, attempt: 1 }),
+        ]);
+      }
+      const audit = await readFile(join(directory, 'timer-continuations.log'), 'utf8');
+      expect(audit.trim().split('\n')).toHaveLength(1);
+    } finally {
+      await infrastructure.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
 const createDockerLeaseHosts = async (directory: string, env: Record<string, string>) => {
   const docker = async (...args: string[]) =>
     (await execute('docker', args, { timeout: 45_000 })).stdout.trim();

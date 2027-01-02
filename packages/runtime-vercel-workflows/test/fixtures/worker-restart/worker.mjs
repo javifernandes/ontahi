@@ -422,7 +422,9 @@ const handle = async request => {
       hookReady: Boolean(hook),
     });
   }
-  if (pathname === '/event') return Response.json(acceptRaceEvent(ref.occurrenceId));
+  if (pathname === '/event') return Response.json(await acceptRaceEvent(ref.occurrenceId));
+  if (pathname === '/event-deliveries')
+    return Response.json(await taskHost.inspectRetainedDeliveries(ref));
   if (pathname === '/checkpoint') return inspectCheckpoint(ref);
   if (pathname === '/resume') {
     await resumeHook(`restart:${ref.runId}`, { resume: true });
