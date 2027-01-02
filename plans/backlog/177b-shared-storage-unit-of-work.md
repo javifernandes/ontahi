@@ -669,6 +669,13 @@ and provider run with one continuation. The Timer resumes at or after its deadli
 The Event case publishes two occurrences after restart and checks that PostgreSQL
 acknowledges only the occurrence used by the continuation.
 
+The PostgreSQL Entities restart proof also covers Events with a deadline. An
+independent ingress host publishes the Event while the execution host is down.
+The replacement starts after the deadline in both cases. An Event published in
+time wins and is acknowledged once. An Event published after the deadline leaves
+the timeout as the winner, with zero acknowledged deliveries. Both runs preserve
+the same workflow, task, and run IDs and execute exactly one continuation.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with

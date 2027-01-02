@@ -373,7 +373,9 @@ export const pollRaceEvent = async ref => {
           request: {
             id: 'ready',
             declaration: ready,
-            ...(retainedEventRuntime ? {} : { timeoutMs: 8000, onTimeout: 'continue' }),
+            ...(!retainedEventRuntime || process.env.FIXTURE_ENTITY_EVENT_DEADLINE === '1'
+              ? { timeoutMs: 8000, onTimeout: 'continue' }
+              : {}),
           },
         }),
     store: storage,
