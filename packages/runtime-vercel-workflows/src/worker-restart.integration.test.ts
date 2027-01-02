@@ -720,14 +720,18 @@ it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
   120_000,
 );
 
-it
-  .skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1')
-  .each(['before provider create', 'after queue accepted'] as const)(
-  'recovers the PostgreSQL journal automatically after %s',
-  async boundary => {
+it.skipIf(process.env.ONTAHI_VERCEL_DOCKER_LEASE_PROOF !== '1').each([
+  { storage: 'legacy', boundary: 'before provider create' },
+  { storage: 'legacy', boundary: 'after queue accepted' },
+  { storage: 'Entities', boundary: 'before provider create' },
+  { storage: 'Entities', boundary: 'after queue accepted' },
+] as const)(
+  'recovers the PostgreSQL $storage journal automatically after $boundary',
+  async ({ storage, boundary }) => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'ontahi-vercel-journal-')));
     const ref = { taskId: 'Fixture.recover', runId: 'journaled-task-run' };
     const env = {
+      ...(storage === 'Entities' ? { FIXTURE_ENTITY_TASK_STORAGE: '1' } : {}),
       WORKFLOW_TARGET_WORLD: 'local',
       WORKFLOW_LOCAL_DATA_DIR: join(directory, 'workflow-data'),
       ONTAHI_EXECUTOR_URL: new URL('../dist/executor.js', import.meta.url).href,

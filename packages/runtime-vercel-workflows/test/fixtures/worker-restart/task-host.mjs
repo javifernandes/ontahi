@@ -101,10 +101,25 @@ const pool = postgres
     })
   : undefined;
 
-export const storage = pool ? postgres.createPostgresTaskStorage({ pool }) : fileStorage;
+export let storage = pool ? postgres.createPostgresTaskStorage({ pool }) : fileStorage;
+let entityStorageInitialization;
+const initializeEntityStorage = async () => {
+  if (!pool || !process.env.FIXTURE_ENTITY_TASK_STORAGE) return;
+  entityStorageInitialization ??= postgres.createPostgresEntityTasks({ pool }).then(binding => {
+    // Use the same Core instance as the adapter when the SDK bundles this step.
+    const { ontahi } = createRequire(process.env.ONTAHI_POSTGRES_TASKS_PATH)(
+      '@ontahi/core/runtime/server',
+    );
+    ontahi({ storage: binding.storage, entities: [binding.entity], tasks: binding.tasks });
+    storage = binding.tasks.storage;
+  });
+  await entityStorageInitialization;
+};
 
 export const initializeStorage = async () => {
-  if (process.env.FIXTURE_INIT_TASK_STORAGE) {
+  if (process.env.FIXTURE_ENTITY_TASK_STORAGE) {
+    await initializeEntityStorage();
+  } else if (process.env.FIXTURE_INIT_TASK_STORAGE) {
     for (const sql of postgres.createPostgresTaskSchemaSql()) await pool.query(sql);
   }
 };
@@ -203,6 +218,7 @@ export const task = {
 };
 
 export const writeCheckpoint = async ref => {
+  await initializeEntityStorage();
   const source = await Effect.runPromise(storage.loadSource(ref));
   if (source.checkpoint) throw new Error('The completed Workflow step ran twice.');
   await Effect.runPromise(
@@ -224,6 +240,7 @@ export const writeCheckpoint = async ref => {
 };
 
 export const restoreCheckpoint = async ref => {
+  await initializeEntityStorage();
   if (process.env.FIXTURE_HOLD_FIRST_FLOW) {
     appendFileSync(resolve('queue-continuations.jsonl'), `${JSON.stringify(ref)}\n`);
   }

@@ -41,8 +41,9 @@ const { POST: step } = require('./.well-known/workflow/v1/step.js');
 const { getWorld, setWorld } = await import('workflow/runtime');
 const { getRun, resumeHook, start } = await import('workflow/api');
 const { Effect } = await import('effect');
-const { acceptRaceEvent, initializeStorage, storage, task } = await import('./task-host.mjs');
-await initializeStorage();
+const taskHost = await import('./task-host.mjs');
+await taskHost.initializeStorage();
+const { acceptRaceEvent, storage, task } = taskHost;
 const { createVercelWorkflowTaskRuntime, createVercelWorkflowSubmission } = await import(
   process.env.ONTAHI_RUNTIME_URL
 );

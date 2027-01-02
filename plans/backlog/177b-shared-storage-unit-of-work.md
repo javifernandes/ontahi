@@ -654,6 +654,15 @@ starts an export over Runtime Protocol, replaces the process, and posts the call
 The original ref completes and the delivery is acknowledged once on PostgreSQL and MySQL.
 Existing SQL TaskStorage runs can still use `TODO_TASK_STORAGE=legacy`.
 
+#### 177b.3 Vercel Workflow submission recovery proof
+
+[The local Workflow SDK restart proof](../../packages/runtime-vercel-workflows/src/worker-restart.integration.test.ts)
+uses PostgreSQL Entities to store a pending submission and its provider run ID.
+The replacement host discovers the submission after the owner lease expires. The
+proof kills the owner before provider creation and after queue acceptance. Both
+cases complete the original Task ref with one provider run. In the queue case,
+delivering the original message as well as the retry produces one continuation.
+
 ### Naming at the boundary
 
 Use **Durable Operation Execution** for the user-visible execution of an Operation, with
